@@ -13,3 +13,5 @@ pub use editor::{Editor, Movement};
 pub use jlreq::Affinity;
 pub use layout::{Glyph, GlyphKind, Metrics, ParagraphLayout, Span, Typesetter};
 pub use notation::parse;
+
+fn  bad(){}
