@@ -1,0 +1,17 @@
+[package]
+name = "tategaki-web"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "縦書きエディタの試作（捨てる前提）"
+
+[lib]
+crate-type = ["cdylib"]
+
+[target.'cfg(target_family = "wasm")'.dependencies]
+gpui = { git = "https://github.com/IPUT-suzuki/fuminel-gpui", rev = "ba35095e0512ae45645f6622dc0174678967bd4e", default-features = false }
+gpui_platform = { git = "https://github.com/IPUT-suzuki/fuminel-gpui", rev = "ba35095e0512ae45645f6622dc0174678967bd4e", default-features = false }
+js-sys = "0.3"
+tategaki = { path = "../../crates/tategaki" }
+wasm-bindgen = "0.2"
+web-sys = { version = "0.3", features = ["Performance", "Window", "console"] }
