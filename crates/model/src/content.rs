@@ -46,6 +46,31 @@ impl Content {
         }
     }
 
+    /// 飾りが、文字のある範囲に、並びの順で、同じ種類どうし重ならずに付いているか。
+    pub fn is_valid(&self) -> bool {
+        let inside = self
+            .marks
+            .iter()
+            .all(|mark| !mark.range.is_empty() && self.text.get(mark.range.clone()).is_some());
+        // 並びの順は、飾りを付けるときの並べ方と同じ
+        let sorted = self
+            .marks
+            .is_sorted_by(|a, b| (a.range.start, &a.kind) <= (b.range.start, &b.kind));
+        let mut ends = [0; 3];
+        inside
+            && sorted
+            && self.marks.iter().all(|mark| {
+                let end = &mut ends[match mark.kind {
+                    MarkKind::Ruby(_) => 0,
+                    MarkKind::Emphasis => 1,
+                    MarkKind::Upright => 2,
+                }];
+                let apart = *end <= mark.range.start;
+                *end = mark.range.end;
+                apart
+            })
+    }
+
     /// 変更を当てる。範囲が文字に合わなければ `false` を返し、何も変えない。
     ///
     /// 飾りの扱いは `tategaki` と同じ。内側だけの書き換えでは傍点を伸び縮みさせ、ほかは外す。
@@ -95,6 +120,9 @@ impl Content {
                 true
             }
             Change::Unmark(range) => {
+                if self.text.get(range.clone()).is_none() {
+                    return false;
+                }
                 self.marks.retain(|mark| !overlaps(&mark.range, range));
                 true
             }
@@ -205,6 +233,7 @@ mod tests {
             assert!(one.change(&first));
             let second = pick(one.text.len());
             assert!(one.change(&second));
+            assert!(one.is_valid());
             let mut merged = first.clone();
             if merged.absorb(&second) {
                 absorbed += 1;
@@ -222,6 +251,40 @@ mod tests {
         assert!(!content.change(&splice(1, 0, "x")));
         assert!(!content.change(&splice(0, 4, "")));
         assert_eq!(content, Content::plain("猫"));
+    }
+
+    #[test]
+    fn rejects_marks_out_of_place() {
+        let ruby = |range| Mark {
+            range,
+            kind: MarkKind::Ruby("r".into()),
+        };
+        let with = |marks| Content {
+            text: "吾輩は".into(),
+            marks,
+        };
+        assert!(with(vec![ruby(0..3), ruby(3..6)]).is_valid());
+        #[allow(clippy::reversed_empty_ranges)]
+        let reversed = 6..3;
+        for marks in [
+            vec![ruby(reversed.clone())],
+            vec![ruby(3..3)],
+            vec![ruby(0..4)],
+            vec![ruby(0..12)],
+            vec![ruby(3..6), ruby(0..3)],
+            vec![ruby(0..6), ruby(3..9)],
+        ] {
+            assert!(!with(marks.clone()).is_valid(), "{marks:?}");
+        }
+        let mut content = with(vec![ruby(0..3)]);
+        for change in [
+            Change::Unmark(reversed.clone()),
+            Change::Unmark(0..99),
+            Change::Mark(ruby(reversed)),
+        ] {
+            assert!(!content.change(&change), "{change:?}");
+        }
+        assert_eq!(content, with(vec![ruby(0..3)]));
     }
 
     #[test]

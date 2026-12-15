@@ -4,17 +4,26 @@ use model::{Attached, Batch, DeviceId, Event, Op, OpId, State};
 
 use crate::{
     Blob, Error, Record, Sealed, Snapshot, Stamp, ToDevice, ToServer, Upload,
-    codec::{Reader, Writer},
+    codec::{Reader, Writer, digest},
     file::{Entry, Start, frame, frames, read_entries, read_start, write_entries, write_start},
 };
 
 /// まだ確定していない記録。
+#[derive(Clone)]
 struct Waiting {
     record: Record,
     sealed: Arc<Sealed>,
     /// サーバーが付けた仮の番号
     number: Option<u64>,
     sent: bool,
+}
+
+/// 書いている途中の保存。書き終えたときに、ここにある分だけを済みにする。
+#[derive(Clone)]
+struct Saving {
+    /// `unsaved` の始めからの数
+    entries: usize,
+    stamped: u64,
 }
 
 /// 端末に保存するもの。
@@ -37,6 +46,7 @@ pub struct Stored {
 ///
 /// 確定した記録だけを当てた状態と、その上に仮の記録・送っていない記録・書きかけを
 /// 当てた画面用の状態を持つ。後から番号が変わったら、確定した状態から当て直す。
+#[derive(Clone)]
 pub struct Replica {
     device: DeviceId,
     confirmed: State,
@@ -58,12 +68,19 @@ pub struct Replica {
     offered: Option<Snapshot>,
     /// 番号を保存し終えたら送るまとめ
     upload: Option<Upload>,
-    /// 封じるのに使った最後の番号。使ったものを送る前に、必ず保存する
+    /// 封じるのに使った最後の番号
     stamped: u64,
+    /// 封じたもののうち、ここまでは端末に残っている。これより後のものは送らない
+    durable: u64,
     /// サーバーの今のまとめの番号
     latest: Option<u64>,
     online: bool,
+    /// 断られたので、送り直す前に [`ToServer::Resume`] を送る
+    resume: bool,
+    /// 同期を止めた理由。開き直すまで、送りも受け取りもしない
+    stopped: Option<Error>,
     unsaved: Vec<Entry>,
+    saving: Option<Saving>,
     rewrite: bool,
     stale: bool,
     events: Vec<Event>,
@@ -81,7 +98,8 @@ impl Waiting {
 }
 
 impl Replica {
-    pub fn new(device: DeviceId) -> Self {
+    /// 新しく始める。`now` は [`Self::open`] と同じ。
+    pub fn new(device: DeviceId, now: u64) -> Self {
         Self {
             device,
             confirmed: State::default(),
@@ -95,10 +113,14 @@ impl Replica {
             snapshot: None,
             offered: None,
             upload: None,
-            stamped: 0,
+            stamped: now,
+            durable: now,
             latest: None,
             online: false,
+            resume: false,
+            stopped: None,
             unsaved: Vec::new(),
+            saving: None,
             rewrite: true,
             stale: false,
             events: Vec::new(),
@@ -134,6 +156,11 @@ impl Replica {
         self.waiting.is_empty() && self.draft.is_none()
     }
 
+    /// 同期を止めた理由。手元の変更は残っていて、書き続けることもできる。
+    pub fn stopped(&self) -> Option<&Error> {
+        self.stopped.as_ref()
+    }
+
     /// 確定した記録を当てたときの知らせを受け取る。
     pub fn take_events(&mut self) -> Vec<Event> {
         std::mem::take(&mut self.events)
@@ -149,7 +176,6 @@ impl Replica {
         if events.contains(&Event::Broken(id)) {
             return Err(Error::Malformed);
         }
-        self.view.seen.insert(id.device, id.seq);
         self.unsaved.push(Entry::Op(op.clone()));
         self.add_to_draft(op);
         Ok(id)
@@ -192,7 +218,8 @@ impl Replica {
     fn last_seq(&self) -> u32 {
         let own = self.waiting.iter().map(|waiting| waiting.record.id());
         let own = own.filter(|(device, _)| *device == self.device);
-        let confirmed = self.confirmed.seen.get(&self.device).copied();
+        let confirmed = self.confirmed.seen.get(&self.device);
+        let confirmed = confirmed.map(|last| last.seq);
         own.map(|(_, seq)| seq).chain(confirmed).max().unwrap_or(0)
     }
 
@@ -203,6 +230,7 @@ impl Replica {
             batch: Batch {
                 device,
                 seq,
+                digest: 0,
                 attached: Vec::new(),
                 ops: Vec::new(),
             },
@@ -226,7 +254,10 @@ impl Replica {
 
     /// 書きかけを1つの記録として閉じ、送れるようにする。
     pub fn seal(&mut self) {
-        if let Some(record) = self.draft.take() {
+        if let Some(mut record) = self.draft.take() {
+            record.batch.digest = digest(&record.batch.ops);
+            let last = self.view.seen.entry(self.device).or_default();
+            *last = last.then(record.batch.seq, record.batch.digest);
             let sealed = record.seal(self.stamp());
             self.unsaved.push(Entry::Seal(sealed.clone()));
             self.waiting.push(Waiting::new(record, sealed));
@@ -243,9 +274,19 @@ impl Replica {
 
     // --- 端末に保存する ---
 
-    /// 保存するもの。書き終えたら [`Self::saved`] を呼ぶ。
-    pub fn to_save(&self) -> Option<Save> {
-        if self.rewrite {
+    /// 保存するもの。電源が落ちても残る所まで書けたら [`Self::saved`] を、
+    /// 書けなかったら [`Self::save_failed`] を呼ぶ。
+    ///
+    /// 書いている間に足した変更は、次の保存に入る。書き終えるまでは、次の保存を渡さない。
+    pub fn to_save(&mut self) -> Option<Save> {
+        if self.saving.is_some() || !self.has_unsaved() {
+            return None;
+        }
+        self.saving = Some(Saving {
+            entries: self.unsaved.len(),
+            stamped: self.stamped,
+        });
+        if std::mem::take(&mut self.rewrite) {
             let (head, parts) = match &self.snapshot {
                 Some(snapshot) => {
                     let parts = snapshot.parts().map(|(id, bytes)| (id, bytes.to_vec()));
@@ -263,18 +304,31 @@ impl Replica {
             let file = frame(&write_start(&start));
             return Some(Save::Rewrite { file, parts });
         }
-        if self.unsaved.is_empty() {
-            return None;
-        }
         let mut w = Writer::new();
         write_entries(&mut w, &self.unsaved);
         Some(Save::Append(frame(&w.bytes)))
     }
 
-    /// [`Self::to_save`] の中身が、電源が落ちても残る所まで書けた。
+    /// まだ端末に書き始めていない変更があるか。
+    pub fn has_unsaved(&self) -> bool {
+        self.rewrite || !self.unsaved.is_empty()
+    }
+
+    /// 直前の [`Self::to_save`] の分が、電源が落ちても残る所まで書けた。
     pub fn saved(&mut self) {
-        self.unsaved.clear();
-        self.rewrite = false;
+        if let Some(saving) = self.saving.take() {
+            self.unsaved.drain(..saving.entries);
+            self.durable = saving.stamped;
+        }
+    }
+
+    /// 直前の [`Self::to_save`] の分を書けなかった。
+    ///
+    /// ファイルの終わりに書きかけが残っているかもしれないので、次は全部を書き直す。
+    pub fn save_failed(&mut self) {
+        if self.saving.take().is_some() {
+            self.rewrite = true;
+        }
     }
 
     /// `snapshot` から今の状態になるまでの出来事。
@@ -308,13 +362,16 @@ impl Replica {
     }
 
     /// ファイルから開く。正しく読めた長さも返す。ファイルはその長さに切ってから足す。
-    pub fn open(stored: Stored) -> Result<(Self, usize), Error> {
+    ///
+    /// `now` は今の時刻（1970年からのマイクロ秒）。封じる番号を、ここまで進めてから使う。
+    /// ファイルが前の状態に戻っていると、保存してある番号の次は、もう使っているかもしれない。
+    /// 番号は1回封じるごとに1つしか進まないので、時刻を追い越すことはない。
+    pub fn open(stored: Stored, now: u64) -> Result<(Self, usize), Error> {
         let (frames, size) = frames(&stored.file)?;
         let (first, rest) = frames.split_first().ok_or(Error::Malformed)?;
         let start = read_start(first)?;
-        let mut replica = Self::new(start.device);
+        let mut replica = Self::new(start.device, start.stamped);
         replica.rewrite = false;
-        replica.stamped = start.stamped;
         if let Some(head) = start.head {
             let snapshot = Snapshot::read(head, stored.parts)?;
             replica.confirmed = snapshot.state()?;
@@ -332,6 +389,8 @@ impl Replica {
                 replica.load(entry)?;
             }
         }
+        replica.stamped = replica.stamped.max(now);
+        replica.durable = replica.stamped;
         replica.events.clear();
         replica.rebuild();
         Ok((replica, size))
@@ -388,6 +447,7 @@ impl Replica {
     /// 接続が切れた。仮の番号はすべて無かったことにする。
     pub fn disconnected(&mut self) {
         self.online = false;
+        self.resume = false;
         (self.offered, self.upload) = (None, None);
         for waiting in &mut self.waiting {
             waiting.number = None;
@@ -395,29 +455,65 @@ impl Replica {
         }
     }
 
-    /// 送る記録とまとめ。保存し終えていないものがあれば、何も送らない。
+    /// 送る記録とまとめ。自分で封じたものは、端末に保存し終えてから送る。
     ///
     /// サーバーが落ちて消えたほかの端末の記録も、番号の順に送り直す。自分の記録は
     /// その上に書いたものかもしれず、先に届かないと当てられない。
     pub fn outgoing(&mut self) -> Vec<ToServer> {
-        if !self.online || self.rewrite || !self.unsaved.is_empty() {
+        if !self.online {
             return Vec::new();
         }
-        let waiting = self.waiting.iter_mut();
-        waiting
-            .filter(|waiting| waiting.number.is_none() && !waiting.sent)
-            .map(|waiting| {
-                waiting.sent = true;
-                ToServer::Send((*waiting.sealed).clone())
-            })
-            .chain(self.upload.take().map(ToServer::Upload))
-            .collect()
+        let mut outgoing = Vec::new();
+        if std::mem::take(&mut self.resume) {
+            outgoing.push(ToServer::Resume);
+        }
+        let (device, durable) = (self.device, self.durable);
+        let kept = |stamp: Stamp| stamp.device != device || stamp.number <= durable;
+        for waiting in self.waiting.iter_mut().filter(|w| w.number.is_none()) {
+            // 順番を保つため、保存していないものの後ろも待つ
+            if !kept(waiting.sealed.stamp) {
+                break;
+            }
+            if !std::mem::replace(&mut waiting.sent, true) {
+                outgoing.push(ToServer::Send((*waiting.sealed).clone()));
+            }
+        }
+        // 頭の部分は最後に封じるので、これが残っていれば全部残っている
+        let upload = self.upload.take_if(|upload| kept(upload.head.0));
+        outgoing.extend(upload.map(ToServer::Upload));
+        outgoing
     }
 
     /// サーバーから届いたものを取り込む。
     ///
-    /// 失敗したら、この作品の同期を止めて知らせる。手元の変更は残っている。
+    /// 失敗したら、この作品の同期を止める。手元の変更は残り、開き直すまで何も送らない。
     pub fn receive(&mut self, message: ToDevice) -> Result<(), Error> {
+        if let Some(error) = &self.stopped {
+            return Err(error.clone());
+        }
+        // 途中で失敗したときに、取り込む前へ戻せるようにする。中身は共有しているので軽い
+        let light = matches!(
+            message,
+            ToDevice::Record(..) | ToDevice::Accepted { .. } | ToDevice::Confirmed(_)
+        );
+        let before = (!light).then(|| self.clone());
+        let result = self.take_in(message);
+        if let Err(error) = &result {
+            if let Some(before) = before {
+                let stamped = self.stamped;
+                *self = before;
+                self.stamped = stamped;
+            }
+            self.disconnected();
+            self.stopped = Some(error.clone());
+        }
+        if self.stale {
+            self.rebuild();
+        }
+        result
+    }
+
+    fn take_in(&mut self, message: ToDevice) -> Result<(), Error> {
         match message {
             ToDevice::Welcome {
                 snapshot,
@@ -464,6 +560,13 @@ impl Replica {
                     self.rest_on(snapshot);
                 }
             }
+            ToDevice::Rejected { floor } => {
+                self.raise_floor(floor)?;
+                for waiting in self.waiting.iter_mut().filter(|w| w.number.is_none()) {
+                    waiting.sent = false;
+                }
+                self.resume = true;
+            }
             ToDevice::Refused => self.offered = None,
             ToDevice::Snapshot(head, parts) => {
                 let snapshot = Snapshot::read(head, parts)?;
@@ -472,9 +575,6 @@ impl Replica {
                     self.rest_on(snapshot);
                 }
             }
-        }
-        if self.stale {
-            self.rebuild();
         }
         Ok(())
     }
@@ -504,14 +604,14 @@ impl Replica {
         let record = Record::open(&sealed)?;
         let (device, seq) = record.id();
         let at = self.position((device, seq));
-        if device == self.device {
-            let known = match at {
-                Some(at) => self.waiting[at].record.batch.ops == record.batch.ops,
-                None => seq == self.last_seq() + 1 && self.draft.is_none(),
-            };
-            if !known {
-                return Err(Error::IdentityReused);
-            }
+        // 保存してから送るので、自分の記録は必ず手元にある。無ければ、端末のデータが前に戻っている。
+        // ほかの端末の記録でも、同じ番号で中身が違えば、どちらかが戻っている
+        let known = match at {
+            Some(at) => self.waiting[at].record.batch.ops == record.batch.ops,
+            None => device != self.device,
+        };
+        if !known {
+            return Err(Error::IdentityReused);
         }
         let numbered = self.numbered();
         let mut new = Waiting::new(record, sealed);
@@ -576,9 +676,15 @@ impl Replica {
     fn rebuild(&mut self) {
         self.view = self.confirmed.clone();
         let mut events = Vec::new();
-        let waiting = self.waiting.iter().map(|waiting| &waiting.record);
-        for record in waiting.chain(&self.draft) {
-            self.view.apply(&record.batch, u64::MAX, &mut events);
+        for waiting in &self.waiting {
+            self.view
+                .apply(&waiting.record.batch, u64::MAX, &mut events);
+        }
+        if let Some(draft) = &self.draft {
+            // 書きかけは、閉じるまで「当てた記録」に数えない
+            let seen = self.view.seen.clone();
+            self.view.apply(&draft.batch, u64::MAX, &mut events);
+            self.view.seen = seen;
         }
         self.stale = false;
         let broken = events.into_iter().filter(|e| matches!(e, Event::Broken(_)));
@@ -654,13 +760,8 @@ impl Replica {
     /// 離れている間に記録が捨てられていた。新しいまとめの上に、送っていない変更を当て直す。
     fn adopt(&mut self, snapshot: Snapshot) -> Result<(), Error> {
         let state = snapshot.state()?;
-        let seen = |device: DeviceId| state.seen.get(&device).copied().unwrap_or(0);
-        let last = self.last_seq() + u32::from(self.draft.is_some());
-        let drafted = self.draft.as_ref().map(|draft| draft.batch.seq);
-        let own = seen(self.device);
-        if drafted.is_some_and(|seq| seq <= own) || (own > last && !self.is_settled()) {
-            return Err(Error::IdentityReused);
-        }
+        self.check_same(&state)?;
+        let seen = |device: DeviceId| state.seen.get(&device).map_or(0, |last| last.seq);
         self.waiting.retain(|waiting| {
             let (device, seq) = waiting.record.id();
             seq > seen(device)
@@ -671,7 +772,36 @@ impl Replica {
         self.raise_floor(snapshot.floor)?;
         self.rest_on(snapshot);
         self.stale = true;
-        self.rebuild();
+        Ok(())
+    }
+
+    /// 手元で待っている記録と、まとめに入っている同じ番号の記録が、同じものかを見る。
+    ///
+    /// 違うのに「もう入っている」とみなして捨てると、書いた文が黙って消える。
+    fn check_same(&self, state: &State) -> Result<(), Error> {
+        for (device, last) in &state.seen {
+            let own = self.waiting.iter().map(|waiting| &waiting.record.batch);
+            let own = own.filter(|batch| batch.device == *device && batch.seq <= last.seq);
+            let before = self.confirmed.seen.get(device).copied();
+            let here = own.fold(before.unwrap_or_default(), |here, batch| {
+                here.then(batch.seq, batch.digest)
+            });
+            // ほかの端末の続きの記録は、手元に無いことがある
+            let comparable = here.seq == last.seq || *device == self.device;
+            if comparable && here != *last {
+                return Err(Error::IdentityReused);
+            }
+        }
+        // 元にした段落が、同じ id で違う中身になっていないか
+        let records = self.waiting.iter().map(|waiting| &waiting.record);
+        let ops = records.chain(&self.draft).flat_map(|r| &r.batch.ops);
+        for (para, version) in ops.flat_map(Op::needs) {
+            let there = state.content(para, version);
+            let here = self.view.content(para, version);
+            if there.is_some() && here.is_some() && there != here {
+                return Err(Error::IdentityReused);
+            }
+        }
         Ok(())
     }
 

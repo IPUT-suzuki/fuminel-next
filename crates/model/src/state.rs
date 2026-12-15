@@ -4,8 +4,8 @@ use std::{
 };
 
 use crate::{
-    Batch, Content, DeviceId, Home, Kind, NodeId, Op, OpId, Order, ParaId, Part, Place, Version,
-    WorkField,
+    Batch, Content, DeviceId, Home, Kind, Last, NodeId, Op, OpId, Order, ParaId, Part, Place,
+    Version, WorkField,
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -110,8 +110,8 @@ type Body = Arc<Vec<Arc<Paragraph>>>;
 /// 中身は `Arc` で共有しているので、複製は軽い。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct State {
-    /// 端末ごとの、当てた最後の記録の番号
-    pub seen: BTreeMap<DeviceId, u32>,
+    /// 端末ごとの、当てた最後の記録
+    pub seen: BTreeMap<DeviceId, Last>,
     pub work: Work,
     pub nodes: BTreeMap<NodeId, Arc<Node>>,
     /// ゴミ箱にある、節に入っていない文章
@@ -152,6 +152,24 @@ impl State {
                 return true;
             }
             next = node.parent;
+        }
+        false
+    }
+
+    /// 親をたどると輪になる節があるか。記録を当てるだけなら起きない。読んだデータを使う前に見る。
+    pub fn has_cycle(nodes: &BTreeMap<NodeId, Arc<Node>>) -> bool {
+        // 根まで行けると分かった節
+        let mut clear = HashSet::new();
+        for start in nodes.keys() {
+            let mut path = HashSet::new();
+            let mut next = Some(*start);
+            while let Some(id) = next.filter(|id| !clear.contains(id)) {
+                if !path.insert(id) {
+                    return true;
+                }
+                next = nodes.get(&id).and_then(|node| node.parent);
+            }
+            clear.extend(path);
         }
         false
     }
@@ -238,11 +256,12 @@ impl State {
             };
             self.apply_op(id, op, at, events);
         }
-        self.seen.insert(batch.device, batch.seq);
+        let last = self.seen.entry(batch.device).or_default();
+        *last = last.then(batch.seq, batch.digest);
     }
 
     fn attach(&mut self, batch: &Batch, at: u64) {
-        for item in &batch.attached {
+        for item in batch.attached.iter().filter(|item| item.content.is_valid()) {
             self.remember(item.para, item.version, item.content.clone(), at);
             if !self.homes.contains_key(&item.para) {
                 let dead = Dead {
@@ -261,7 +280,7 @@ impl State {
         }
     }
 
-    /// 元の中身が見つからないときだけ `None` を返す。相手がもう無い変更は、何もせず `Some` を返す。
+    /// 元の中身が見つからないか、範囲が文字に合わないときだけ `None` を返す。相手がもう無い変更は、何もせず `Some` を返す。
     fn try_op(&mut self, id: OpId, op: &Op, at: u64, events: &mut Vec<Event>) -> Option<()> {
         match op {
             Op::Work(field) => match field {
@@ -313,6 +332,9 @@ impl State {
                 order,
                 content,
             } => {
+                if !content.is_valid() {
+                    return None;
+                }
                 let content = Arc::new(content.clone());
                 self.insert(id, *home, order.clone(), content, None, events);
             }
@@ -392,7 +414,8 @@ impl State {
         }
     }
 
-    fn is_locked(&self, home: Home) -> bool {
+    /// 本文がロックされているか。
+    pub fn is_locked(&self, home: Home) -> bool {
         home.part == Part::Body && self.nodes.get(&home.node).is_some_and(|node| node.locked)
     }
 

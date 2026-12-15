@@ -9,7 +9,7 @@ use sync::{Author, Error, Pos, Replica, Save, Stamp, Stored, append_paragraph, r
 use super::{Random, ledger::Ledger};
 
 /// 落ちても残る、端末のファイル。
-#[derive(Default)]
+#[derive(Clone, Default)]
 pub struct Disk {
     pub file: Vec<u8>,
     pub parts: BTreeMap<Stamp, Vec<u8>>,
@@ -41,8 +41,18 @@ impl Disk {
 pub struct Device {
     pub replica: Replica,
     pub disk: Disk,
+    /// 書いている途中の保存
+    writing: Option<Save>,
+    /// 前に取っておいたファイルと、そのときの控えの長さ。端末のデータが戻るときに使う
+    pub copy: Option<(Disk, usize)>,
+    /// 送った記録を失ったまま、同じ番号で書き続けている。次につながると、同期が止まる。
+    /// その後に書いたものは、全員の控えとは分けて控える
+    pub forked: Option<Ledger>,
     cursor: Option<(Home, Pos)>,
     pub torn: usize,
+    /// 書いている間に、続きが書かれた保存
+    pub overlapped: usize,
+    pub failed_saves: usize,
     pub conflicts: usize,
     pub held: usize,
     pub put_in_trash: usize,
@@ -72,12 +82,17 @@ impl Author for Pen<'_> {
 }
 
 impl Device {
-    pub fn new(device: u16) -> Self {
+    pub fn new(device: u16, now: u64) -> Self {
         Self {
-            replica: Replica::new(device),
+            replica: Replica::new(device, now),
             disk: Disk::default(),
+            writing: None,
+            copy: None,
+            forked: None,
             cursor: None,
             torn: 0,
+            overlapped: 0,
+            failed_saves: 0,
             conflicts: 0,
             held: 0,
             put_in_trash: 0,
@@ -92,51 +107,102 @@ impl Device {
         }
     }
 
+    /// 全部を保存し終える。
     pub fn save(&mut self, ledger: &mut Ledger) {
-        if let Some(save) = self.replica.to_save() {
-            self.disk.write(save);
-            self.replica.saved();
-        }
-        ledger.saved(self.replica.device());
+        self.finish_save(ledger);
+        self.start_save(ledger);
+        self.finish_save(ledger);
+        assert!(!self.replica.has_unsaved());
     }
 
-    /// 電源が落ちて、開き直す。保存の途中なら、最後の枠が途中で切れる。
-    pub fn power_off(&mut self, random: &mut Random, ledger: &mut Ledger) {
-        let device = self.replica.device();
-        match self.replica.to_save() {
-            // 書ききった直後に落ちた。アプリは知らないが、残っている
-            Some(save) if random.chance(25) => {
-                self.disk.write(save);
-                ledger.saved(device);
-            }
-            Some(Save::Append(bytes)) if random.chance(70) => {
+    /// 保存を始める。書き終えるまでの間も、書いたり届いたりする。
+    pub fn start_save(&mut self, ledger: &mut Ledger) {
+        if self.writing.is_some() {
+            assert!(self.replica.to_save().is_none(), "2つの保存を同時に渡した");
+            return;
+        }
+        self.writing = self.replica.to_save();
+        if self.writing.is_some() {
+            ledger.saving(self.replica.device());
+        }
+    }
+
+    pub fn finish_save(&mut self, ledger: &mut Ledger) {
+        if let Some(save) = self.writing.take() {
+            self.disk.write(save);
+            self.overlapped += usize::from(self.replica.has_unsaved());
+            self.replica.saved();
+            ledger.saved(self.replica.device());
+        }
+    }
+
+    /// 容量が足りないなどで、書けなかった。
+    pub fn fail_save(&mut self, random: &mut Random, ledger: &mut Ledger) {
+        if let Some(save) = self.writing.take() {
+            self.write_some(&save, random);
+            self.replica.save_failed();
+            ledger.save_failed(self.replica.device());
+            self.failed_saves += 1;
+        }
+    }
+
+    /// 途中まで書く。
+    fn write_some(&mut self, save: &Save, random: &mut Random) {
+        match save {
+            Save::Append(bytes) => {
                 let written = random.below(bytes.len());
                 self.disk.file.extend(&bytes[..written]);
                 // 大きさだけ伸びて、中身が書かれていないこともある
                 let hole = random.below(bytes.len() - written);
                 self.disk.file.extend(std::iter::repeat_n(0, hole));
                 self.torn += usize::from(written + hole > 0);
-                ledger.lost(device);
             }
-            Some(Save::Rewrite { file, .. }) if random.chance(70) => {
+            Save::Rewrite { file, .. } => {
                 // 途中までの新しいファイルは開けず、古いほうを使う
                 let written = random.below(file.len());
                 assert!(Replica::parts_needed(&file[..written]).is_err());
                 self.torn += 1;
-                ledger.lost(device);
             }
-            _ => ledger.lost(device),
         }
-        self.cursor = None;
+    }
+
+    /// 電源が落ちて、開き直す。保存の途中なら、最後の枠が途中で切れる。
+    pub fn power_off(&mut self, random: &mut Random, ledger: &mut Ledger, now: u64) {
+        let device = self.replica.device();
+        if random.chance(50) {
+            self.start_save(ledger);
+        }
+        match self.writing.take() {
+            // 書ききった直後に落ちた。アプリは知らないが、残っている
+            Some(save) if random.chance(40) => {
+                self.disk.write(save);
+                ledger.saved(device);
+            }
+            Some(save) if random.chance(80) => self.write_some(&save, random),
+            _ => {}
+        }
+        ledger.lost(device);
+        self.reopen(now);
+    }
+
+    /// ファイルから開き直す。
+    pub fn reopen(&mut self, now: u64) {
+        (self.cursor, self.writing) = (None, None);
         self.replica = if self.disk.file.is_empty() {
-            Replica::new(device)
+            Replica::new(self.replica.device(), now)
         } else {
             let stored = self.disk.stored().expect("ファイルを読める");
-            let (replica, size) = Replica::open(stored).expect("ファイルを開ける");
+            let (replica, size) = Replica::open(stored, now).expect("ファイルを開ける");
             self.disk.file.truncate(size);
             replica
         };
         self.check_events();
+    }
+
+    /// 閉じた記録の、最後の番号。
+    pub fn last_seq(&self) -> u32 {
+        let seen = &self.replica.view().seen;
+        seen.get(&self.replica.device()).map_or(0, |last| last.seq)
     }
 
     pub fn check_events(&mut self) {

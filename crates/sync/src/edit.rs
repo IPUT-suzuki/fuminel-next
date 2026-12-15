@@ -35,6 +35,7 @@ pub struct Pos {
 /// 本文の範囲を置き換える。`text` の改行で段落を分ける。終わりの位置を返す。
 ///
 /// 段落の分割・結合として書くので、後ろに続く長い文字を送り直さない。
+/// 置き換えられないときは、何も書かずにエラーを返す。
 pub fn replace(
     author: &mut impl Author,
     home: Home,
@@ -42,6 +43,7 @@ pub fn replace(
     end: Pos,
     text: &str,
 ) -> Result<Pos, Error> {
+    check(author.view(), home, start, end)?;
     let mut lines = text.split('\n');
     let first = lines.next().unwrap_or_default();
     let rest: Vec<_> = lines.collect();
@@ -102,6 +104,24 @@ pub fn replace(
     splice(author, at.para, 0, 0, last)?;
     at.byte = last.len();
     Ok(at)
+}
+
+/// 範囲が、その節の本文に出している文字を、前から後ろへ指しているか。
+fn check(view: &State, home: Home, start: Pos, end: Pos) -> Result<(), Error> {
+    if view.is_locked(home) {
+        return Err(Error::Locked);
+    }
+    let body = view.body(home);
+    let index = |at: Pos| {
+        let index = body.iter().position(|p| p.id == at.para)?;
+        let main = body[index].main.as_ref()?;
+        let inside = main.content.text.is_char_boundary(at.byte);
+        inside.then_some(index)
+    };
+    match (index(start), index(end)) {
+        (Some(a), Some(b)) if (a, start.byte) <= (b, end.byte) => Ok(()),
+        _ => Err(Error::Malformed),
+    }
 }
 
 /// 節の終わりに段落を足す。

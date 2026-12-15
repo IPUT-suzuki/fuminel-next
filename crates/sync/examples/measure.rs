@@ -23,6 +23,12 @@ const DAY: usize = 10_000;
 
 type Ruby = (std::ops::Range<usize>, String);
 
+/// 保存し終えたことにする。
+fn store(replica: &mut Replica) {
+    replica.to_save();
+    replica.saved();
+}
+
 fn main() {
     let source = match std::env::args().nth(1) {
         Some(path) => std::fs::read_to_string(path).expect("本文のファイルを読む"),
@@ -52,13 +58,13 @@ fn main() {
     );
 
     // 5秒ごとに1つの記録を作りながら、始めから終わりまで書く
-    let mut author = Replica::new(1);
+    let mut author = Replica::new(1, 0);
     let mut records = Vec::new();
     let mut number = 0;
     author.receive(welcome()).unwrap();
     let mut commit = |author: &mut Replica| {
         author.seal();
-        author.saved();
+        store(author);
         for message in author.outgoing() {
             let sync::ToServer::Send(sealed) = message else {
                 continue;
@@ -75,7 +81,7 @@ fn main() {
             records.push(sealed);
         }
         author.receive(ToDevice::Confirmed(number)).unwrap();
-        author.saved();
+        store(author);
     };
     let mut scenes: Vec<NodeId> = Vec::new();
     let mut order = None;
@@ -246,7 +252,7 @@ fn main() {
     println!("- まとめの全部：{full:.2}ms");
 
     // まとめの上に1日ぶんの記録が載った、端末のファイルから開く
-    let mut device = Replica::new(2);
+    let mut device = Replica::new(2, 0);
     device
         .receive(ToDevice::Welcome {
             snapshot: Some((first.head().clone(), packed)),
@@ -277,7 +283,7 @@ fn main() {
         kb(file.len() - start_size)
     );
     let stored = Stored { file, parts };
-    let open = median(10, || Replica::open(stored.clone()).unwrap());
+    let open = median(10, || Replica::open(stored.clone(), 0).unwrap());
     println!("- 端末のファイルの全部（まとめと1日ぶんの記録）：{open:.2}ms");
 }
 
@@ -300,7 +306,7 @@ fn samples(author: &Replica, scenes: &[NodeId]) -> Vec<(&'static str, usize)> {
         let mut replica = copy(author);
         write(&mut replica);
         replica.seal();
-        replica.saved();
+        store(&mut replica);
         match replica.outgoing().pop() {
             Some(sync::ToServer::Send(sealed)) => sealed.body.len(),
             _ => panic!("送るものが無い"),
@@ -336,7 +342,7 @@ fn copy(author: &Replica) -> Replica {
     let number = author.number();
     let snapshot = make(author.confirmed(), number, number, None);
     let parts = snapshot.parts().map(|(id, part)| (id, part.to_vec()));
-    let mut replica = Replica::new(2);
+    let mut replica = Replica::new(2, 0);
     replica
         .receive(ToDevice::Welcome {
             snapshot: Some((snapshot.head().clone(), parts.collect())),

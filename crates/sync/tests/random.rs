@@ -24,7 +24,12 @@ struct Totals {
     refused: usize,
     snapshots_sent: usize,
     attached: usize,
+    skipped: usize,
     torn: usize,
+    overlapped: usize,
+    failed_saves: usize,
+    rewound: usize,
+    stopped: usize,
     conflicts: usize,
     held: usize,
     put_in_trash: usize,
@@ -38,11 +43,20 @@ fn run(world: &mut World, random: &mut Random, steps: usize) {
     let crash = [0, 1, 2][random.below(3)];
     let write = [10, 20, 40][random.below(3)];
     let store = [3, 6, 12][random.below(3)];
-    let actions = [write, 12, 25, 45, 60, store, crash, cut, join, 1, 5, 3];
+    let actions = [
+        write, 12, 12, 45, 60, store, crash, cut, join, 1, 5, 3, 20, 20, 20, 3,
+    ];
     let total: usize = actions.iter().sum();
     // 長く離れている端末を1台決める。たまにしかつながらない
     let away = random.chance(60).then_some(0);
+    // 時計を止めた回は、番号の使い回しをファイルだけで防げることを見る。
+    // データが戻る回は、ファイルだけでは分からないので、時計も使う
+    let rewinds = random.chance(25);
+    if rewinds || random.chance(50) {
+        (world.now, world.tick) = (1_800_000_000_000_000, 1_000_000);
+    }
     for _ in 0..steps {
+        world.now += world.tick;
         let device = random.below(world.devices.len());
         let mut chosen = random.below(total);
         let action = actions.iter().position(|weight| {
@@ -51,7 +65,7 @@ fn run(world: &mut World, random: &mut Random, steps: usize) {
             hit
         });
         match action.expect("重みの合計より小さい") {
-            0 => world.devices[device].act(random, &mut world.ledger),
+            0 => world.with(device, |device, ledger| device.act(random, ledger)),
             1 => world.devices[device].replica.seal(),
             2 => world.flush(device),
             3 => world.up(device),
@@ -62,8 +76,10 @@ fn run(world: &mut World, random: &mut Random, steps: usize) {
             8 if Some(device) == away && random.chance(97) => world.cut(device),
             8 => world.connect(device),
             9 => {
-                world.server.links.remove(&device);
-                world.devices[device].power_off(random, &mut world.ledger);
+                if rewinds && random.chance(30) && world.rewind(device) {
+                    continue;
+                }
+                world.power_off(device, random);
             }
             10 => {
                 let replica = &world.devices[device].replica;
@@ -74,6 +90,13 @@ fn run(world: &mut World, random: &mut Random, steps: usize) {
                 };
                 world.compact(device, floor, random.chance(20));
             }
+            12 => world.with(device, Device::start_save),
+            13 if random.chance(5) => {
+                world.with(device, |device, ledger| device.fail_save(random, ledger));
+            }
+            13 => world.with(device, Device::finish_save),
+            14 => world.send(device),
+            15 => world.copy(device),
             _ => {
                 if let Some(link) = world.server.links.get_mut(&device) {
                     link.up.push_back(ToServer::Fetch);
@@ -109,6 +132,11 @@ fn one(seed: u64, steps: usize) -> Totals {
         compacted: counts.compacted,
         refused: counts.refused,
         snapshots_sent: counts.snapshots_sent,
+        skipped: counts.skipped,
+        overlapped: sum(|d| d.overlapped),
+        failed_saves: sum(|d| d.failed_saves),
+        rewound: world.rewound,
+        stopped: world.stopped,
         attached: world.server.archive.iter().map(|(_, s)| opened(s)).sum(),
         torn: sum(|d| d.torn),
         conflicts: sum(|d| d.conflicts),
@@ -150,7 +178,7 @@ fn devices_agree_and_nothing_is_lost() {
         ($($field:ident)*) => { $(all.$field = totals.iter().map(|t| t.$field).sum();)* };
     }
     add!(runs records kept crashes lost relayed duplicates rejected compacted refused
-         snapshots_sent attached torn conflicts held put_in_trash edited_in_trash);
+         snapshots_sent attached skipped torn overlapped failed_saves rewound stopped conflicts held put_in_trash edited_in_trash);
     println!("{all:#?}");
     // 起こしたい場面が、どれも実際に起きたことを見る
     if runs >= 100 {
@@ -163,7 +191,12 @@ fn devices_agree_and_nothing_is_lost() {
             ("受けなかったまとめ", all.refused),
             ("まとめから始めた端末", all.snapshots_sent),
             ("添えた中身", all.attached),
+            ("断ったあと捨てた記録", all.skipped),
             ("途中で切れた保存", all.torn),
+            ("書いている間に続きが書かれた保存", all.overlapped),
+            ("書けなかった保存", all.failed_saves),
+            ("端末のデータの巻き戻り", all.rewound),
+            ("同期を止めた端末", all.stopped),
             ("ぶつかり", all.conflicts),
             ("ロックで守った変更", all.held),
             ("ゴミ箱に入れた文章", all.put_in_trash),

@@ -1,9 +1,10 @@
 use std::collections::BTreeMap;
 
 use model::{Content, Home, Kind, NodeId, Op, OpId, Order, Part, Place, State};
-use sync::{Author, Record, Replica, Stamp, ToServer, append_paragraph};
+use sync::{Author, Error, Record, Replica, Stamp, ToServer, append_paragraph};
 
 use super::{
+    Random,
     device::{Device, Pen},
     ledger::Ledger,
     server::{Link, Server},
@@ -14,6 +15,15 @@ pub struct World {
     pub server: Server,
     pub devices: Vec<Device>,
     pub ledger: Ledger,
+    /// 端末の時計（マイクロ秒）
+    pub now: u64,
+    /// 1手ごとに進む時間。0なら止まっていて、番号の使い回しはファイルだけで防ぐ
+    pub tick: u64,
+    pub rewound: usize,
+    /// 同期が止まった回数
+    pub stopped: usize,
+    /// 戻っても、失った記録が無かった回数
+    pub rejoined: usize,
     /// 送ったもの。同じ番号で違う中身を封じていないかを見る
     sealed: BTreeMap<Stamp, String>,
 }
@@ -23,9 +33,14 @@ impl World {
         let mut world = Self {
             server: Server::default(),
             devices: (1..=count)
-                .map(|device| Device::new(device as u16))
+                .map(|device| Device::new(device as u16, 0))
                 .collect(),
             ledger: Ledger::default(),
+            now: 0,
+            tick: 0,
+            rewound: 0,
+            stopped: 0,
+            rejoined: 0,
             sealed: BTreeMap::new(),
         };
         world.plant();
@@ -69,17 +84,34 @@ impl World {
         }
     }
 
+    /// その端末と、その端末が書いたものの控え。
+    fn parts(&mut self, device: usize) -> (&mut Device, &mut Ledger) {
+        let device = &mut self.devices[device];
+        (device, &mut self.ledger)
+    }
+
+    /// 控えを渡して、端末を動かす。
+    pub fn with<T>(&mut self, device: usize, act: impl FnOnce(&mut Device, &mut Ledger) -> T) -> T {
+        let (device, shared) = self.parts(device);
+        let Some(mut own) = device.forked.take() else {
+            return act(device, shared);
+        };
+        let result = act(device, &mut own);
+        device.forked = Some(own);
+        result
+    }
+
     /// 保存してから、送れるものを送る。
     pub fn flush(&mut self, device: usize) {
+        self.with(device, Device::save);
+        self.send(device);
+    }
+
+    /// 今送ってよいものを送る。保存の途中でもよい。
+    pub fn send(&mut self, device: usize) {
         let Some(link) = self.server.links.get_mut(&device) else {
-            self.devices[device].save(&mut self.ledger);
             return;
         };
-        // 保存する前は、何も送らない
-        if self.devices[device].replica.to_save().is_some() {
-            assert!(self.devices[device].replica.outgoing().is_empty());
-        }
-        self.devices[device].save(&mut self.ledger);
         let outgoing = self.devices[device].replica.outgoing();
         for message in &outgoing {
             let sent = match message {
@@ -99,21 +131,86 @@ impl World {
     }
 
     pub fn up(&mut self, device: usize) {
-        if !self.server.take(device) {
-            self.cut(device);
-        }
+        self.server.take(device);
     }
 
     pub fn down(&mut self, device: usize) {
         let link = self.server.links.get_mut(&device);
         if let Some(message) = link.and_then(|link| link.down.pop_front()) {
-            let device = &mut self.devices[device];
-            device
-                .replica
-                .receive(message)
-                .expect("届いたものを取り込める");
+            let index = device;
+            let device = &mut self.devices[index];
+            let result = device.replica.receive(message);
             device.check_events();
+            if let (Some(own), Ok(())) = (&device.forked, &result) {
+                // 戻ったファイルの書きかけが、送った記録と同じ中身だった。失った記録は無い
+                self.ledger.rejoin(index as u16 + 1, own);
+                device.forked = None;
+                self.rejoined += 1;
+            } else if device.forked.is_some() {
+                assert_eq!(result, Err(Error::IdentityReused));
+                assert_eq!(device.replica.stopped(), Some(&Error::IdentityReused));
+                self.stopped += 1;
+                self.cut(index);
+            } else {
+                result.expect("届いたものを取り込める");
+            }
         }
+    }
+
+    /// 端末のデータが、前に取っておいたものに戻る。戻せなければ `false` を返す。
+    ///
+    /// その端末の記録が、サーバーのデータベースに書かれる前に戻り、しかも別の端末だけが
+    /// それを持っている場合は扱わない（設計書の7章）。
+    pub fn rewind(&mut self, device: usize) -> bool {
+        let name = device as u16 + 1;
+        let forked = self.devices.iter().filter(|d| d.forked.is_some()).count();
+        let written = self.server.seqs.get(&name).copied().unwrap_or(0);
+        let live = self.server.live_seqs.get(&name).copied().unwrap_or(0);
+        let others = (0..self.devices.len()).filter(|other| *other != device);
+        let known = others.filter_map(|other| self.devices[other].replica.view().seen.get(&name));
+        let held = known.map(|last| last.seq).max().unwrap_or(0);
+        if forked + 2 >= self.devices.len()
+            || self.devices[device].forked.is_some()
+            || live > written
+            || held > written
+        {
+            return false;
+        }
+        let Some((disk, length)) = self.devices[device].copy.take() else {
+            return false;
+        };
+        self.server.links.remove(&device);
+        let now = self.now;
+        let (device, ledger) = self.parts(device);
+        device.disk = disk;
+        device.reopen(now);
+        if device.last_seq() < written {
+            let mut own = ledger.clone();
+            own.rewind(name, length);
+            device.forked = Some(own);
+            ledger.keep_upto(name, written);
+        } else {
+            ledger.rewind(name, length);
+        }
+        self.rewound += 1;
+        true
+    }
+
+    /// 今のファイルを取っておく。
+    pub fn copy(&mut self, device: usize) {
+        let length = self.ledger.length(device as u16 + 1);
+        let device = &mut self.devices[device];
+        if device.forked.is_none() && !device.disk.file.is_empty() {
+            device.copy = Some((device.disk.clone(), length));
+        }
+    }
+
+    pub fn power_off(&mut self, device: usize, random: &mut Random) {
+        self.server.links.remove(&device);
+        let now = self.now;
+        self.with(device, |device, ledger| {
+            device.power_off(random, ledger, now)
+        });
     }
 
     /// サーバーが落ちて、立ち上がる。`written` なら、書いた直後で知らせる前に落ちる。
@@ -136,9 +233,18 @@ impl World {
 
     /// 全員がつながり直し、送り終えるまで待つ。
     pub fn settle(&mut self) {
+        self.settle_only(&(0..self.devices.len()).collect::<Vec<_>>());
+    }
+
+    /// 選んだ端末だけがつながり直し、送り終えるまで待つ。
+    pub fn settle_only(&mut self, devices: &[usize]) {
         for _ in 0..50 {
-            for device in 0..self.devices.len() {
+            for device in devices.iter().copied() {
                 self.devices[device].replica.seal();
+                if self.devices[device].replica.stopped().is_some() {
+                    self.flush(device);
+                    continue;
+                }
                 self.connect(device);
                 self.flush(device);
                 while self
@@ -151,7 +257,7 @@ impl World {
                 }
             }
             self.server.write(true);
-            for device in 0..self.devices.len() {
+            for device in devices.iter().copied() {
                 while self
                     .server
                     .links
@@ -161,10 +267,14 @@ impl World {
                     self.down(device);
                 }
             }
-            let quiet = |device: &Device| {
-                device.replica.is_settled() && device.replica.number() == self.server.written()
+            let quiet = |index: &usize| {
+                let replica = &self.devices[*index].replica;
+                let caught_up = replica.is_settled()
+                    && replica.number() == self.server.written()
+                    && self.server.links.contains_key(index);
+                replica.stopped().is_some() || caught_up
             };
-            if self.devices.iter().all(quiet) && self.server.links.len() == self.devices.len() {
+            if devices.iter().all(quiet) {
                 return;
             }
         }
@@ -173,13 +283,26 @@ impl World {
 
     pub fn check(&mut self) -> usize {
         self.settle();
+        // 送った記録を失った端末だけが止まり、その端末で書いた文字は端末に残る
+        for device in &self.devices {
+            let replica = &device.replica;
+            assert_eq!(replica.stopped().is_some(), device.forked.is_some());
+            if let Some(own) = &device.forked {
+                own.check_own(replica.device(), replica.view());
+            }
+        }
+        let alive = self.devices.iter().position(|d| d.forked.is_none());
+        let first = alive.expect("止まらない端末がある");
         // 最後にもう一度まとめ、それを全員が受け取る
-        self.compact(0, self.devices[0].replica.number(), false);
+        self.compact(first, self.devices[first].replica.number(), false);
         self.settle();
 
-        let floor = self.devices[0].replica.floor();
-        let expected = self.devices[0].replica.confirmed().clone();
+        let floor = self.devices[first].replica.floor();
+        let expected = self.devices[first].replica.confirmed().clone();
         for device in &mut self.devices {
+            if device.forked.is_some() {
+                continue;
+            }
             let name = device.replica.device();
             assert!(
                 *device.replica.confirmed() == expected,
@@ -188,7 +311,7 @@ impl World {
             assert!(*device.replica.view() == expected, "端末{name}の画面が違う");
             device.save(&mut self.ledger);
             let stored = device.disk.stored().unwrap();
-            let (mut reopened, _) = Replica::open(stored).unwrap();
+            let (mut reopened, _) = Replica::open(stored, 0).unwrap();
             let mut reopened_state = reopened.confirmed().clone();
             reopened_state.prune(floor);
             same(
@@ -202,7 +325,8 @@ impl World {
 
         // 新しい端末は、まとめから始めても同じになる
         let newcomer = self.devices.len();
-        self.devices.push(Device::new(newcomer as u16 + 1));
+        self.devices
+            .push(Device::new(newcomer as u16 + 1, self.now));
         self.settle();
         let joined = self.devices[newcomer].replica.confirmed();
         same(joined, &expected, "新しい端末");

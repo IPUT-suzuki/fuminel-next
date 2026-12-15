@@ -8,6 +8,8 @@ pub struct Link {
     pub up: VecDeque<ToServer>,
     pub down: VecDeque<ToDevice>,
     joined: bool,
+    /// 記録を断った。`Resume` が届くまで、あとの記録も受けない
+    rejecting: bool,
 }
 
 #[derive(Clone)]
@@ -25,7 +27,7 @@ pub struct Server {
     pub records: Vec<(u64, Sealed)>,
     pub snapshot: Option<Saved>,
     pub older: Vec<Saved>,
-    seqs: BTreeMap<u16, u32>,
+    pub seqs: BTreeMap<u16, u32>,
     /// 端末ごとの、封じた番号の最後
     stamps: BTreeMap<u16, u64>,
     written: u64,
@@ -34,7 +36,7 @@ pub struct Server {
 
     // メモリ。落ちると消える
     pending: Vec<(u64, Sealed)>,
-    live_seqs: BTreeMap<u16, u32>,
+    pub live_seqs: BTreeMap<u16, u32>,
 
     pub links: BTreeMap<usize, Link>,
     pub counts: Counts,
@@ -50,6 +52,8 @@ pub struct Counts {
     pub duplicates: usize,
     /// 元にした番号が古く、受けなかった記録
     pub rejected: usize,
+    /// 断ったあと、続きから送り直すまでに捨てた記録
+    pub skipped: usize,
     pub compacted: usize,
     /// ほかの端末が先にまとめたか、届く途中の記録が古い版を使うので、受けなかったまとめ
     pub refused: usize,
@@ -75,10 +79,14 @@ impl Server {
         }
     }
 
-    /// 端末から届いたものを1つ処理する。接続を切るときは `false` を返す。
-    pub fn take(&mut self, from: usize) -> bool {
+    fn link(&mut self, device: usize) -> &mut Link {
+        self.links.get_mut(&device).expect("今受け取った接続")
+    }
+
+    /// 端末から届いたものを1つ処理する。
+    pub fn take(&mut self, from: usize) {
         let Some(message) = self.links.get_mut(&from).and_then(|l| l.up.pop_front()) else {
-            return true;
+            return;
         };
         match message {
             ToServer::Connect { number } => {
@@ -99,34 +107,38 @@ impl Server {
                     confirmed: self.written,
                     stamped: self.stamps.get(&(from as u16 + 1)).copied().unwrap_or(0),
                 };
-                let link = self.links.get_mut(&from).expect("今受け取った接続");
+                let link = self.link(from);
                 link.down.push_back(welcome);
                 link.joined = true;
             }
-            ToServer::Send(sealed) => return self.number(from, sealed),
+            ToServer::Send(_) if self.link(from).rejecting => self.counts.skipped += 1,
+            ToServer::Send(sealed) => self.number(from, sealed),
+            ToServer::Resume => self.link(from).rejecting = false,
             ToServer::Upload(upload) => self.compact(from, upload),
             ToServer::Fetch => {
                 if let Some(s) = &self.snapshot {
                     let parts = s.parts.clone().into_iter().collect();
                     let message = ToDevice::Snapshot(s.head.clone(), parts);
-                    let link = self.links.get_mut(&from).expect("今受け取った接続");
-                    link.down.push_back(message);
+                    self.link(from).down.push_back(message);
                 }
             }
         }
-        true
     }
 
-    fn number(&mut self, from: usize, sealed: Sealed) -> bool {
+    fn number(&mut self, from: usize, sealed: Sealed) {
         let (device, seq) = (sealed.device, sealed.seq);
         let last = self.live_seqs.get(&device).copied().unwrap_or(0);
         if seq <= last {
             self.counts.duplicates += 1;
-            return true;
+            return;
         }
         if sealed.base < self.floor() {
             self.counts.rejected += 1;
-            return false;
+            let floor = self.floor();
+            let link = self.link(from);
+            link.rejecting = true;
+            link.down.push_back(ToDevice::Rejected { floor });
+            return;
         }
         assert_eq!(seq, last + 1, "端末{device}の記録が抜けて届いた");
         self.counts.relayed += usize::from(from != usize::from(device) - 1);
@@ -139,9 +151,7 @@ impl Server {
             device,
             seq,
         };
-        let link = self.links.get_mut(&from).expect("今受け取った接続");
-        link.down.push_back(accepted);
-        true
+        self.link(from).down.push_back(accepted);
     }
 
     fn compact(&mut self, from: usize, upload: Upload) {
@@ -155,8 +165,7 @@ impl Server {
                 .all(|(number, sealed)| *number <= upload.number || sealed.base >= upload.floor);
         if !fits {
             self.counts.refused += 1;
-            let link = self.links.get_mut(&from).expect("今受け取った接続");
-            link.down.push_back(ToDevice::Refused);
+            self.link(from).down.push_back(ToDevice::Refused);
             return;
         }
         self.counts.compacted += 1;

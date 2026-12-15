@@ -3,8 +3,8 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use model::{
-    Dead, Home, Kind, Loose, Node, NodeId, OpId, Order, ParaId, Paragraph, State, Variant, Why,
-    Work,
+    Dead, Home, Kind, Last, Loose, Node, NodeId, OpId, Order, ParaId, Paragraph, State, Variant,
+    Why, Work,
 };
 
 use crate::{
@@ -65,7 +65,7 @@ pub struct Snapshot {
 pub struct Head {
     pub number: u64,
     pub floor: u64,
-    pub seen: BTreeMap<u16, u32>,
+    pub seen: BTreeMap<u16, Last>,
     pub work: Work,
     /// 章・話・場面
     pub nodes: BTreeMap<NodeId, Arc<Node>>,
@@ -79,7 +79,7 @@ impl Head {
         if r.byte()? != FORMAT {
             return Err(Error::Format);
         }
-        Ok(Self {
+        let head = Self {
             number: r.number()?,
             floor: r.number()?,
             seen: r.seen()?,
@@ -90,7 +90,11 @@ impl Head {
             },
             nodes: r.list(read_node)?.into_iter().collect(),
             parts: r.list(read_entry)?,
-        })
+        };
+        if State::has_cycle(&head.nodes) {
+            return Err(Error::Malformed);
+        }
+        Ok(head)
     }
 
     pub fn parts(&self) -> impl Iterator<Item = (Stamp, &PartKind)> {
@@ -275,6 +279,9 @@ impl Snapshot {
                     state.dead = dead.into_iter().collect();
                 }
             }
+        }
+        if State::has_cycle(&state.nodes) {
+            return Err(Error::Malformed);
         }
         Ok(state)
     }

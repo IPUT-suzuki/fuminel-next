@@ -3,8 +3,8 @@
 use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
 use model::{
-    Attached, Batch, Change, Content, Home, Kind, Mark, MarkKind, NodeId, Op, OpId, Order, ParaId,
-    Part, Place, WorkField,
+    Attached, Batch, Change, Content, Home, Kind, Last, Mark, MarkKind, NodeId, Op, OpId, Order,
+    ParaId, Part, Place, WorkField,
 };
 
 use crate::{Error, Stamp};
@@ -161,11 +161,12 @@ impl Writer {
         self.order(&place.order);
     }
 
-    pub fn seen(&mut self, seen: &BTreeMap<u16, u32>) {
+    pub fn seen(&mut self, seen: &BTreeMap<u16, Last>) {
         self.size(seen.len());
-        for (device, seq) in seen {
+        for (device, last) in seen {
             self.number(u64::from(*device));
-            self.number(u64::from(*seq));
+            self.number(u64::from(last.seq));
+            self.bytes.extend(last.digest.to_le_bytes());
         }
     }
 
@@ -339,6 +340,19 @@ impl Writer {
     }
 }
 
+/// 変更の照合値（FNV-1a）。添えた中身や封じ方が変わっても、変更が同じなら同じになる。
+///
+/// 偽造を防ぐのは暗号の役目で、これは自分の端末どうしの取り違えを見つけるためのもの。
+pub(crate) fn digest(ops: &[Op]) -> u64 {
+    let mut w = Writer::new();
+    for op in ops {
+        w.op(op);
+    }
+    w.bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, byte| {
+        (hash ^ u64::from(*byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
 pub(crate) struct Reader<'a> {
     bytes: &'a [u8],
     last: (u16, u32),
@@ -406,10 +420,16 @@ impl<'a> Reader<'a> {
 
     pub fn list<T>(&mut self, mut read: impl FnMut(&mut Self) -> Read<T>) -> Read<Vec<T>> {
         let size: usize = self.number()?;
-        // 壊れた大きさで場所を取りすぎないよう、残りの長さまでにする
-        let mut items = Vec::with_capacity(size.min(self.bytes.len()));
+        // どの要素も1バイト以上ある
+        if size > self.bytes.len() {
+            return Err(Error::Malformed);
+        }
+        // 件数は信じず、読めた分だけ場所を広げる。広げられなくても、落ちずにエラーにする
+        let mut items = Vec::new();
         for _ in 0..size {
-            items.push(read(self)?);
+            let item = read(self)?;
+            items.try_reserve(1).map_err(|_| Error::Malformed)?;
+            items.push(item);
         }
         Ok(items)
     }
@@ -492,10 +512,15 @@ impl<'a> Reader<'a> {
     }
 
     pub fn content(&mut self) -> Read<Content> {
-        Ok(Content {
+        let content = Content {
             text: self.text()?,
             marks: self.list(Self::mark)?,
-        })
+        };
+        if content.is_valid() {
+            Ok(content)
+        } else {
+            Err(Error::Malformed)
+        }
     }
 
     fn change(&mut self) -> Read<Change> {
@@ -518,8 +543,14 @@ impl<'a> Reader<'a> {
         })
     }
 
-    pub fn seen(&mut self) -> Read<BTreeMap<u16, u32>> {
-        let seen = self.list(|r| Ok((r.number()?, r.number()?)))?;
+    pub fn seen(&mut self) -> Read<BTreeMap<u16, Last>> {
+        let seen = self.list(|r| {
+            let (device, seq) = (r.number()?, r.number()?);
+            let (digest, rest) = r.bytes.split_first_chunk().ok_or(Error::Malformed)?;
+            r.bytes = rest;
+            let digest = u64::from_le_bytes(*digest);
+            Ok((device, Last { seq, digest }))
+        })?;
         Ok(seen.into_iter().collect())
     }
 
@@ -622,11 +653,35 @@ impl<'a> Reader<'a> {
     }
 
     pub fn batch(&mut self, device: u16, seq: u32) -> Read<Batch> {
+        let attached = self.attached()?;
+        let ops = self.list(Self::op)?;
         Ok(Batch {
             device,
             seq,
-            attached: self.attached()?,
-            ops: self.list(Self::op)?,
+            digest: digest(&ops),
+            attached,
+            ops,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 件数の分の場所を先に取ると、確保できずに落ちる。
+    #[test]
+    fn a_list_does_not_trust_its_count() {
+        const COUNT: usize = 1 << 26;
+        let mut w = Writer::new();
+        w.size(COUNT);
+        w.bytes.resize(w.bytes.len() + COUNT, 0);
+        let found = Reader::new(&w.bytes).list(|_| Err::<[u64; 1 << 13], _>(Error::Malformed));
+        assert_eq!(found.err(), Some(Error::Malformed));
+
+        // 残りの長さを超える件数は、1つも読まない
+        w.bytes.pop();
+        let found = Reader::new(&w.bytes).list(|_| -> Read<()> { panic!("読もうとした") });
+        assert_eq!(found, Err(Error::Malformed));
     }
 }

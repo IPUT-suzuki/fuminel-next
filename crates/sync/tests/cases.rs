@@ -324,7 +324,7 @@ fn a_torn_tail_is_dropped_at_any_byte() {
     let stored = world.devices[0].disk.stored().unwrap();
     let open = |file: Vec<u8>| {
         let parts = stored.parts.clone();
-        Replica::open(Stored { file, parts })
+        Replica::open(Stored { file, parts }, 0)
     };
     let text = |replica: &Replica| {
         let paragraph = replica.view().paragraph(para(0)).unwrap();
@@ -354,7 +354,7 @@ fn damage_in_the_middle_is_reported() {
     }
     let mut stored = world.devices[0].disk.stored().unwrap();
     stored.file[before + 12] ^= 1;
-    let Err(Error::Damaged(damaged)) = Replica::open(stored) else {
+    let Err(Error::Damaged(damaged)) = Replica::open(stored, 0) else {
         panic!("壊れているのに開けた");
     };
     assert!(damaged.at == before && damaged.resumes > before);
@@ -372,7 +372,7 @@ fn a_reused_identity_stops_instead_of_losing_text() {
     send(&mut world, 0);
     world.cut(0);
 
-    let (mut old, _) = Replica::open(Stored { file, parts }).unwrap();
+    let (mut old, _) = Replica::open(Stored { file, parts }, 0).unwrap();
     let at = Pos {
         para: para(0),
         byte: 0,
@@ -494,7 +494,7 @@ fn a_draft_is_the_same_after_reopening() {
         world.flush(0);
     }
     let stored = world.devices[0].disk.stored().unwrap();
-    let (mut reopened, _) = Replica::open(stored).unwrap();
+    let (mut reopened, _) = Replica::open(stored, 0).unwrap();
     let original = &mut world.devices[0].replica;
     assert!(reopened.view() == original.view());
     for replica in [&mut reopened, original] {
@@ -511,7 +511,7 @@ fn malformed_bytes_do_not_panic() {
         delete: 0,
         insert: "壊れる前の文".to_owned(),
     };
-    let mut replica = Replica::new(1);
+    let mut replica = Replica::new(1, 0);
     let home = body();
     let order = model::Order::between(None, None, 1);
     let content = Content::plain("元");
@@ -530,6 +530,7 @@ fn malformed_bytes_do_not_panic() {
     let batch = model::Batch {
         device: 1,
         seq: 1,
+        digest: 0,
         attached: vec![model::Attached {
             para,
             version: para.0,
@@ -582,7 +583,7 @@ fn a_stamp_is_never_used_for_two_contents() {
     type_at(&mut world, 0, para(1), "消える");
     world.cut(0);
     let stored = world.devices[0].disk.stored().unwrap();
-    let (reopened, _) = Replica::open(stored).unwrap();
+    let (reopened, _) = Replica::open(stored, 0).unwrap();
     world.devices[0].replica = reopened;
     world.ledger.lost(1);
     world.connect(0);

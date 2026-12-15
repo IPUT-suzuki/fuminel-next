@@ -194,6 +194,34 @@ pub struct Attached {
 pub struct Batch {
     pub device: DeviceId,
     pub seq: u32,
+    /// `ops` の照合値。書きかけの間は0
+    pub digest: u64,
     pub attached: Vec<Attached>,
     pub ops: Vec<Op>,
+}
+
+/// ある端末の記録を、どこまで当てたか。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Last {
+    /// 最後の記録の番号
+    pub seq: u32,
+    /// 始めからそこまでの記録の照合値をつないだもの。
+    ///
+    /// 端末のデータが前に戻ると、同じ番号で違う記録を書くことがある。番号が同じでも、これで見分ける
+    pub digest: u64,
+}
+
+impl Last {
+    /// 次の記録を当てたあと。
+    #[must_use]
+    pub fn then(self, seq: u32, digest: u64) -> Self {
+        // 前の値を混ぜてから足し、順番の違いも値に出す（SplitMix64 の混ぜ方）
+        let mut mixed = self.digest.wrapping_add(0x9e37_79b9_7f4a_7c15);
+        mixed = (mixed ^ (mixed >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+        mixed = (mixed ^ (mixed >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+        Self {
+            seq,
+            digest: (mixed ^ (mixed >> 31)) ^ digest,
+        }
+    }
 }

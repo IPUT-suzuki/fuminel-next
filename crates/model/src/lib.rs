@@ -11,5 +11,5 @@ mod state;
 
 pub use content::{Change, Content, Mark, MarkKind};
 pub use id::{DeviceId, NodeId, OpId, Order, ParaId, Version};
-pub use op::{Attached, Batch, Home, Kind, Op, Part, Place, WorkField};
+pub use op::{Attached, Batch, Home, Kind, Last, Op, Part, Place, WorkField};
 pub use state::{Dead, Event, Loose, Node, Paragraph, State, Variant, Why, Work};

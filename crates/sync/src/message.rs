@@ -11,6 +11,8 @@ pub enum ToServer {
         number: u64,
     },
     Send(Sealed),
+    /// 断られたことが分かった。ここから先は、断られた所から送り直したもの
+    Resume,
     Upload(Upload),
     /// 今のまとめを求める
     Fetch,
@@ -54,6 +56,13 @@ pub enum ToDevice {
         number: u64,
         device: u16,
         seq: u32,
+    },
+    /// 記録が `floor` より前を元にしていて、受けられなかった。
+    ///
+    /// あとに続く記録は、断った記録の上に書いたものかもしれない。サーバーは
+    /// [`ToServer::Resume`] が届くまで、この接続の記録を受けずに捨てる
+    Rejected {
+        floor: u64,
     },
     /// ここまでデータベースに書けた
     Confirmed(u64),
