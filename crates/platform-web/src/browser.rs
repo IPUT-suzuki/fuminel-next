@@ -1,0 +1,131 @@
+//! ブラウザの機能のうち、`web-sys` に無いか、無いブラウザで止まってしまうもの。
+
+use std::time::Duration;
+
+use app::StorageError;
+use js_sys::{Function, JsString, Promise, Reflect};
+use wasm_bindgen::{JsCast, prelude::*};
+use wasm_bindgen_futures::{JsFuture, spawn_local};
+use web_sys::{AbortSignal, FileSystemDirectoryHandle, FileSystemFileHandle};
+
+// 古いブラウザや https でないページでは、関数や `navigator.locks` そのものが無い。
+// `catch` を付けて、無いときもエラーとして受け取る
+#[wasm_bindgen]
+extern "C" {
+    #[wasm_bindgen(catch, js_namespace = ["navigator", "storage"], js_name = getDirectory)]
+    fn get_directory() -> Result<Promise, JsValue>;
+
+    #[wasm_bindgen(catch, js_namespace = ["navigator", "locks"], js_name = request)]
+    fn request_lock(name: &str, options: &JsValue, run: &Function) -> Result<Promise, JsValue>;
+
+    type AccessHandles;
+    #[wasm_bindgen(catch, method, structural, js_name = createSyncAccessHandle)]
+    fn create(this: &AccessHandles) -> Result<Promise, JsValue>;
+
+    #[wasm_bindgen(js_name = setTimeout)]
+    fn set_timeout(run: &Function, ms: f64) -> JsValue;
+
+    #[wasm_bindgen(js_namespace = performance)]
+    fn now() -> f64;
+}
+
+/// 戻らない時計の時刻。
+pub fn clock() -> Duration {
+    Duration::from_secs_f64(now() / 1000.)
+}
+
+pub fn after(wait: Duration, run: impl FnOnce() + 'static) {
+    // 切り捨てると、時刻の少し前に呼ばれて空振りする
+    let ms = (wait.as_secs_f64() * 1000.).ceil();
+    set_timeout(Closure::once_into_js(run).unchecked_ref(), ms);
+}
+
+pub async fn sleep(wait: Duration) {
+    let promise = Promise::new(&mut |resolve, _| {
+        after(wait, move || {
+            let _ = resolve.call0(&JsValue::NULL);
+        });
+    });
+    let _ = JsFuture::from(promise).await;
+}
+
+pub async fn root() -> Result<FileSystemDirectoryHandle, JsValue> {
+    Ok(JsFuture::from(get_directory()?).await?.unchecked_into())
+}
+
+pub async fn access_handle(
+    file: &FileSystemFileHandle,
+) -> Result<web_sys::FileSystemSyncAccessHandle, JsValue> {
+    let file: &AccessHandles = file.unchecked_ref();
+    Ok(JsFuture::from(file.create()?).await?.unchecked_into())
+}
+
+/// 取った鍵。タブや裏の処理が終わったときも、ブラウザが返す。
+pub struct Lock {
+    release: Function,
+}
+
+impl Lock {
+    /// 取れるまで待つ。`signal` でやめると、その理由をエラーで返す。
+    pub async fn take(name: &str, signal: &AbortSignal) -> Result<Self, JsValue> {
+        let options = js_sys::Object::new();
+        Reflect::set(&options, &"signal".into(), signal)?;
+        let mut release = None;
+        let held = Promise::new(&mut |resolve, _| release = Some(resolve));
+        let mut requested = Ok(());
+        let taken = Promise::new(&mut |resolve, reject| {
+            let held = held.clone();
+            // 返した Promise が終わるまで、鍵を持ち続ける
+            let run = Closure::once_into_js(move || {
+                let _ = resolve.call0(&JsValue::NULL);
+                held
+            });
+            match request_lock(name, &options, run.unchecked_ref()) {
+                Ok(request) => spawn_local(async move {
+                    if let Err(error) = JsFuture::from(request).await {
+                        let _ = reject.call1(&JsValue::NULL, &error);
+                    }
+                }),
+                Err(error) => requested = Err(error),
+            }
+        });
+        requested?;
+        JsFuture::from(taken).await?;
+        let release = release.expect("Promise はすぐに作られる");
+        Ok(Self { release })
+    }
+
+    pub fn release(self) {
+        let _ = self.release.call0(&JsValue::NULL);
+    }
+}
+
+/// 例外の `name`（`QuotaExceededError` など）。
+fn name_of(error: &JsValue) -> String {
+    let name = Reflect::get(error, &"name".into()).ok();
+    name.and_then(|name| name.as_string()).unwrap_or_default()
+}
+
+fn describe(error: &JsValue) -> String {
+    let text = error.dyn_ref::<js_sys::Object>().map(|e| e.to_string());
+    text.or_else(|| error.dyn_ref::<JsString>().cloned())
+        .map_or_else(|| format!("{error:?}"), String::from)
+}
+
+/// 読み書きの失敗。
+pub fn failed(error: JsValue) -> StorageError {
+    match &*name_of(&error) {
+        "QuotaExceededError" => StorageError::Full,
+        _ => StorageError::Other(describe(&error)),
+    }
+}
+
+/// 置き場や鍵を使い始めるときの失敗。機能が無いか、許されていないものを分ける。
+pub fn unavailable(error: JsValue) -> StorageError {
+    match &*name_of(&error) {
+        "TypeError" | "SecurityError" | "NotSupportedError" => {
+            StorageError::Unsupported(describe(&error))
+        }
+        _ => failed(error),
+    }
+}

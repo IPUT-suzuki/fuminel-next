@@ -13,6 +13,7 @@
 | 整形 | `cargo fmt` |
 | 組版の時間 | `cargo run --release -p tategaki --example time` |
 | 試作の Web 版を作る | `./spikes/tategaki-web/build.sh`（`dist/` に出る） |
+| 保存をブラウザで確かめる | `cd crates/platform-web/check && ./build.sh && pnpm install && pnpm run check`（強制終了は `pnpm run kill 100`、時間は `pnpm run time`） |
 | 試作をブラウザで確かめる | `cd spikes/tategaki-web && pnpm install && pnpm run check`（先に `build.sh`） |
 
 要るもの：Rust（版は `rust-toolchain.toml`）、`wasm-bindgen-cli`（`Cargo.lock` の `wasm-bindgen` と同じ版）。
@@ -25,6 +26,8 @@
 | `crates/model/` | 作品の木と本文の形、変更を当てる処理。何にも依存しない |
 | `crates/sync/` | 変更の記録、まとめ、端末どうしをそろえる処理 |
 | `crates/crypto/` | 暗号化、鍵の受け渡し、署名、復元コード |
+| `crates/app/` | 画面から呼ぶ操作と、保存の時機。画面にもブラウザにも依存しない |
+| `crates/platform-web/` | ブラウザの保存（OPFS）と、書けるタブを1つに限る処理 |
 | `spikes/tategaki-web/` | gpui の Web 版で試す画面。捨てる前提 |
 | `spikes/crypto-bench/` | 暗号をブラウザで測る画面。捨てる前提 |
 | `spikes/font-split/` | 分けたフォントで組版と描画を比べる試作。捨てる前提 |

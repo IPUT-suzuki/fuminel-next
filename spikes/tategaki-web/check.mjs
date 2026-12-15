@@ -1,6 +1,7 @@
 // dist/ を Chromium で開き、変換・操作・長い文章の速さを確かめる。
 // 使い方：./build.sh && pnpm run check [写真を置くフォルダ]
 // CHECK_URL を渡すと、dist/ の代わりにそのアドレスを開く（配信の設定ごと確かめるとき）
+// CHECK_DIST を渡すと、別のフォルダを配る（直す前の版と比べるとき）
 import assert from 'node:assert/strict'
 import { createReadStream } from 'node:fs'
 import { createServer } from 'node:http'
@@ -8,7 +9,7 @@ import { extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
 
-const dist = fileURLToPath(new URL('../../dist', import.meta.url))
+const dist = process.env.CHECK_DIST ?? fileURLToPath(new URL('../../dist', import.meta.url))
 const shots = process.argv[2]
 const types = {
   '.html': 'text/html',
@@ -28,7 +29,13 @@ await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
 
 const browser = await chromium.launch({
   channel: 'chromium',
-  args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--disable-features=WebGPU'],
+  args: [
+    '--use-angle=swiftshader',
+    '--enable-unsafe-swiftshader',
+    '--disable-features=WebGPU',
+    // https でも localhost でもないアドレス。名前を手元のサーバーに向けるだけで、外へは開かない
+    '--host-resolver-rules=MAP insecure.test 127.0.0.1',
+  ],
 })
 const context = await browser.newContext({
   viewport: { width: 1100, height: 720 },
@@ -258,6 +265,74 @@ await check('横書きでも入力でき、変換を受ける文字が動かな�
   await page.mouse.click(60, 25)
   assert.equal((await probe()).vertical, true)
   return note
+})
+
+// 別の画面を開く。クリップボードの試験は、画面ごとに設定が違う
+const openAnother = async (url, init) => {
+  const other = await browser.newContext({ viewport: { width: 1100, height: 720 } })
+  if (init) await other.addInitScript(init)
+  const tab = await other.newPage()
+  const errors = []
+  tab.on('pageerror', (error) => errors.push(String(error)))
+  tab.on('console', (message) => {
+    if (message.type() === 'error' && !message.text().includes('404')) errors.push(message.text())
+  })
+  await tab.goto(url)
+  await tab.waitForFunction(() => window.tategaki?.probe())
+  const read = async () => {
+    await tab.evaluate(
+      () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))),
+    )
+    return JSON.parse(await tab.evaluate(() => window.tategaki.probe()))
+  }
+  return { other, tab, errors, read }
+}
+
+// コピーと切り取りがクリップボードに断られても、画面が止まらず、切り取りで本文が消えず、入力が続けられる
+const keepsEditing = async ({ tab, errors, read }) => {
+  await tab.mouse.click(1049, 300)
+  const first = await read()
+  for (let i = 0; i < 2; i++) await tab.keyboard.press('Shift+ArrowDown')
+  await tab.keyboard.press('Control+c')
+  await tab.waitForTimeout(150)
+  assert.equal((await read()).text, first.text, 'コピーで本文が変わった')
+  await tab.keyboard.type('a') // 選んだ2文字を置き換える
+  const typed = await read()
+  assert.equal(typed.length, first.length - 1, 'コピーのあとに入力できない')
+  await tab.keyboard.press('Shift+ArrowUp')
+  await tab.keyboard.press('Control+x')
+  await tab.waitForTimeout(150)
+  const cut = await read()
+  assert.equal(cut.text, typed.text, 'コピーできなかった切り取りで本文が消えた')
+  await tab.keyboard.press('ArrowDown')
+  await tab.keyboard.type('c')
+  assert.equal((await read()).length, typed.length + 1, '切り取りのあとに入力できない')
+  assert.deepEqual(errors, [])
+}
+
+await check('http:// の localhost 以外：クリップボードが無くても、コピー・切り取りのあとに入力でき、本文が残る', async () => {
+  const handle = await openAnother(`http://insecure.test:${server.address().port}/`)
+  const state = await handle.tab.evaluate(() => [window.isSecureContext, navigator.clipboard === undefined])
+  assert.deepEqual(state, [false, true], 'この試験は、クリップボードの無い画面で開く必要がある')
+  try {
+    await keepsEditing(handle)
+  } finally {
+    await handle.other.close()
+  }
+})
+
+await check('ブラウザがクリップボードへの書き込みを断っても、切り取りで本文が残り、入力できる', async () => {
+  const handle = await openAnother(`http://127.0.0.1:${server.address().port}/`, () => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: () => Promise.reject(new DOMException('denied', 'NotAllowedError')) },
+    })
+  })
+  try {
+    await keepsEditing(handle)
+  } finally {
+    await handle.other.close()
+  }
 })
 
 const summary = (values) => {

@@ -1,0 +1,11 @@
+{
+  "name": "platform-web-check",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "node check.mjs",
+    "kill": "node kill.mjs",
+    "time": "node time.mjs"
+  },
+  "devDependencies": { "playwright": "1.65.1" }
+}

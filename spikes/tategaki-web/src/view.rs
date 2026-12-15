@@ -3,9 +3,9 @@ use std::{f32::consts::FRAC_PI_2, ops::Range};
 use gpui::{
     Bounds, ClipboardItem, Context, CursorStyle, ElementInputHandler, EntityInputHandler,
     FocusHandle, FontId, GlyphId, Hsla, InteractiveElement as _, IntoElement, KeyBinding,
-    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels, Point, Render,
-    ScrollEvent, StatefulInteractiveElement as _, Styled as _, UTF16Selection, Window, actions,
-    canvas, div, fill, font, point, px, radians, rgb, rgba, size,
+    MouseButton, MouseDownEvent, MouseMoveEvent, ParentElement as _, Pixels, Point, Render, Result,
+    ScrollEvent, StatefulInteractiveElement as _, Styled as _, Task, UTF16Selection, Window,
+    actions, canvas, div, fill, font, point, px, radians, rgb, rgba, size,
 };
 use model::{Kind, NodeId, Op, Order, Part, Place};
 use sync::{Replica, append_paragraph};
@@ -328,14 +328,48 @@ impl EditorView {
         self.changed(window, cx);
     }
 
-    fn copy(&mut self, cx: &mut Context<Self>) -> bool {
+    /// 選択をクリップボードへ書く。結果は非同期に分かる（https でなかったり、ブラウザが断ったりする）。
+    /// 選択が空なら何もしない。
+    fn copy(&mut self, cx: &mut Context<Self>) -> Option<Task<Result<()>>> {
         let selection = self.editor.selection();
         if selection.start == selection.end {
-            return false;
+            return None;
         }
         let text = self.editor.document().text_in(selection);
-        cx.write_to_clipboard(ClipboardItem::new_string(text));
-        true
+        Some(cx.write_to_clipboard_async(ClipboardItem::new_string(text)))
+    }
+
+    fn on_copy(&mut self, cx: &mut Context<Self>) {
+        if let Some(written) = self.copy(cx) {
+            cx.spawn(async move |_, _| warn_unless_ok(written.await))
+                .detach();
+        }
+    }
+
+    /// コピーできたと分かってから消す。できなかったり、待つ間に選択や本文が変わったりしたら消さない。
+    fn on_cut(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let selection = self.editor.selection();
+        let copied = self.editor.document().text_in(selection.clone());
+        let Some(written) = self.copy(cx) else {
+            return;
+        };
+        cx.spawn_in(window, async move |this, cx| {
+            let result = written.await;
+            let copied_ok = result.is_ok();
+            warn_unless_ok(result);
+            if !copied_ok {
+                return;
+            }
+            this.update_in(cx, |view, window, cx| {
+                let unchanged = view.editor.selection() == selection
+                    && view.editor.document().text_in(selection) == copied;
+                if unchanged {
+                    view.delete(false, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
     }
 
     fn on_mouse_down(
@@ -557,6 +591,13 @@ enum Arrow {
     Down,
     Left,
     Right,
+}
+
+/// コピーできなかったことは、ブラウザの console に残す。
+fn warn_unless_ok(result: Result<()>) {
+    if let Err(error) = result {
+        web_sys::console::warn_1(&format!("コピーできません：{error:#}").into());
+    }
 }
 
 fn report<T>(result: Result<T, impl std::fmt::Debug>) {
@@ -792,14 +833,8 @@ impl Render for EditorView {
                     .on_action(cx.listener(|v, _: &Backspace, w, cx| v.delete(false, w, cx)))
                     .on_action(cx.listener(|v, _: &Delete, w, cx| v.delete(true, w, cx)))
                     .on_action(cx.listener(|v, _: &Enter, w, cx| v.insert("\n", w, cx)))
-                    .on_action(cx.listener(|v, _: &Copy, _, cx| {
-                        v.copy(cx);
-                    }))
-                    .on_action(cx.listener(|v, _: &Cut, w, cx| {
-                        if v.copy(cx) {
-                            v.delete(false, w, cx);
-                        }
-                    }))
+                    .on_action(cx.listener(|v, _: &Copy, _, cx| v.on_copy(cx)))
+                    .on_action(cx.listener(|v, _: &Cut, w, cx| v.on_cut(w, cx)))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
                     .on_mouse_move(cx.listener(Self::on_mouse_move))
                     .on_mouse_up(
