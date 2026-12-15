@@ -393,16 +393,12 @@ impl EditorView {
         self.moved(window, cx);
     }
 
-    /// ブラウザの単語区切りで選ぶ。対応していないブラウザでは、組版の部品の区切りで選ぶ。
+    /// ブラウザの単語区切りで選ぶ。対応していないブラウザでは、文字の種類の区切りで選ぶ。
     fn select_word(&mut self) {
-        let head = self.editor.head();
-        let text = self.editor.document().paragraphs()[head.paragraph].text();
-        if let Some(word) = words::range_at(text, head.byte) {
-            self.editor
-                .select(Pos::new(head.paragraph, word.start)..Pos::new(head.paragraph, word.end));
-        } else {
-            report(self.editor.select_word());
-        }
+        let document = self.editor.document();
+        let (index, _) = document.locate(self.editor.head());
+        let boundaries = words::boundaries(document.paragraphs()[index].text());
+        report(self.editor.select_word(boundaries.as_deref()));
     }
 
     fn on_mouse_move(

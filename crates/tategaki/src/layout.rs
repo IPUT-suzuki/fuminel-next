@@ -150,8 +150,13 @@ impl ParagraphLayout {
         self.text.as_ref()?.prev_grapheme_boundary(byte)
     }
 
-    pub fn word(&self, byte: usize) -> Option<Range<usize>> {
-        self.text.as_ref()?.word_range_at(byte)
+    /// `byte` の文字を含む単語。`boundaries` は単語の切れ目で、無ければ文字の種類で区切る。
+    pub fn word(&self, byte: usize, boundaries: Option<&[usize]>) -> Option<Range<usize>> {
+        let text = self.text.as_ref()?;
+        match boundaries {
+            Some(boundaries) => text.word_range_in(byte, boundaries.iter().copied()),
+            None => text.word_range_at(byte),
+        }
     }
 
     fn line_center(&self, line: &jlreq::TextLine) -> f32 {
@@ -300,8 +305,11 @@ impl Typesetter {
                 let (inline, block) = if metrics.vertical {
                     let x = if rotated {
                         cell.x() - descent * size
-                    } else {
+                    } else if glyph.offset_y() == 0. {
                         cell.x()
+                    } else {
+                        // 幅が1字ぶんに足りない記号も、行の中央にそろえる
+                        cell.x() + size / 2. + glyph.offset_x()
                     };
                     // 縦に組んだ字形は、原点までのずれをフォントから受け取る。縦中横は横に組まれるので0になる
                     let y = if rotated {

@@ -32,13 +32,11 @@ pub fn layout_times(font: Vec<u8>, source: &str, vertical: bool, count: usize) -
         vertical,
     };
     let mut typesetter = Typesetter::new(font, metrics).expect("フォントを読める");
-    let document = parse(source);
+    let content = &parse(source)[0];
     (0..count)
         .map(|_| {
             let start = view::now();
-            typesetter
-                .layout(&document.paragraphs()[0])
-                .expect("段落を組める");
+            typesetter.layout(content).expect("段落を組める");
             view::now() - start
         })
         .collect()

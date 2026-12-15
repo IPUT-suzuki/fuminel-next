@@ -366,3 +366,112 @@ fn 傍点は文字ごとに中心をそろえて打つ() {
         assert!(dots.iter().all(|dot| dot.size < 20.));
     }
 }
+
+// --- 縦書きの字の向き（#56） ---
+
+#[test]
+fn 記号は縦書きで立ち前後に空きが無い() {
+    for symbol in "①⑳℃℉№℡Ⅳⅰ©®§±×÷½○●◎△■◆※㈱㎝㎡㌔†∞♪★☆〒〇々Ａ！".chars()
+    {
+        let layout = typeset(&format!("日{symbol}日"), true);
+        let kinds: Vec<_> = layout.glyphs().iter().map(|glyph| glyph.kind).collect();
+        assert_eq!(kinds, [GlyphKind::Upright; 3], "{symbol}");
+        let after = 3 + symbol.len_utf8();
+        assert_eq!(cell(&layout, 3), (20., 40.), "{symbol}");
+        assert_eq!(cell(&layout, after), (40., 60.), "{symbol}");
+    }
+}
+
+#[test]
+fn 英字と3桁の数字と矢印は縦書きで倒れる() {
+    for rotated in [
+        "A", "Rust", "100", "2026", "→", "➡", "…", "α", "＝", "－", "＜",
+    ] {
+        let layout = typeset(&format!("日{rotated}日"), true);
+        let [first, inside @ .., last] = layout.glyphs() else {
+            panic!("{rotated}");
+        };
+        assert_eq!([first.kind, last.kind], [GlyphKind::Upright; 2]);
+        assert!(!inside.is_empty());
+        let mut kinds = inside.iter().map(|glyph| glyph.kind);
+        assert!(kinds.all(|kind| kind == GlyphKind::Rotated), "{rotated}");
+    }
+}
+
+#[test]
+fn 幅の狭い記号も縦書きの行の中央にそろえる() {
+    for symbol in ["®", "©", "½", "№", "※"] {
+        let (start, end) = cell(&typeset(symbol, false), 0);
+        let layout = typeset(&format!("日{symbol}"), true);
+        let [kanji, narrow] = layout.glyphs() else {
+            panic!("{symbol}");
+        };
+        // 字形の幅が足りない分の半分だけ、左端から離れる
+        near(kanji.block - narrow.block, (20. - (end - start)) / 2.);
+    }
+}
+
+// --- 長い段落（#57） ---
+
+#[test]
+fn ルビのある2万字の段落を組める() {
+    let sentence = "どこで生《うま》れたかとんと見当がつかぬ。何でも薄暗いじめじめした所で泣いていた事だけは記憶している。";
+    let source = sentence.repeat(426);
+    let content = &parse(&source)[0];
+    assert!(content.text.chars().count() > 20_000);
+    for vertical in [true, false] {
+        let metrics = Metrics {
+            line_extent: 520.,
+            vertical,
+            ..METRICS
+        };
+        let mut typesetter = Typesetter::new(FONT.to_vec(), metrics).unwrap();
+        let layout = typesetter.layout(content).unwrap();
+        // 組めないと飾りを外すので、ルビの字が残っていることを確かめる
+        let ruby = layout.glyphs().iter().filter(|glyph| glyph.size < 20.);
+        assert_eq!(ruby.count(), 426 * 2);
+    }
+}
+
+// --- 異体字と、行の切れ目（#60） ---
+
+#[test]
+fn 異体字や濁点の付いた字の間は元の字と同じ() {
+    for (marked, base) in [
+        ("葛\u{e0100}城", "葛城"),
+        ("日は\u{3099}日", "日は日"),
+        ("日か\u{309a}日", "日か日"),
+    ] {
+        for vertical in [true, false] {
+            let cells = |text: &str| {
+                let layout = typeset(text, vertical);
+                let mut byte = 0;
+                let mut cells = Vec::new();
+                while byte < text.len() {
+                    cells.push(cell(&layout, byte));
+                    byte = layout.next_grapheme(byte).unwrap();
+                }
+                cells
+            };
+            assert_eq!(cells(marked), cells(base), "{marked}");
+        }
+    }
+}
+
+#[test]
+fn 句読点と閉じ括弧の後ろは通貨記号の前でも行を分けられる() {
+    for vertical in [true, false] {
+        // 1行は10文字。「￥500」が収まらないので、その前で分ける
+        for source in [
+            "ああああ代金は、￥500だった。",
+            "あああああ「は い」￥500だった。",
+        ] {
+            let layout = typeset(source, vertical);
+            let first = (0..source.len())
+                .filter(|at| source.is_char_boundary(*at))
+                .find(|at| layout.caret(*at, Affinity::Upstream).line == 1)
+                .unwrap();
+            assert!(source[first..].starts_with('￥'), "{source} {first}");
+        }
+    }
+}
