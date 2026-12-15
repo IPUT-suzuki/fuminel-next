@@ -9,7 +9,7 @@ use gpui::{
 };
 use tategaki::{Affinity, Editor, GlyphKind, Metrics, Movement, Pos, Span, Typesetter, parse};
 
-use crate::{PROBE, binding};
+use crate::{PROBE, binding, words};
 
 actions!(
     tategaki,
@@ -94,7 +94,7 @@ pub struct EditorView {
     handle_ms: f64,
 }
 
-fn now() -> f64 {
+pub fn now() -> f64 {
     web_sys::window()
         .and_then(|window| window.performance())
         .map_or(0., |performance| performance.now())
@@ -341,11 +341,23 @@ impl EditorView {
         self.editor.unmark();
         report(self.editor.click(block, inline, event.modifiers.shift));
         if event.click_count == 2 {
-            report(self.editor.select_word());
+            self.select_word();
         } else {
             self.selecting = true;
         }
         self.moved(window, cx);
+    }
+
+    /// ブラウザの単語区切りで選ぶ。対応していないブラウザでは、組版の部品の区切りで選ぶ。
+    fn select_word(&mut self) {
+        let head = self.editor.head();
+        let text = self.editor.document().paragraphs()[head.paragraph].text();
+        if let Some(word) = words::range_at(text, head.byte) {
+            self.editor
+                .select(Pos::new(head.paragraph, word.start)..Pos::new(head.paragraph, word.end));
+        } else {
+            report(self.editor.select_word());
+        }
     }
 
     fn on_mouse_move(
@@ -523,6 +535,7 @@ impl EditorView {
             "head",
             (document.pos_to_utf16(self.editor.head()) as f64).into(),
         );
+        set("selected", document.text_in(self.editor.selection()).into());
         set("marked", self.editor.marked().is_some().into());
         set("paintMs", paint_ms.into());
         set("handleMs", self.handle_ms.into());
