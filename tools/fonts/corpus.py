@@ -1,19 +1,22 @@
 #!/usr/bin/env python3
-"""青空文庫の著作権の切れた作品を取ってきて、本文だけの文字列にする。
+"""青空文庫の著作権の切れた作品を取ってきて、本文だけの文字列にし、核に無い字の並べ方を決める。
 
-取った文章はリポジトリに入れない（`tools/fonts/corpus/` は .gitignore）。何度動かしても、
-青空文庫の側が変わらない限り同じ結果になる。
+文章（`corpus/`）はリポジトリに入れない。字の並び（`frequency.txt`）だけを入れ、`split.py` が使う。
+何度動かしても、青空文庫の側が変わらない限り同じ結果になる。
 
-使い方：.venv/bin/python corpus.py [出力先（既定：corpus）]
+使い方：.venv/bin/python corpus.py
 """
 
 import hashlib
 import io
 import re
-import sys
 import urllib.request
 import zipfile
+from collections import Counter
+from collections.abc import Iterable
 from pathlib import Path
+
+import split
 
 # 名前、著者、青空文庫の図書カード番号、zip の場所
 WORKS = [
@@ -51,9 +54,17 @@ def clean(raw: str) -> str:
     return raw.strip() + "\n"
 
 
+def frequent(texts: Iterable[str]) -> str:
+    """核に無い字を、使われる回数の多い順に並べる。"""
+    counts = Counter(char for text in texts for char in text)
+    rest = set(split.load().getBestCmap()) - split.core_characters()
+    return "".join(sorted((c for c in counts if ord(c) in rest), key=lambda c: (-counts[c], c)))
+
+
 def main() -> None:
-    out = Path(sys.argv[1] if len(sys.argv) > 1 else "corpus")
+    out = split.HERE / "corpus"
     (out / "zip").mkdir(parents=True, exist_ok=True)
+    texts = {}
     for name, title, card, path in WORKS:
         cache = out / "zip" / Path(path).name
         if not cache.exists():
@@ -65,8 +76,13 @@ def main() -> None:
             raw = archive.read(members[0]).decode("shift_jis_2004", errors="replace")
         text = clean(raw)
         (out / f"{name}.txt").write_text(text, encoding="utf-8")
+        texts[name] = text
         digest = hashlib.sha256(data).hexdigest()[:12]
         print(f"{name}\t{title}\t図書カード {card}\t{len(text):>7}字\tzip {digest}")
+
+    chars = frequent(texts.values())
+    split.FREQUENCY.write_text(chars + "\n", encoding="utf-8")
+    print(f"核に無い字 {len(chars)} 種類を {split.FREQUENCY.name} に書いた")
 
 
 if __name__ == "__main__":
