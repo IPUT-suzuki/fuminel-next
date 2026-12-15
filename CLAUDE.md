@@ -22,6 +22,8 @@
 | 場所 | 中身 |
 |---|---|
 | `crates/tategaki/` | 縦書き・横書きの本文を編集する中核。描画に依存しない |
+| `crates/model/` | 作品の木と本文の形、変更を当てる処理。何にも依存しない |
+| `crates/sync/` | 変更の記録、まとめ、端末どうしをそろえる処理 |
 | `crates/crypto/` | 暗号化、鍵の受け渡し、署名、復元コード |
 | `spikes/tategaki-web/` | gpui の Web 版で試す画面。捨てる前提 |
 | `spikes/crypto-bench/` | 暗号をブラウザで測る画面。捨てる前提 |
