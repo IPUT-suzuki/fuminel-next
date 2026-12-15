@@ -1,11 +1,12 @@
-use crate::document::{Document, Mark, MarkKind, Paragraph};
+use model::{Content, Mark, MarkKind};
 
 /// `｜漢字《かんじ》` をルビ、`《《文字》》` を傍点として読む。`｜` を省いたときは直前の漢字に付く。
-pub fn parse(source: &str) -> Document {
-    Document::new(source.lines().map(parse_paragraph).collect())
+/// 1行を1段落にする。
+pub fn parse(source: &str) -> Vec<Content> {
+    source.lines().map(parse_paragraph).collect()
 }
 
-fn parse_paragraph(line: &str) -> Paragraph {
+fn parse_paragraph(line: &str) -> Content {
     let mut text = String::new();
     let mut marks = Vec::new();
     let mut base = None;
@@ -47,7 +48,7 @@ fn parse_paragraph(line: &str) -> Paragraph {
         text.push(ch);
         rest = &rest[ch.len_utf8()..];
     }
-    Paragraph::new(text, marks)
+    Content { text, marks }
 }
 
 /// `｜` の後ろに、閉じたルビが続いているか。続いていなければ `｜` は本文の文字とみなす。

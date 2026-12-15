@@ -1,11 +1,12 @@
-use std::ops::Range;
+use std::{collections::HashMap, ops::Range};
 
+use icu_segmenter::GraphemeClusterSegmenter;
 use jlreq::{
     Affinity, DocumentBuilder, FontLibrary, GlyphTransform, LayoutEngine, LayoutError,
-    LayoutOptions, OpenTypeFeature, OpenTypeTag, Point, TextLayout, WritingMode,
+    LayoutOptions, MetricsFrame, OpenTypeFeature, OpenTypeTag, Point, SpanStyle, TextLayout,
+    WritingMode,
 };
-
-use crate::document::{MarkKind, Paragraph};
+use model::{Content, MarkKind};
 
 /// 版面の寸法（ピクセル）。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -180,6 +181,10 @@ pub struct Typesetter {
     engine: LayoutEngine,
     metrics: Metrics,
     options: LayoutOptions,
+    /// 傍点の字形。`inline` は文字の中心からのずれ。使うときに作る
+    dot: Option<Glyph>,
+    /// 続いたダッシュの字形と、始まりからの位置。数ごとに、使うときに作る
+    dashes: HashMap<usize, Vec<(u32, f32)>>,
 }
 
 impl Typesetter {
@@ -191,6 +196,8 @@ impl Typesetter {
             engine: LayoutEngine::new(),
             metrics,
             options: options(metrics)?,
+            dot: None,
+            dashes: HashMap::new(),
         })
     }
 
@@ -201,22 +208,71 @@ impl Typesetter {
     pub fn set_metrics(&mut self, metrics: Metrics) -> Result<(), LayoutError> {
         self.options = options(metrics)?;
         self.metrics = metrics;
+        self.dot = None;
+        self.dashes.clear();
         Ok(())
     }
 
-    pub fn layout(&mut self, paragraph: &Paragraph) -> Result<ParagraphLayout, LayoutError> {
-        if paragraph.text().is_empty() {
+    /// 段落を組む。飾りがどんな範囲に付いていても組む。飾りと字形が合わなければ、飾りを外して組む。
+    pub fn layout(&mut self, content: &Content) -> Result<ParagraphLayout, LayoutError> {
+        let metrics = self.metrics;
+        if content.text.is_empty() {
             return Ok(ParagraphLayout {
                 glyphs: Vec::new(),
                 lines: 1,
                 text: None,
-                metrics: self.metrics,
+                metrics,
             });
         }
-        let document = build(paragraph, self.metrics.vertical)?;
-        let text = self
-            .engine
-            .layout_document(&document, &self.fonts, self.options.clone())?;
+        let mut plan = Plan::new(content, metrics.vertical);
+        let mut text = self.compose(&plan, self.options.clone());
+        if text.is_err() && !plan.constructs.is_empty() {
+            // 「fi」のような合字の途中に飾りの境目があると組めない。合字を使わずに組む
+            let mut options = self.options.clone();
+            for name in ["ccmp", "liga", "clig", "calt"] {
+                options = options.with_feature(feature(name, 0)?);
+            }
+            text = self.compose(&plan, options);
+        }
+        if text.is_err() {
+            plan = Plan {
+                text: plan.text,
+                ..Plan::default()
+            };
+            text = self.compose(&plan, self.options.clone());
+        }
+        let text = text?;
+        let glyphs = self.place(&text, &plan)?;
+        Ok(ParagraphLayout {
+            glyphs,
+            lines: text.lines().len().max(1),
+            text: Some(text),
+            metrics,
+        })
+    }
+
+    fn compose(&mut self, plan: &Plan, options: LayoutOptions) -> Result<TextLayout, LayoutError> {
+        let mut document = DocumentBuilder::new(&*plan.text);
+        for range in &plan.dashes {
+            // 1つずつ全角の分離禁止文字として組む。長さの半端な字形と、つながった字形は使わない
+            let style = SpanStyle::new()
+                .with_frame(MetricsFrame::FullEm)
+                .with_feature(feature("fwid", 1)?)
+                .with_feature(feature("ccmp", 0)?);
+            document.span(range.clone(), style)?;
+        }
+        for (range, construct) in &plan.constructs {
+            match construct {
+                Construct::Ruby(reading) => document.group_ruby(range.clone(), reading)?,
+                Construct::TateChuYoko => document.tate_chu_yoko(range.clone())?,
+            };
+        }
+        self.engine
+            .layout_document(&document.build()?, &self.fonts, options)
+    }
+
+    /// 組んだ結果から、描く字形を並べる。
+    fn place(&mut self, text: &TextLayout, plan: &Plan) -> Result<Vec<Glyph>, LayoutError> {
         let metrics = self.metrics;
         let descent = self
             .fonts
@@ -228,18 +284,26 @@ impl Typesetter {
         for (index, line) in text.lines().iter().enumerate() {
             // ルビの幅で行の送りが変わらないよう、行の位置は自分で決める
             let line_block = index as f32 * metrics.line_pitch;
+            // 続いているダッシュの、`glyphs` の中の始まりと数
+            let mut dashes: Option<(usize, usize)> = None;
+            let mut dots = Vec::new();
+            let mut last = None;
             for glyph in line.glyphs() {
                 let cell = glyph.cell_bounds();
                 let size = glyph.font_size();
                 let ascent = (1. + descent) * size;
-                let rotated = glyph.transform() == GlyphTransform::RotateClockwise;
+                let source = glyph.source_range();
+                let base = glyph.annotation().is_none();
+                let dash = base && plan.is_dash(source.start);
+                let rotated = glyph.transform() == GlyphTransform::RotateClockwise
+                    || dash && metrics.vertical;
                 let (inline, block) = if metrics.vertical {
                     let x = if rotated {
                         cell.x() - descent * size
                     } else {
                         cell.x()
                     };
-                    // 縦に組んだ字形は、原点までのずれをフォントから受け取る。縦中横と傍点は横に組まれるので0になる
+                    // 縦に組んだ字形は、原点までのずれをフォントから受け取る。縦中横は横に組まれるので0になる
                     let y = if rotated {
                         cell.y()
                     } else if glyph.offset_y() == 0. {
@@ -254,6 +318,13 @@ impl Typesetter {
                         line_block + cell.y() + cell.height() + descent * size - line.origin().y(),
                     )
                 };
+                dashes = match dashes {
+                    Some((start, count)) if dash => Some((start, count + 1)),
+                    ended => {
+                        self.connect(&mut glyphs, ended)?;
+                        dash.then_some((glyphs.len(), 1))
+                    }
+                };
                 glyphs.push(Glyph {
                     id: glyph.glyph_id(),
                     inline,
@@ -265,17 +336,83 @@ impl Typesetter {
                         GlyphKind::Upright
                     },
                 });
+                if base && last != Some(source.clone()) {
+                    let (start, extent) = if metrics.vertical {
+                        (cell.y(), cell.height())
+                    } else {
+                        (cell.x(), cell.width())
+                    };
+                    for center in plan.dots(&source) {
+                        let dot = self.dot()?;
+                        dots.push(Glyph {
+                            inline: start + extent * center + dot.inline,
+                            block: line_block + dot.block,
+                            ..dot
+                        });
+                    }
+                    last = Some(source);
+                }
             }
+            self.connect(&mut glyphs, dashes)?;
+            glyphs.append(&mut dots);
         }
-        Ok(ParagraphLayout {
-            glyphs,
-            lines: text.lines().len().max(1),
-            text: Some(text),
-            metrics,
-        })
+        Ok(glyphs)
+    }
+
+    /// 続いているダッシュを、すき間のない1本の字形に替える。長さと位置は変えない。
+    fn connect(
+        &mut self,
+        glyphs: &mut Vec<Glyph>,
+        dashes: Option<(usize, usize)>,
+    ) -> Result<(), LayoutError> {
+        let Some((start, count)) = dashes.filter(|(_, count)| *count > 1) else {
+            return Ok(());
+        };
+        if !self.dashes.contains_key(&count) {
+            let mut document = DocumentBuilder::new("—".repeat(count));
+            let style = SpanStyle::new().with_feature(feature("fwid", 1)?);
+            document.span(0..count * '—'.len_utf8(), style)?;
+            let options = options(Metrics {
+                vertical: false,
+                line_extent: self.metrics.font_size * (count + 1) as f32,
+                ..self.metrics
+            })?;
+            let text = self
+                .engine
+                .layout_document(&document.build()?, &self.fonts, options)?;
+            let glyphs = text.glyphs();
+            let glyphs = glyphs.map(|glyph| (glyph.glyph_id(), glyph.cell_bounds().x()));
+            self.dashes.insert(count, glyphs.collect());
+        }
+        let first = glyphs[start];
+        glyphs.truncate(start);
+        glyphs.extend(self.dashes[&count].iter().map(|(id, offset)| Glyph {
+            id: *id,
+            inline: first.inline + offset,
+            ..first
+        }));
+        Ok(())
+    }
+
+    /// 傍点の字形。大きさと、文字に接する位置は、1文字だけ組んで決める。
+    fn dot(&mut self) -> Result<Glyph, LayoutError> {
+        if let Some(dot) = self.dot {
+            return Ok(dot);
+        }
+        let mut document = DocumentBuilder::new("あ");
+        document.emphasis_dots(0.."あ".len(), '﹅')?;
+        let text =
+            self.engine
+                .layout_document(&document.build()?, &self.fonts, self.options.clone())?;
+        let dot = self.place(&text, &Plan::default())?[1];
+        let dot = Glyph {
+            inline: dot.inline - self.metrics.font_size / 2.,
+            ..dot
+        };
+        self.dot = Some(dot);
+        Ok(dot)
     }
 }
-
 fn options(metrics: Metrics) -> Result<LayoutOptions, LayoutError> {
     LayoutOptions::try_new(metrics.line_extent, metrics.font_size)?
         .with_writing_mode(if metrics.vertical {
@@ -284,33 +421,143 @@ fn options(metrics: Metrics) -> Result<LayoutOptions, LayoutError> {
             WritingMode::HorizontalTb
         })
         // jlreq は約物の後ろの空きを別に足すので、約物そのものは半角の幅で受け取る
-        .with_feature(OpenTypeFeature::new(
-            OpenTypeTag::try_new(if metrics.vertical { "vhal" } else { "halt" })?,
-            1,
-        ))
+        .with_feature(feature(if metrics.vertical { "vhal" } else { "halt" }, 1)?)
         .with_line_gap(metrics.line_pitch - metrics.font_size)
 }
 
-fn build(paragraph: &Paragraph, vertical: bool) -> Result<jlreq::Document, LayoutError> {
-    let mut document = DocumentBuilder::new(paragraph.text());
-    for mark in paragraph.marks() {
-        match &mark.kind {
-            MarkKind::Ruby(reading) => document.group_ruby(mark.range.clone(), reading)?,
-            MarkKind::Emphasis => document.emphasis_dots(mark.range.clone(), '﹅')?,
+fn feature(name: &str, value: u32) -> Result<OpenTypeFeature, LayoutError> {
+    Ok(OpenTypeFeature::new(OpenTypeTag::try_new(name)?, value))
+}
+
+#[derive(Clone)]
+enum Construct {
+    Ruby(String),
+    TateChuYoko,
+}
+
+/// 段落を jlreq に渡す形にしたもの。範囲はどれも、1つの字として扱うまとまりの境目にそろえてある。
+#[derive(Clone, Default)]
+struct Plan {
+    text: String,
+    /// 入れ子か、離れている
+    constructs: Vec<(Range<usize>, Construct)>,
+    /// 続いているダッシュ
+    dashes: Vec<Range<usize>>,
+    /// 傍点を付ける範囲。
+    ///
+    /// jlreq の傍点は使わない。添え字の付いた文字（JLREQ の文字クラス21）として扱うので、仮名や漢字との
+    /// 間に四分の空きが入る。JLREQ の 3.3.9 は傍点を文字の横に置くとだけ決めていて、字間は変わらない
+    emphasis: Vec<Range<usize>>,
+    /// まとまりの境目。飾りが無ければ空
+    boundaries: Vec<usize>,
+}
+
+impl Plan {
+    fn new(content: &Content, vertical: bool) -> Self {
+        // 「―」も同じダッシュとして組む。バイト数は変わらない
+        let mut plan = Self {
+            text: content.text.replace('―', "—"),
+            ..Self::default()
         };
-    }
-    if vertical {
-        for range in tate_chu_yoko(paragraph.text()) {
-            let marked = paragraph
-                .marks()
-                .iter()
-                .any(|mark| mark.range.start < range.end && range.start < mark.range.end);
-            if !marked {
-                document.tate_chu_yoko(range)?;
+        for (at, dash) in plan.text.match_indices('—') {
+            match plan.dashes.last_mut() {
+                Some(last) if last.end == at => last.end += dash.len(),
+                _ => plan.dashes.push(at..at + dash.len()),
             }
         }
+        let numbers = if vertical {
+            tate_chu_yoko(&plan.text)
+        } else {
+            Vec::new()
+        };
+        let mut marks = content.marks.iter();
+        if numbers.is_empty() && marks.all(|mark| matches!(mark.kind, MarkKind::Anchor(_))) {
+            return plan;
+        }
+        plan.boundaries = GraphemeClusterSegmenter::new()
+            .segment_str(&plan.text)
+            .collect();
+
+        let mut upright = Vec::new();
+        for mark in &content.marks {
+            let range = plan.widen(&mark.range);
+            match &mark.kind {
+                MarkKind::Ruby(reading) if !reading.is_empty() => {
+                    plan.add(range, Construct::Ruby(reading.clone()));
+                }
+                MarkKind::Emphasis => plan.emphasis.push(range),
+                MarkKind::Upright if vertical => upright.push(range),
+                MarkKind::Ruby(_) | MarkKind::Upright | MarkKind::Anchor(_) => {}
+            }
+        }
+        for range in upright {
+            plan.add(range, Construct::TateChuYoko);
+        }
+        for range in numbers {
+            let whole = plan.widen(&range) == range;
+            let mut marks = content.marks.iter();
+            let marked = marks.any(|mark| {
+                !matches!(mark.kind, MarkKind::Anchor(_))
+                    && mark.range.start < range.end
+                    && range.start < mark.range.end
+            });
+            if whole && !marked {
+                plan.add(range, Construct::TateChuYoko);
+            }
+        }
+        plan
     }
-    document.build()
+
+    /// まとまりの途中で切れている範囲を、境目まで広げる。
+    fn widen(&self, range: &Range<usize>) -> Range<usize> {
+        let start = self.boundaries.partition_point(|at| *at <= range.start) - 1;
+        let end = self.boundaries.partition_point(|at| *at < range.end);
+        self.boundaries[start]..self.boundaries[end]
+    }
+
+    /// 同じ種類で重なるものと、互い違いになるものは組めないので、先にあるほうを残す。
+    fn add(&mut self, range: Range<usize>, construct: Construct) {
+        let fits = self.constructs.iter().all(|(other, kind)| {
+            let apart = range.end <= other.start || other.end <= range.start;
+            let inside = |a: &Range<usize>, b: &Range<usize>| b.start <= a.start && a.end <= b.end;
+            let same = std::mem::discriminant(kind) == std::mem::discriminant(&construct);
+            apart || !same && (inside(&range, other) || inside(other, &range))
+        });
+        if fits {
+            self.constructs.push((range, construct));
+        }
+    }
+
+    fn is_dash(&self, at: usize) -> bool {
+        let index = self.dashes.partition_point(|range| range.end <= at);
+        self.dashes
+            .get(index)
+            .is_some_and(|range| range.start <= at)
+    }
+
+    /// 1つの字形になった範囲の中で、傍点を打つ中心。範囲の長さを1として測る。
+    fn dots(&self, cluster: &Range<usize>) -> Vec<f32> {
+        if self.emphasis.is_empty() {
+            return Vec::new();
+        }
+        let from = self.boundaries.partition_point(|at| *at < cluster.start);
+        let to = self.boundaries.partition_point(|at| *at < cluster.end);
+        let count = (to - from) as f32;
+        let letters = self.boundaries[from..to].iter().enumerate();
+        letters
+            .filter(|(_, at)| {
+                let dotted = self.emphasis.iter().any(|range| range.contains(*at));
+                dotted && self.text[**at..].chars().next().is_some_and(takes_dot)
+            })
+            .map(|(index, _)| (index as f32 + 0.5) / count)
+            .collect()
+    }
+}
+
+/// 傍点を打つ文字か。慣行として、空白・句読点・括弧には打たない（JLREQ 3.3.9）。
+fn takes_dot(ch: char) -> bool {
+    !ch.is_whitespace()
+        && !"、。，．,.「」『』（）()〈〉《》【】〔〕［］[]｛｝{}〘〙〖〗“”‘’〝〟".contains(ch)
 }
 
 /// 縦中横にする範囲：2桁までの半角の数字と、2つ続く `!`・`?`。

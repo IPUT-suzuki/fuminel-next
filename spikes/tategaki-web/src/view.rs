@@ -7,7 +7,11 @@ use gpui::{
     ScrollEvent, StatefulInteractiveElement as _, Styled as _, UTF16Selection, Window, actions,
     canvas, div, fill, font, point, px, radians, rgb, rgba, size,
 };
-use tategaki::{Affinity, Editor, GlyphKind, Metrics, Movement, Pos, Span, Typesetter, parse};
+use model::{Kind, NodeId, Op, Order, Part, Place};
+use sync::{Replica, append_paragraph};
+use tategaki::{
+    Affinity, Edit, Editor, GlyphKind, Metrics, Movement, Pos, Span, Typesetter, parse,
+};
 
 use crate::{PROBE, binding};
 
@@ -79,6 +83,9 @@ const LINE_PITCH: f32 = 40.;
 const PADDING: f32 = 40.;
 
 pub struct EditorView {
+    /// 本文の持ち主。保存と同期はしないので、記録はたまるだけになる
+    replica: Replica,
+    home: model::Home,
     editor: Editor,
     focus: FocusHandle,
     vertical: bool,
@@ -117,12 +124,37 @@ fn metrics(vertical: bool, bounds: Option<Bounds<Pixels>>) -> Metrics {
     }
 }
 
+/// 文章を1つの場面に書く。
+fn write(source: &str) -> (Replica, model::Home) {
+    let mut replica = Replica::new(1, 0);
+    let create = Op::CreateNode {
+        kind: Kind::Scene,
+        place: Place {
+            parent: None,
+            order: Order::between(None, None, 1),
+        },
+        title: String::new(),
+    };
+    let node = replica.push(create).expect("場面を作れる");
+    let home = model::Home {
+        node: NodeId(node),
+        part: Part::Body,
+    };
+    for content in parse(source) {
+        append_paragraph(&mut replica, home, content).expect("段落を足せる");
+    }
+    (replica, home)
+}
+
 impl EditorView {
     pub fn new(font: Vec<u8>, cx: &mut Context<Self>) -> Self {
         let typesetter =
             Typesetter::new(font, metrics(true, None)).expect("同梱のフォントを読める");
+        let (replica, home) = write(SAMPLE);
         Self {
-            editor: Editor::new(parse(SAMPLE), typesetter),
+            editor: Editor::new(replica.view().body(home), typesetter),
+            replica,
+            home,
             focus: cx.focus_handle(),
             vertical: true,
             selecting: false,
@@ -203,31 +235,21 @@ impl EditorView {
     fn range_bounds(&mut self, range: Range<Pos>) -> Option<Bounds<Pixels>> {
         let bounds = self.bounds?;
         let visible = self.editor.visible(self.block_extent()).ok()?;
-        let start = visible
-            .iter()
-            .find(|(paragraph, _)| *paragraph == range.start.paragraph)?
-            .1;
-        let span = if range.is_empty() && range.end == self.editor.head() {
+        let document = self.editor.document();
+        let (index, from) = document.locate(range.start);
+        let (last, to) = document.locate(range.end);
+        let length = document.paragraphs()[index].text().len();
+        let start = visible.iter().find(|(shown, _)| *shown == index)?.1;
+        let span = if range.start == range.end && range.end == self.editor.head() {
             self.editor.caret().ok()?
-        } else if range.is_empty() {
-            self.editor
-                .layout(range.start.paragraph)
-                .ok()?
-                .caret(range.start.byte, Affinity::Downstream)
         } else {
-            let end = if range.end.paragraph == range.start.paragraph {
-                range.end.byte
+            let layout = self.editor.layout(index).ok()?;
+            if range.start == range.end {
+                layout.caret(from, Affinity::Downstream)
             } else {
-                self.editor.document().paragraphs()[range.start.paragraph]
-                    .text()
-                    .len()
-            };
-            *self
-                .editor
-                .layout(range.start.paragraph)
-                .ok()?
-                .selection(range.start.byte..end)
-                .first()?
+                let to = if last == index { to } else { length };
+                *layout.selection(from..to).first()?
+            }
         };
         Some(self.band(bounds, start, span, 1.))
     }
@@ -272,21 +294,39 @@ impl EditorView {
         self.moved(window, cx);
     }
 
+    /// エディタの返した書き換えを記録にする。
+    fn record(&mut self, edit: Option<Edit>) {
+        let Some(edit) = edit else {
+            return;
+        };
+        match sync::edit(&mut self.replica, self.home, &edit) {
+            Ok(end) => {
+                let body = self.replica.view().body(self.home);
+                self.editor.done(&edit, end, body);
+            }
+            Err(error) => report::<()>(Err(error)),
+        }
+    }
+
     fn insert(&mut self, text: &str, window: &mut Window, cx: &mut Context<Self>) {
         self.edited_at = Some(now());
-        self.editor.insert(None, text);
+        let edit = self.editor.insert(None, text);
+        self.record(edit);
         self.changed(window, cx);
     }
 
     fn delete(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.edited_at = Some(now());
-        report(self.editor.delete(forward));
+        match self.editor.delete(forward) {
+            Ok(edit) => self.record(edit),
+            Err(error) => report::<()>(Err(error)),
+        }
         self.changed(window, cx);
     }
 
     fn copy(&mut self, cx: &mut Context<Self>) -> bool {
         let selection = self.editor.selection();
-        if selection.is_empty() {
+        if selection.start == selection.end {
             return false;
         }
         let text = self.editor.document().text_in(selection);
@@ -304,7 +344,8 @@ impl EditorView {
         let Some((block, inline)) = self.text_position(event.position) else {
             return;
         };
-        self.editor.unmark();
+        let edit = self.editor.unmark();
+        self.record(edit);
         report(self.editor.click(block, inline, event.modifiers.shift));
         if event.click_count == 2 {
             report(self.editor.select_word());
@@ -343,9 +384,12 @@ impl EditorView {
 
     fn load(&mut self, characters: usize, window: &mut Window, cx: &mut Context<Self>) {
         let block: String = SAMPLE.chars().filter(|ch| *ch != '\r').collect::<String>() + "\n";
-        let source = block.repeat(characters.div_ceil(parse(&block).utf16_len()));
-        self.editor.select_all();
-        self.editor.replace_document(parse(&source));
+        let lengths = parse(&block)
+            .into_iter()
+            .map(|p| p.text.chars().count() + 1);
+        let source = block.repeat(characters.div_ceil(lengths.sum()));
+        (self.replica, self.home) = write(&source);
+        self.editor.open(self.replica.view().body(self.home));
         self.changed(window, cx);
     }
 
@@ -374,23 +418,18 @@ impl EditorView {
                 (Some(selection.clone()), rgba(0x3b82f640), false),
                 (marked.clone(), rgba(0x24211dff), true),
             ] {
-                let Some(range) = range.filter(|range| !range.is_empty()) else {
+                let Some(range) = range.filter(|range| range.start != range.end) else {
                     continue;
                 };
-                if !(range.start.paragraph..=range.end.paragraph).contains(&paragraph) {
+                let document = self.editor.document();
+                let (first, start_byte) = document.locate(range.start);
+                let (last, end_byte) = document.locate(range.end);
+                if !(first..=last).contains(&paragraph) {
                     continue;
                 }
-                let length = self.editor.document().paragraphs()[paragraph].text().len();
-                let from = if paragraph == range.start.paragraph {
-                    range.start.byte
-                } else {
-                    0
-                };
-                let to = if paragraph == range.end.paragraph {
-                    range.end.byte
-                } else {
-                    length
-                };
+                let length = document.paragraphs()[paragraph].text().len();
+                let from = if paragraph == first { start_byte } else { 0 };
+                let to = if paragraph == last { end_byte } else { length };
                 let spans = self
                     .editor
                     .layout(paragraph)
@@ -477,7 +516,7 @@ impl EditorView {
     ) {
         let document = self.editor.document();
         let length = document.utf16_len();
-        let text = (length < 2000).then(|| document.text_in(Pos::default()..document.end()));
+        let text = (length < 2000).then(|| document.text_in(document.start()..document.end()));
         let value = js_sys::Object::new();
         let set = |key: &str, item: wasm_bindgen::JsValue| {
             js_sys::Reflect::set(&value, &key.into(), &item).ok();
@@ -573,7 +612,8 @@ impl EntityInputHandler for EditorView {
     }
 
     fn unmark_text(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.editor.unmark();
+        let edit = self.editor.unmark();
+        self.record(edit);
         self.changed(window, cx);
     }
 
@@ -586,7 +626,8 @@ impl EntityInputHandler for EditorView {
     ) {
         self.edited_at = Some(now());
         let range = range.map(|range| self.positions(range));
-        self.editor.insert(range, &text.replace("\r\n", "\n"));
+        let edit = self.editor.insert(range, &text.replace("\r\n", "\n"));
+        self.record(edit);
         self.changed(window, cx);
     }
 
@@ -751,7 +792,7 @@ impl Render for EditorView {
                     }))
                     .on_action(cx.listener(|v, _: &Cut, w, cx| {
                         if v.copy(cx) {
-                            v.insert("", w, cx);
+                            v.delete(false, w, cx);
                         }
                     }))
                     .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))

@@ -12,6 +12,8 @@ crate-type = ["cdylib"]
 gpui = { git = "https://github.com/IPUT-suzuki/fuminel-gpui", rev = "eba6400768112e66a25c0145fea6b1c6a26ebdc6", default-features = false }
 gpui_platform = { git = "https://github.com/IPUT-suzuki/fuminel-gpui", rev = "eba6400768112e66a25c0145fea6b1c6a26ebdc6", default-features = false }
 js-sys = "0.3"
+model = { path = "../../crates/model" }
+sync = { path = "../../crates/sync" }
 tategaki = { path = "../../crates/tategaki" }
 wasm-bindgen = "0.2"
 web-sys = { version = "0.3", features = ["Performance", "Window", "console"] }
