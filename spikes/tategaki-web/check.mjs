@@ -54,11 +54,25 @@ const compose = (text) =>
   })
 const commit = (text) => cdp.send('Input.insertText', { text })
 const shot = (name) => shots && page.screenshot({ path: join(shots, `${name}.png`) })
-const imeBox = () =>
-  page.evaluate(() => {
-    const { x, y, width, height } = document.querySelector('textarea, input').getBoundingClientRect()
-    return { x, y, width, height, active: document.activeElement.tagName }
-  })
+// 変換を受ける入力欄の中で、count 文字ぶん前の文字が画面のどこにあるか。ブラウザはこの位置を OS に伝える
+const imeText = (count) =>
+  page.evaluate((count) => {
+    const field = document.querySelector('textarea')
+    const style = getComputedStyle(field)
+    const copy = document.createElement('div')
+    for (const name of ['left', 'top', 'width', 'height', 'font', 'writingMode', 'whiteSpace'])
+      copy.style[name] = style[name]
+    copy.style.position = 'fixed'
+    copy.textContent = field.value
+    document.body.append(copy)
+    const at = field.selectionEnd - count
+    const range = document.createRange()
+    range.setStart(copy.firstChild, at)
+    range.setEnd(copy.firstChild, at + 1)
+    const { x, y, width, height } = range.getBoundingClientRect()
+    copy.remove()
+    return { x, y, width, height, scroll: [field.scrollLeft, field.scrollTop] }
+  }, count)
 
 const results = []
 const check = async (name, run) => {
@@ -113,32 +127,37 @@ await check('選んだ範囲を変換で置き換える', async () => {
   assert.equal(after.text, before.text.slice(0, at - 2) + '文字' + before.text.slice(at))
 })
 
-await check('変換を受ける入力欄がカーソルの位置へ動く', async () => {
+// 候補の窓は、入力欄の中の変換の始まりに出る。打つたびに動いたり、画面の文字からずれたりしないこと
+const checkImePosition = async (points) => {
   const notes = []
-  for (const [x, y] of [
-    [1049, 200],
-    [929, 400],
-    [769, 300],
-  ]) {
+  for (const [x, y] of points) {
     await page.mouse.click(x, y)
-    const start = await probe()
-    for (const text of ['へ', 'へん', 'へんか']) await compose(text)
-    const now = await probe()
-    // 入力欄は次のコマで動く。変換中の文字の始まり（同じ行にある部分）に置く
-    await page.waitForFunction(
-      ({ x, y }) => {
-        const box = document.querySelector('textarea, input').getBoundingClientRect()
-        return Math.abs(box.x - x) < 1 && Math.abs(box.y - y) < 1
-      },
-      { x: start.caretX, y: start.caretY },
-      { timeout: 2000 },
-    )
-    const box = await imeBox()
-    notes.push(`変換の始まり(${start.caretX},${start.caretY}) カーソル(${now.caretX},${now.caretY}) 入力欄(${box.x},${box.y})`)
+    for (const text of ['へ', 'へん', 'へんか', 'へんかの', 'へんかのま', 'へんかのまど']) {
+      await compose(text)
+      await settle()
+      const now = await probe()
+      const { scroll, ...first } = await imeText(text.length)
+      assert.deepEqual(scroll, [0, 0], `${text}：入力欄の中が動いた`)
+      const seen = `${text}：画面(${now.composingX},${now.composingY}) 入力欄(${first.x},${first.y} ${first.width}x${first.height})`
+      // 文字の枠はフォントの余白のぶん行より太いので、行の太さの向きは中心で比べる
+      const [along, across] = now.vertical
+        ? [first.y - now.composingY, first.x + first.width / 2 - now.composingX]
+        : [first.x - now.composingX, first.y + first.height / 2 - now.composingY]
+      assert.ok(Math.abs(along) < 1.5 && Math.abs(across) < 1.5, seen)
+      if (text.length === 6) notes.push(seen)
+    }
     await compose('')
   }
   return notes.join(' / ')
-})
+}
+
+await check('縦書き：変換を受ける文字が、打っても画面の文字に重なったまま動かない', () =>
+  checkImePosition([
+    [1049, 200],
+    [929, 200],
+    [769, 150],
+  ]),
+)
 
 await check('矢印：下で次の文字、左で次の行', async () => {
   await page.keyboard.press('Control+Home')
@@ -219,15 +238,20 @@ await check('ドラッグで選んで消す', async () => {
   assert.ok((await probe()).length < before.length)
 })
 
-await check('横書きに切り替えても入力できる', async () => {
+await check('横書きでも入力でき、変換を受ける文字が動かない', async () => {
   await page.mouse.click(60, 25)
   const before = await probe()
   assert.equal(before.vertical, false)
   await commit('横')
   assert.equal((await probe()).length, before.length + 1)
   await shot('horizontal')
+  const note = await checkImePosition([
+    [300, 110],
+    [400, 160],
+  ])
   await page.mouse.click(60, 25)
   assert.equal((await probe()).vertical, true)
+  return note
 })
 
 const summary = (values) => {

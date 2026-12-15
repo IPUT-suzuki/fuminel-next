@@ -460,11 +460,21 @@ impl EditorView {
         if let Some(edited) = self.edited_at.take() {
             self.edit_ms = finished - edited;
         }
-        self.write_probe(caret, finished - started, glyphs);
+        let composing = self
+            .editor
+            .marked()
+            .and_then(|marked| self.range_bounds(marked.start..marked.start));
+        self.write_probe(caret, composing, finished - started, glyphs);
     }
 
     /// 自動の試験が読む状態を残す。本文は長さだけにし、短いときだけ中身も入れる。
-    fn write_probe(&self, caret: Option<Bounds<Pixels>>, paint_ms: f64, glyphs: usize) {
+    fn write_probe(
+        &self,
+        caret: Option<Bounds<Pixels>>,
+        composing: Option<Bounds<Pixels>>,
+        paint_ms: f64,
+        glyphs: usize,
+    ) {
         let document = self.editor.document();
         let length = document.utf16_len();
         let text = (length < 2000).then(|| document.text_in(Pos::default()..document.end()));
@@ -487,6 +497,10 @@ impl EditorView {
         if let Some(caret) = caret {
             set("caretX", f32::from(caret.origin.x).into());
             set("caretY", f32::from(caret.origin.y).into());
+        }
+        if let Some(composing) = composing {
+            set("composingX", f32::from(composing.center().x).into());
+            set("composingY", f32::from(composing.center().y).into());
         }
         if let Ok(json) = js_sys::JSON::stringify(&value) {
             PROBE.set(json.into());
