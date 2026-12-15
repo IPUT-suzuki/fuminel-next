@@ -1,0 +1,84 @@
+// 見本の場面を、幅・明暗・書く向きを変えて写真に撮る。目で見て確かめるためのもの。
+// 使い方：../build.sh && pnpm run photo <写真を置くフォルダ> [名前の一部]
+import { mkdir } from 'node:fs/promises'
+import { join } from 'node:path'
+import { launch, Screen, serve } from './browser.mjs'
+
+const [folder, only = ''] = process.argv.slice(2)
+if (!folder) throw new Error('写真を置くフォルダを渡す')
+await mkdir(folder, { recursive: true })
+
+export const story = `　その手紙が届いたのは、十二月の、風のない朝だった。
+　島へ渡る船は週に二度しか来ない。だから郵便が届く日には、灯台守の老人はいつも決まって桟橋まで下りてきて、船長が投げる麻袋を両手で受け止めた。袋は軽かった。この冬になってから、ずっと軽い。
+「今日は一通だけだよ」
+　船長はそう言って、帽子のつばを押さえた。風もないのに、である。
+　封筒の表には、見覚えのない字で宛名が書かれていた。裏を返しても差出人の名はない。ただ、消印の日付だけがおかしかった。28年前の、同じ日のものだったのだ。
+　老人は石段に腰を下ろし、しばらく海を見た。それから、もう一度、消印を見た。
+「――遅かったじゃないか」
+　誰に言うともなく、老人はつぶやいた。霧の向こうで、誰も鳴らしていないはずの霧笛が、ひとつ鳴った。`
+
+const server = await serve()
+const url = `http://127.0.0.1:${server.address().port}`
+for (const width of [900, 390]) {
+  for (const theme of ['light', 'dark']) {
+    for (const direction of ['vertical', 'horizontal']) {
+      const { context, close } = await launch({ viewport: { width, height: width > 620 ? 640 : 720 } })
+      await context.addInitScript(
+        ([theme, direction]) => {
+          localStorage.setItem('fuminel-theme', theme)
+          localStorage.setItem('fuminel-direction', direction)
+        },
+        [theme, direction],
+      )
+      const shot = async (screen, scene) => {
+        const name = `${width}-${theme}-${direction}-${scene}`
+        await screen.settle()
+        if (name.includes(only)) await screen.page.screenshot({ path: join(folder, `${name}.png`) })
+      }
+      const screen = await Screen.open(context, url)
+      await shot(screen, '0-empty')
+      await screen.paste(story)
+      await screen.page.mouse.click(30, 24)
+      await screen.page.keyboard.press('Control+a')
+      await screen.commit('灯台守の手紙')
+      await shot(screen, '1-title')
+      await screen.press('Enter')
+      await screen.saved()
+      await screen.until("now.status === '保存済み'")
+      await shot(screen, '1-write')
+
+      const { caretX, caretY } = await screen.probe()
+      const [back, forward] = direction === 'vertical' ? ['ArrowUp', 'ArrowDown'] : ['ArrowLeft', 'ArrowRight']
+      for (let i = 0; i < 4; i++) await screen.press(back)
+      for (let i = 0; i < 2; i++) await screen.press(`Shift+${back}`)
+      await shot(screen, '2-select')
+      await screen.press('Escape', forward)
+
+      const { width: wide } = screen.page.viewportSize()
+      await screen.page.mouse.click(wide - 40, 24)
+      await shot(screen, '3-view')
+      await screen.press('Escape')
+
+      const other = await Screen.open(context, url)
+      await shot(other, '4-other-tab')
+      await other.page.close()
+
+      await screen.page.evaluate(() => {
+        Object.defineProperty(navigator, 'clipboard', {
+          configurable: true,
+          value: { writeText: () => Promise.reject(new DOMException('denied', 'NotAllowedError')) },
+        })
+      })
+      await screen.page.mouse.click(caretX, caretY)
+      await screen.press(`Shift+${back}`, `Shift+${back}`, 'Control+c')
+      await screen.until('now.toast')
+      await shot(screen, '5-copy')
+
+      await screen.page.evaluate(() => setTimeout(() => window.fuminel.crash()))
+      await screen.page.waitForSelector('#stopped:not([hidden])')
+      await screen.page.screenshot({ path: join(folder, `${width}-${theme}-${direction}-6-stopped.png`) })
+      await close()
+    }
+  }
+}
+server.close()

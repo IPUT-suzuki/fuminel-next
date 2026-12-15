@@ -12,7 +12,7 @@ let stopped = false
 const watch = (error) => {
   if (stopped || !(error instanceof WebAssembly.RuntimeError || error instanceof RangeError)) return
   stopped = true
-  find('loading').hidden = true
+  find('loading')?.remove()
   find('stopped').hidden = false
   // 入力欄から離れないと、打った文字が消え続ける
   document.activeElement?.blur()
@@ -35,7 +35,7 @@ const loadFont = async () => {
 try {
   const [font] = await Promise.all([loadFont(), init()])
   started = true
-  app.start(font, () => find('loading').remove())
+  app.start(font, () => find('loading')?.remove())
   if (new URLSearchParams(location.search).has('check')) window.fuminel = app
 } catch (error) {
   if (!stopped) {

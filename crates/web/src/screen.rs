@@ -48,6 +48,21 @@ enum Rescue {
     Confirming,
 }
 
+#[derive(Clone, Copy)]
+enum Answer {
+    Copy,
+    Reopen,
+    Back,
+    Discard,
+}
+
+struct Dialog {
+    title: &'static str,
+    text: &'static str,
+    note: Option<&'static str>,
+    buttons: &'static [Answer],
+}
+
 pub struct Screen {
     book: Book,
     editor: Entity<EditorView>,
@@ -63,6 +78,8 @@ pub struct Screen {
     returning: Option<Task<()>>,
     toast: Option<(SharedString, Task<()>)>,
     rescue: Rescue,
+    /// 保存できていない文を捨ててよいと決めた
+    leaving: bool,
     /// ここで書いたことがある
     written: bool,
     /// ブラウザに、データを消さないよう頼んだ
@@ -121,6 +138,7 @@ impl Screen {
             returning: None,
             toast: None,
             rescue: Rescue::Asking,
+            leaving: false,
             written: false,
             kept: false,
             _edited: edited,
@@ -128,7 +146,7 @@ impl Screen {
     }
 
     pub fn has_unsaved(&self) -> bool {
-        !self.book.is_saved() && self.rescue == Rescue::Asking
+        !self.book.is_saved() && self.rescue != Rescue::Copied && !self.leaving
     }
 
     // --- 作品の変化 ---
@@ -320,19 +338,6 @@ impl Screen {
         .detach();
     }
 
-    fn reopen(&mut self, cx: &mut Context<Self>) {
-        let loses = !self.book.is_saved();
-        if loses && !matches!(self.rescue, Rescue::Copied | Rescue::Confirming) {
-            self.rescue = Rescue::Confirming;
-            cx.notify();
-            return;
-        }
-        self.rescue = Rescue::Copied;
-        if let Some(window) = web_sys::window() {
-            let _ = window.location().reload();
-        }
-    }
-
     // --- 描く ---
 
     fn render_title(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -340,15 +345,20 @@ impl Screen {
             return div()
                 .id("title-field")
                 .flex_1()
-                .min_w(px(80.))
                 .max_w(px(360.))
                 .on_key_down(cx.listener(|screen, event: &KeyDownEvent, window, cx| {
-                    if event.keystroke.key == "escape" {
-                        screen.finish_title(false, cx);
-                        screen.focus_editor(window, cx);
+                    match event.keystroke.key.as_str() {
+                        // 確定の Enter を、そのまま本文の改行にしない
+                        "enter" => cx.stop_propagation(),
+                        "escape" => {
+                            cx.stop_propagation();
+                            screen.finish_title(false, cx);
+                            screen.focus_editor(window, cx);
+                        }
+                        _ => {}
                     }
                 }))
-                .child(ui::field(input, window, cx))
+                .child(ui::field(input, window, cx).text_size(ui::TITLE))
                 .into_any_element();
         }
         let title = self.book.title();
@@ -392,7 +402,9 @@ impl Screen {
         let editor = self.editor.read(cx);
         let count = format!("{}字", with_commas(editor.character_count()));
         let (can_undo, can_redo) = (editor.can_undo(), editor.can_redo());
-        let status = self.status(cx);
+        // 狭い画面で題名を直す間は、欄に場所をゆずる
+        let roomy = wide || self.title.is_none();
+        let status = self.status(cx).filter(|_| roomy);
         let undo = ui::button("undo", window, cx)
             .disabled(!can_undo)
             .tooltip(ui::hint("元に戻す（Ctrl+Z）"))
@@ -426,7 +438,7 @@ impl Screen {
             .border_b_1()
             .border_color(colors.line)
             .child(self.render_title(window, cx))
-            .child(div().flex_1())
+            .when(roomy, |this| this.child(div().flex_1()))
             .child(
                 div()
                     .flex_none()
@@ -443,8 +455,7 @@ impl Screen {
                         )
                     }),
             )
-            .child(undo)
-            .child(redo)
+            .when(roomy, |this| this.child(undo).child(redo))
             .child(self.render_view_menu(window, cx))
     }
 
@@ -522,15 +533,19 @@ impl Screen {
             })
     }
 
-    fn render_notice(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    fn notice(&self, cx: &App) -> Option<&'static str> {
         if !self.opened || self.book.access() == Access::Stopped {
             return None;
         }
         let problem = self.book.problem();
         let message = problem.as_ref().and_then(messages::notice);
         let reading = self.editor.read(cx).mode() == Mode::ReadOnly;
-        let text =
-            message.or(reading.then_some("別のタブで開いているので、ここでは読むだけです。"))?;
+        message.or(reading.then_some("別のタブで開いているので、ここでは読むだけです。"))
+    }
+
+    fn render_notice(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let text = self.notice(cx)?;
+        let reading = self.editor.read(cx).mode() == Mode::ReadOnly;
         let moving = self.book.access() == Access::TakingOver;
         let take = reading.then(|| {
             ui::outlined("take-over", window, cx)
@@ -545,68 +560,88 @@ impl Screen {
         Some(ui::notice(text, cx).children(take).into_any_element())
     }
 
-    fn render_dialog(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+    /// 今出す窓。作品を開いたことがなければ、開けない理由を出す。
+    fn dialog(&self) -> Option<Dialog> {
         let Some(Problem::Stopped(error)) = self.book.problem() else {
             return None;
         };
-        let kept = matches!(error, StorageError::Gone | StorageError::Data(_));
-        let reopen = |label: &'static str, window: &Window, cx: &mut Context<Self>| {
-            ui::filled("reopen", window, cx)
-                .on_click(cx.listener(|screen, _, _, cx| screen.reopen(cx)))
-                .child(label)
-                .into_any_element()
+        // 端末の文が無くなったか壊れたときは、画面に残っている文だけが頼りになる
+        let lost = matches!(error, StorageError::Gone | StorageError::Data(_));
+        let plain = |(title, text)| Dialog {
+            title,
+            text,
+            note: None,
+            buttons: &[Answer::Reopen],
         };
-        let copy = |window: &Window, cx: &mut Context<Self>| {
-            ui::outlined("copy-all", window, cx)
-                .on_click(cx.listener(|screen, _, _, cx| screen.copy_all(cx)))
-                .child("全文をコピー")
-                .into_any_element()
-        };
-        let dialog = if !self.opened {
-            let (title, text) = messages::cannot_open(&error);
-            let buttons = vec![reopen("開き直す", window, cx)];
-            ui::dialog(title, text, None, buttons, cx).into_any_element()
-        } else if self.book.is_saved() && !kept {
-            ui::dialog(
+        Some(if !self.opened {
+            plain(messages::cannot_open(&error))
+        } else if self.book.is_saved() && !lost {
+            plain((
                 "画面が止まりました",
                 "文章はこの端末に保存してあります。開き直すと、最後に保存した所から続けられます。",
-                None,
-                vec![reopen("開き直す", window, cx)],
-                cx,
-            )
-            .into_any_element()
+            ))
         } else if self.rescue == Rescue::Confirming {
-            let back = ui::outlined("back", window, cx)
-                .on_click(cx.listener(|screen, _, _, cx| {
-                    screen.rescue = Rescue::Asking;
-                    cx.notify();
-                }))
-                .child("戻る")
-                .into_any_element();
-            ui::dialog(
-                "コピーせずに開き直しますか",
-                "まだ保存できていない文章は消えます。元に戻せません。",
-                None,
-                vec![back, reopen("コピーせずに開き直す", window, cx)],
-                cx,
-            )
-            .into_any_element()
+            Dialog {
+                title: "コピーせずに開き直しますか",
+                text: "まだ保存できていない文章は消えます。元に戻せません。",
+                note: None,
+                buttons: &[Answer::Back, Answer::Discard],
+            }
         } else {
-            let note = match self.rescue {
-                Rescue::CopyFailed => {
-                    Some("コピーできませんでした。もう一度お試しください。".into())
+            Dialog {
+                title: "保存できなくなりました",
+                text: match self.rescue {
+                    Rescue::Copied => {
+                        "全文をコピーしました。メモ帳などに貼り付けてから、開き直してください。"
+                    }
+                    _ => {
+                        "最後のほうに書いた文章が、まだ保存できていません。文章をコピーしてから、開き直してください。"
+                    }
+                },
+                note: (self.rescue == Rescue::CopyFailed)
+                    .then_some("コピーできませんでした。もう一度お試しください。"),
+                buttons: &[Answer::Copy, Answer::Reopen],
+            }
+        })
+    }
+
+    fn answer(&mut self, answer: Answer, cx: &mut Context<Self>) {
+        match answer {
+            Answer::Copy => return self.copy_all(cx),
+            Answer::Back => self.rescue = Rescue::Asking,
+            Answer::Reopen if self.has_unsaved() => self.rescue = Rescue::Confirming,
+            Answer::Reopen | Answer::Discard => {
+                self.leaving = true;
+                if let Some(window) = web_sys::window() {
+                    let _ = window.location().reload();
                 }
-                _ => None,
+            }
+        }
+        cx.notify();
+    }
+
+    fn render_dialog(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let dialog = self.dialog()?;
+        let buttons = dialog.buttons.iter().map(|&answer| {
+            let (id, label, main) = match answer {
+                Answer::Copy => ("copy-all", "全文をコピー", false),
+                Answer::Back => ("back", "戻る", false),
+                Answer::Reopen => ("reopen", "開き直す", true),
+                Answer::Discard => ("discard", "コピーせずに開き直す", true),
             };
-            let text = if self.rescue == Rescue::Copied {
-                "全文をコピーしました。メモ帳などに貼り付けてから、開き直してください。"
+            let button = if main {
+                ui::filled(id, window, cx)
             } else {
-                "最後のほうに書いた文章が、まだ保存できていません。文章をコピーしてから、開き直してください。"
+                ui::outlined(id, window, cx)
             };
-            let buttons = vec![copy(window, cx), reopen("開き直す", window, cx)];
-            ui::dialog("保存できなくなりました", text, note, buttons, cx).into_any_element()
-        };
-        Some(dialog)
+            button
+                .on_click(cx.listener(move |screen, _, _, cx| screen.answer(answer, cx)))
+                .child(label)
+                .into_any_element()
+        });
+        let buttons = buttons.collect();
+        let note = dialog.note.map(SharedString::from);
+        Some(ui::dialog(dialog.title, dialog.text, note, buttons, cx).into_any_element())
     }
 
     // --- 試験のための口 ---
@@ -628,6 +663,10 @@ impl Screen {
         set("size", self.settings.size.into());
         set("dark", self.settings.dark.into());
         set("toast", self.toast.is_some().into());
+        set("notice", self.notice(cx).into());
+        let dialog = self.dialog();
+        set("dialog", dialog.as_ref().map(|dialog| dialog.title).into());
+        set("note", dialog.and_then(|dialog| dialog.note).into());
         set("handleMs", probe.handle.into());
         set("editMs", probe.edit.into());
         set("paintMs", probe.paint.into());
