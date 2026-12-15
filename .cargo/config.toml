@@ -1,0 +1,3 @@
+# プライベートの写し（fuminel-gpui）を、git の認証で取ってくる
+[net]
+git-fetch-with-cli = true
