@@ -6,7 +6,7 @@ dev のページの置き場所、新しくなる仕組み、戻し方。サー�
 
 | 環境 | アドレス | ブランチ | 出るもの | 見られる人 |
 |---|---|---|---|---|
-| dev | `https://fuminel-dev.mobula-labs.dev` | `dev` | 縦書きの試作（段階2からは本体） | オーナーだけ（Cloudflare Access） |
+| dev | `https://fuminel-dev.mobula-labs.dev` | `dev` | 書く画面（`crates/web`） | オーナーだけ（Cloudflare Access） |
 
 本番（`https://fuminel.mobula-labs.dev`）は旧版のリポジトリの「準備中」のページのまま。新しい版では、まだ作っていない。
 
@@ -14,7 +14,7 @@ dev のページの置き場所、新しくなる仕組み、戻し方。サー�
 
 PR を `dev` に取り込むと、Coolify が `Dockerfile` で組み立て、成功したら入れ替える。失敗したときは前の版が動き続ける。
 
-`Dockerfile` は2段で、Rust の Web 版を作る段と、できたファイルを Caddy で配る段がある。配信の見出しは `deploy/Caddyfile` にある。大きいファイルは組み立てのときに brotli と gzip で縮めておく。
+`Dockerfile` は2段で、Rust の Web 版を作る段（`crates/web/build.sh`）と、できたファイルを Caddy で配る段がある。配信の見出しは `deploy/Caddyfile` にある。大きいファイルは組み立てのときに brotli と gzip で縮めておく。
 
 ## Coolify の設定（2026-12-15）
 
@@ -34,6 +34,12 @@ PR を `dev` に取り込むと、Coolify が `Dockerfile` で組み立て、成
 ## 入口
 
 インターネット → Cloudflare（Access でオーナーだけを通す）→ Tunnel → Traefik → アプリ。振り分けの正本は my-home の `cloudflared/ingress.json` で、旧版のときのものをそのまま使う。**Access のアプリを、DNS か振り分けより先に消さない。** 先に消すと、誰にでも見えるようになる。
+
+## 書いた文章の置き場所
+
+文章は、開いたブラウザの中（そのアドレスの OPFS）だけにある。サーバーには送らないので、版を入れ替えても、戻しても、サーバーの側で消えることは無い。ブラウザのサイトのデータを消すと、文章も消える。
+
+保存の形が変わる版を出したあとで前の版に戻すと、前の版は新しい形を読めず「文章を読めませんでした」と出す。文章のファイルは消さないので、新しい版に戻せば読める。
 
 ## 旧版との関係
 

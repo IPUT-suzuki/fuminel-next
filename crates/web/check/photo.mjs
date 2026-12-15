@@ -44,7 +44,7 @@ for (const width of [900, 390]) {
       await shot(screen, '1-title')
       await screen.press('Enter')
       await screen.saved()
-      await screen.until("now.status === '保存済み'")
+      await screen.until((now) => now.status === '保存済み')
       await shot(screen, '1-write')
 
       const { caretX, caretY } = await screen.probe()
@@ -71,7 +71,7 @@ for (const width of [900, 390]) {
       })
       await screen.page.mouse.click(caretX, caretY)
       await screen.press(`Shift+${back}`, `Shift+${back}`, 'Control+c')
-      await screen.until('now.toast')
+      await screen.until((now) => now.toast)
       await shot(screen, '5-copy')
 
       await screen.page.evaluate(() => setTimeout(() => window.fuminel.crash()))

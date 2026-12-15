@@ -28,11 +28,11 @@
 
 ## プログラムの大きさの測り方
 
-測ったのは `spikes/tategaki-web` の wasm（初回の読み込み量の代わり）。brotli の最大（11）で圧縮した大きさ。
+測ったのは 縦書きの試作（#44 で `crates/web` に替えて消した）の wasm（初回の読み込み量の代わり）。brotli の最大（11）で圧縮した大きさ。
 
 ```sh
 # 1. 設定を変えて作る（opt-level の例）
-CARGO_PROFILE_RELEASE_OPT_LEVEL=z cargo build --release --target wasm32-unknown-unknown -p tategaki-web -j 3
+CARGO_PROFILE_RELEASE_OPT_LEVEL=z cargo build --release --target wasm32-unknown-unknown -p web -j 3
 wasm-bindgen --target web --out-dir out/ target/wasm32-unknown-unknown/release/tategaki_web.wasm
 # 2. wasm-opt（binaryen version_134）。-all は付けない（付けると node で読めない wasm になった）
 wasm-opt -Oz --strip-debug --strip-producers out/tategaki_web_bg.wasm -o out/opt.wasm

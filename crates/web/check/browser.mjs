@@ -1,6 +1,6 @@
 // 試験で使うサーバーとブラウザ、画面の操作。
 import { createReadStream } from 'node:fs'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { extname, join } from 'node:path'
@@ -16,12 +16,19 @@ const types = {
   '.wasm': 'application/wasm',
 }
 
+// dev のページと同じ決まりで読めるかも、一緒に確かめる
+const caddy = await readFile(new URL('../../../deploy/Caddyfile', import.meta.url), 'utf8')
+const policy = caddy.match(/Content-Security-Policy "(.+)"/)[1]
+
 export const serve = async () => {
   const server = createServer((request, response) => {
     const { pathname } = new URL(request.url, 'http://localhost')
     const name = pathname === '/' ? 'index.html' : pathname.slice(1)
     createReadStream(join(dist, name))
-      .on('open', () => response.writeHead(200, { 'content-type': types[extname(name)] ?? 'application/octet-stream' }))
+      .on('open', () => {
+        const type = types[extname(name)] ?? 'application/octet-stream'
+        response.writeHead(200, { 'content-type': type, 'content-security-policy': policy })
+      })
       .on('error', () => response.writeHead(404).end())
       .pipe(response)
   })
@@ -74,7 +81,7 @@ export class Screen {
   }
 
   async ready() {
-    await this.page.waitForFunction(() => window.fuminel && !document.getElementById('loading'))
+    await this.page.waitForSelector('#loading', { state: 'detached' })
     await this.settle()
   }
 
@@ -96,16 +103,17 @@ export class Screen {
 
   /** 状態が `test` を満たすまで待つ。 */
   async until(test, timeout = 15000) {
-    await this.page.waitForFunction(
-      (test) => new Function('now', `return ${test}`)(JSON.parse(window.fuminel.probe())),
-      test,
-      { timeout },
-    )
-    return this.probe()
+    const end = Date.now() + timeout
+    for (;;) {
+      const now = await this.probe()
+      if (test(now)) return now
+      if (Date.now() > end) throw new Error(`${test} にならない：${JSON.stringify(now)}`)
+      await new Promise((done) => setTimeout(done, 20))
+    }
   }
 
   saved() {
-    return this.until('now.saved')
+    return this.until((now) => now.saved)
   }
 
   compose(text) {

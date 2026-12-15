@@ -251,12 +251,99 @@ await check('コピーと切り取りに失敗したら知らせ、本文を消�
   const screen = await open(denied)
   await sample(screen)
   await screen.press('Shift+ArrowDown', 'Shift+ArrowDown', 'Control+x')
-  await screen.until('now.toast')
+  await screen.until((now) => now.toast)
   assert.equal(await screen.text(), SAMPLE)
   await screen.page.keyboard.type('a')
   assert.equal(await screen.text(), `a${SAMPLE.slice(2)}`)
-  await screen.until('!now.toast', 9000)
+  await screen.until((now) => !now.toast, 9000)
   assert.deepEqual(screen.errors, [])
+})
+
+/** 道具の帯の index 番目（0から）を押す。帯は、縦書きでは縦に並ぶ。 */
+const tool = async (screen, index) => {
+  const { toolsX, toolsY } = await screen.probe()
+  await screen.page.mouse.click(toolsX + 30, toolsY + 20 + index * 34)
+  return screen.probe()
+}
+
+await check('ルビと傍点を付け、直し、外せる。元に戻せて、開き直しても残る', async ({ open }) => {
+  const screen = await open()
+  await sample(screen, 1)
+  await screen.press('Shift+ArrowDown', 'Shift+ArrowDown')
+  await tool(screen, 0)
+  await screen.compose('わがはい')
+  await screen.page.evaluate(() => {
+    // 変換の途中の Enter では付かない（Mac のブラウザ）
+    const event = new KeyboardEvent('keydown', { key: 'Enter', isComposing: true, keyCode: 229, bubbles: true, cancelable: true })
+    document.querySelector('textarea').dispatchEvent(event)
+  })
+  await screen.commit('わがはい')
+  assert.equal((await screen.probe()).marks, '')
+  await screen.press('Enter')
+  assert.equal((await screen.probe()).marks, '吾輩《わがはい》')
+  assert.equal(await screen.text(), SAMPLE)
+  assert.equal((await tool(screen, 1)).marks, '吾輩《わがはい》、《《吾輩》》')
+  assert.equal((await tool(screen, 1)).marks, '吾輩《わがはい》')
+  // 読みを直す。Esc では変わらない
+  await tool(screen, 0)
+  await screen.commit('x')
+  await screen.press('Escape')
+  assert.equal((await screen.probe()).marks, '吾輩《わがはい》')
+  await tool(screen, 0)
+  await screen.press('Control+a')
+  await screen.commit('われ')
+  let { toolsX, toolsY } = await screen.probe()
+  await screen.page.mouse.click(toolsX + 4 + 150 + 20, toolsY + 20)
+  assert.equal((await screen.probe()).marks, '吾輩《われ》')
+  // 外す
+  await tool(screen, 0)
+  ;({ toolsX, toolsY } = await screen.probe())
+  await screen.page.mouse.click(toolsX + 4 + 150 + 59 + 20, toolsY + 20)
+  assert.equal((await screen.probe()).marks, '')
+  await screen.press('Control+z')
+  assert.equal((await screen.probe()).marks, '吾輩《われ》')
+  await screen.press('Control+z', 'Control+z', 'Control+z')
+  assert.equal((await screen.probe()).marks, '吾輩《わがはい》')
+  await screen.press('Control+z')
+  assert.equal((await screen.probe()).marks, '')
+  await screen.press('Control+y')
+  assert.equal(await screen.text(), SAMPLE)
+  await screen.saved()
+  await screen.page.reload()
+  await screen.ready()
+  assert.equal((await screen.probe()).marks, '吾輩《わがはい》')
+  assert.deepEqual(screen.errors, [])
+})
+
+await check('見えない所の飾りを元に戻すと、そこを見せる', async ({ open }) => {
+  const screen = await open()
+  await screen.paste(Array(20).fill(SAMPLE).join('\n'))
+  await screen.press('Control+Home', 'ArrowDown', 'Shift+ArrowDown')
+  const near = await tool(screen, 1)
+  await screen.press('Control+End')
+  assert.equal((await screen.probe()).toolsX, undefined)
+  await screen.press('Control+z')
+  assert.equal((await screen.probe()).marks, '')
+  // カーソルは動かさないので、先頭が見えていることは、押した所の位置で確かめる
+  await screen.page.mouse.click(near.toolsX + 100, near.toolsY + 4)
+  assert.ok((await screen.probe()).head < 200, `${(await screen.probe()).head}`)
+})
+
+await check('変換の途中の Enter や Backspace は、本文の操作にしない（Mac のブラウザ）', async ({ open }) => {
+  const screen = await open()
+  await sample(screen)
+  await screen.compose('かんじ')
+  await screen.settle()
+  for (const key of ['Enter', 'Backspace', 'ArrowDown', 'Escape']) {
+    await screen.page.evaluate((key) => {
+      const event = new KeyboardEvent('keydown', { key, isComposing: true, keyCode: 229, bubbles: true, cancelable: true })
+      document.querySelector('textarea').dispatchEvent(event)
+    }, key)
+    assert.equal(await screen.text(), `かんじ${SAMPLE}`, key)
+  }
+  await screen.commit('漢字')
+  await screen.press('Enter')
+  assert.equal(await screen.text(), `漢字\n${SAMPLE}`)
 })
 
 await check('設定が、開き直しても残る', async ({ open }) => {
@@ -328,7 +415,7 @@ await check('題名を直せて、残る。元に戻す操作は本文と混ざ�
 
 await check('打ち続けている間は「保存しています」のまま、止めると「保存済み」になる', async ({ open }) => {
   const screen = await open()
-  await screen.until("now.status === '保存済み'")
+  await screen.until((now) => now.status === '保存済み')
   const seen = []
   for (let i = 0; i < 50; i++) {
     await screen.page.keyboard.type('a')
@@ -336,7 +423,7 @@ await check('打ち続けている間は「保存しています」のまま、�
     await wait(60)
   }
   assert.deepEqual([...new Set(seen)], ['保存しています'])
-  await screen.until("now.status === '保存済み'")
+  await screen.until((now) => now.status === '保存済み')
 })
 
 await check('保存できていない間だけ、閉じる前に確かめる', async ({ open }) => {
@@ -371,15 +458,15 @@ await check('2つ目のタブは読むだけで、「このタブで書く」で
   await first.commit('保存前')
   await first.compose('へんかん')
   await second.page.mouse.click(820, 72)
-  await second.until("now.mode === 'Writable'")
+  await second.until((now) => now.mode === 'Writable')
   assert.equal(await second.text(), `保存前へんかん${SAMPLE}`)
-  assert.equal((await second.probe()).notice, null)
-  assert.equal((await first.until("now.mode === 'ReadOnly'")).status, '読むだけ')
+  assert.equal((await second.probe()).notice, undefined)
+  assert.equal((await first.until((now) => now.mode === 'ReadOnly')).status, '読むだけ')
   await second.page.keyboard.type('b')
   assert.equal((await second.probe()).length, SAMPLE.length + 8, '移したあと、すぐに打てない')
   // 戻す
   await first.page.mouse.click(820, 72)
-  await first.until("now.mode === 'Writable'")
+  await first.until((now) => now.mode === 'Writable')
   assert.equal(await first.text(), await second.text())
   assert.deepEqual([...first.errors, ...second.errors], [])
 })
@@ -400,7 +487,7 @@ await check('編集を頼んだタブがすぐ閉じても、その間に打っ�
       modes.add(JSON.parse(await first.page.evaluate(() => window.fuminel.probe())).mode)
     }
     await closing
-    await first.until("now.mode === 'Writable'")
+    await first.until((now) => now.mode === 'Writable')
     text = `${'a'.repeat(13)}\n${'a'.repeat(12)}${text}`
     assert.equal(await first.text(), text, `${round + 1}回目`)
     await first.press('Control+Home')
@@ -426,7 +513,7 @@ await check('内部のエラーで止まっても「開き直す」で続けら�
     await screen.page.waitForSelector('#stopped:not([hidden])')
     assert.equal(await screen.page.evaluate(() => document.activeElement.id), 'reopen')
     await screen.press('Enter')
-    await screen.page.waitForFunction(() => document.getElementById('stopped')?.hidden)
+    await screen.page.waitForSelector('#loading')
     await screen.ready()
     const text = await screen.text()
     assert.ok(text.startsWith(kept))
@@ -471,12 +558,12 @@ await check('容量が足りないときに知らせ、空いたら自動で保�
   await screen.saved()
   await tell(screen, true)
   await screen.commit('満杯')
-  const bad = await screen.until('now.notice')
+  const bad = await screen.until((now) => now.notice)
   assert.match(bad.notice, /空き容量が足りない/)
   assert.equal(bad.status, '保存できていません')
   await screen.commit('でも書ける')
   await tell(screen, false)
-  const good = await screen.until('now.saved && !now.notice')
+  const good = await screen.until((now) => now.saved && !now.notice)
   assert.equal(good.status === '保存できていません', false)
   assert.equal(await screen.text(), '満杯でも書ける')
 })
@@ -491,14 +578,14 @@ await check('保存の処理が止まったら、書いた文をコピーして�
   await screen.saved()
   await screen.commit('まだの文')
   await tell(screen, 'die')
-  const stopped = await screen.until('now.dialog')
+  const stopped = await screen.until((now) => now.dialog)
   assert.equal(stopped.dialog, '保存できなくなりました')
   // コピーする前に開き直そうとすると、確かめる
   await screen.press('Tab', 'Tab', 'Enter')
   assert.equal((await screen.probe()).dialog, 'コピーせずに開き直しますか')
-  await screen.press('Tab', 'Enter')
+  await screen.press('Enter') // 続けて押しても捨てない
   assert.equal((await screen.probe()).dialog, '保存できなくなりました')
-  await screen.press('Tab', 'Enter')
+  await screen.press('Shift+Tab', 'Enter')
   await wait(200)
   assert.equal(await screen.page.evaluate(() => navigator.clipboard.readText()), '保存した文まだの文')
   await screen.press('Tab', 'Enter')
@@ -513,7 +600,7 @@ await check('保存の処理が止まっても、文が残っていれば、ふ�
   await screen.commit('保存した文')
   await screen.saved()
   await tell(screen, 'die')
-  assert.equal((await screen.until('now.dialog')).dialog, '画面が止まりました')
+  assert.equal((await screen.until((now) => now.dialog)).dialog, '画面が止まりました')
   await screen.press('Tab', 'Enter')
   await wait(500)
   await screen.ready()
@@ -582,7 +669,7 @@ const summary = (values) => {
 await check('何もしていないときに描かない', async ({ open }) => {
   const screen = await open()
   await sample(screen)
-  await screen.until("now.status === '保存済み'")
+  await screen.until((now) => now.status === '保存済み')
   await wait(300)
   const before = (await screen.probe()).paints
   await wait(3000)

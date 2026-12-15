@@ -5171,20 +5171,6 @@ dependencies = [
 ]
 
 [[package]]
-name = "tategaki-web"
-version = "0.1.0"
-dependencies = [
- "gpui",
- "gpui_platform",
- "js-sys",
- "model",
- "sync",
- "tategaki",
- "wasm-bindgen",
- "web-sys",
-]
-
-[[package]]
 name = "tauri-winrt-notification"
 version = "0.8.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5781,9 +5767,11 @@ dependencies = [
  "model",
  "platform-web",
  "sync",
+ "tategaki",
  "ui",
  "wasm-bindgen",
  "web-sys",
+ "web-time",
 ]
 
 [[package]]

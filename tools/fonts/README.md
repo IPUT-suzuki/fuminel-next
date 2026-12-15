@@ -13,6 +13,8 @@ uv venv .venv && uv pip install --python .venv/bin/python -r requirements.txt   
 .venv/bin/python analyze.py                      # 核の選び方と、残りの分け方を比べる（out/analysis.md）
 ```
 
+画面の文言のフォント（`assets/fonts/noto-sans-jp-ui/`）は `.venv/bin/python ui.py` で作る。文言に使う字だけを Noto Sans JP から抜く。字が足りないと `cargo test -p ui` が失敗するので、そのときに作り直す。
+
 組版の結果（字形番号・位置・行）の比較と、gpui の Web 版での確認は `spikes/font-split/`。
 
 `split.py` の主な指定：
