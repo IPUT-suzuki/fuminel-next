@@ -1,0 +1,7 @@
+{
+  "name": "font-split-check",
+  "private": true,
+  "type": "module",
+  "scripts": { "check": "node check.mjs" },
+  "devDependencies": { "playwright": "1.65.1" }
+}
