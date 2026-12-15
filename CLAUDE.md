@@ -28,9 +28,10 @@
 | `crates/crypto/` | 暗号化、鍵の受け渡し、署名、復元コード |
 | `crates/app/` | 画面から呼ぶ操作と、保存の時機。画面にもブラウザにも依存しない |
 | `crates/platform-web/` | ブラウザの保存（OPFS）と、書けるタブを1つに限る処理 |
+| `crates/fonts/` | 本文の書体を、先に読む分と、出てきた字の分だけ後から読む分に分けて使う |
 | `spikes/tategaki-web/` | gpui の Web 版で試す画面。捨てる前提 |
 | `spikes/crypto-bench/` | 暗号をブラウザで測る画面。捨てる前提 |
-| `spikes/font-split/` | 分けたフォントで組版と描画を比べる試作。捨てる前提 |
+| `spikes/font-split/` | 分けたフォントをブラウザで確かめる画面。製品の画面に入ったら消す |
 | `tools/fonts/` | フォントを、先に読む分と後から読む分に分ける道具 |
 | `Dockerfile`・`deploy/` | dev のページの組み立てと配信。手順は `docs/operations.md` |
 | `assets/fonts/` | 同梱するフォントとライセンス |
