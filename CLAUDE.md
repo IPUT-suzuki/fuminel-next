@@ -2,7 +2,7 @@
 
 日本語で長編を書く個人作家向けの小説エディタを、Rust で作り直すリポジトリ。まず Web で動かす。全体の方針と決定は #1 に書く。
 
-今は段階1（#13）の終わり。部品の crate と試作があり、製品の画面はまだ無い。全体の設計は `docs/design.md`、dev のページは `docs/operations.md`。
+今は段階2（#14）の途中。1つの作品を縦書きで書いて端末に残す画面（#44）があり、本棚・アカウント・同期の画面はまだ無い。全体の設計は `docs/design.md`、dev のページは `docs/operations.md`。
 
 ## コマンド
 
@@ -12,9 +12,9 @@
 | 中核の試験 | `cargo test -p tategaki` |
 | 整形 | `cargo fmt` |
 | 組版の時間 | `cargo run --release -p tategaki --example time` |
-| 試作の Web 版を作る | `./spikes/tategaki-web/build.sh`（`dist/` に出る） |
+| Web 版を作る | `./crates/web/build.sh`（`dist/` に出る） |
+| 画面をブラウザで確かめる | `cd crates/web/check && pnpm install && pnpm run check`（先に `build.sh`。写真は `pnpm run photo <フォルダ>`、時間は `pnpm run bench`） |
 | 保存をブラウザで確かめる | `cd crates/platform-web/check && ./build.sh && pnpm install && pnpm run check`（強制終了は `pnpm run kill 100`、時間は `pnpm run time`） |
-| 試作をブラウザで確かめる | `cd spikes/tategaki-web && pnpm install && pnpm run check`（先に `build.sh`） |
 
 要るもの：Rust（版は `rust-toolchain.toml`）、`wasm-bindgen-cli`（`Cargo.lock` の `wasm-bindgen` と同じ版）。
 
@@ -29,7 +29,9 @@
 | `crates/app/` | 画面から呼ぶ操作と、保存の時機。画面にもブラウザにも依存しない |
 | `crates/platform-web/` | ブラウザの保存（OPFS）と、書けるタブを1つに限る処理 |
 | `crates/fonts/` | 本文の書体を、先に読む分と、出てきた字の分だけ後から読む分に分けて使う |
-| `spikes/tategaki-web/` | gpui の Web 版で試す画面。捨てる前提 |
+| `crates/ui/` | 画面の部品と色。文言に使う字を足したら `tools/fonts/ui.py` でフォントを作り直す |
+| `crates/editor-view/` | 本文を gpui で描き、打鍵と変換を受ける部品 |
+| `crates/web/` | Web 版の入口。画面を作り、端末の保存とつなぐ |
 | `spikes/crypto-bench/` | 暗号をブラウザで測る画面。捨てる前提 |
 | `spikes/font-split/` | 分けたフォントをブラウザで確かめる画面。製品の画面に入ったら消す |
 | `tools/fonts/` | フォントを、先に読む分と後から読む分に分ける道具 |
