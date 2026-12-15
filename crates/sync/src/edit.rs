@@ -1,6 +1,9 @@
 //! 画面の「範囲を置き換える」を、変更の記録にする。
 
-use model::{Change, Content, Home, Op, OpId, Order, ParaId, State, Version};
+use std::ops::Range;
+
+pub use model::Pos;
+use model::{Change, Content, Edit, Home, Mark, Op, OpId, Order, ParaId, State, Version};
 
 use crate::{Error, Replica};
 
@@ -25,11 +28,102 @@ impl Author for Replica {
     }
 }
 
-/// 本文の位置。段落と、その中の UTF-8 のバイト位置。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub struct Pos {
-    pub para: ParaId,
-    pub byte: usize,
+/// 本文のエディタが作った置き換えを書く。終わりの位置を返す。
+///
+/// 本文に段落が1つも無ければ、空の段落を足してから書く。そのとき `edit` の位置は見ない。
+/// 置き換えられないときは、何も書かずにエラーを返す。
+pub fn edit(author: &mut impl Author, home: Home, edit: &Edit) -> Result<Pos, Error> {
+    let (mut start, mut end) = (edit.start, edit.end);
+    let body = author.view().body(home);
+    if body.iter().all(|p| p.main.is_none()) {
+        if author.view().is_locked(home) {
+            return Err(Error::Locked);
+        }
+        let para = append_paragraph(author, home, Content::default())?;
+        start = Pos { para, byte: 0 };
+        end = start;
+    }
+    let Some(marks) = &edit.marks else {
+        return replace(author, home, start, end, &edit.text);
+    };
+    check(author.view(), home, start, end)?;
+    if text_in(author, home, start, end)? != edit.text {
+        end = replace(author, home, start, end, &edit.text)?;
+    }
+    let paras = span(author, home, start.para, end.para)?;
+    for (line, para) in paras.iter().copied().enumerate() {
+        let (from, size) = main(author, para)?;
+        let first = if line == 0 { start.byte } else { 0 };
+        let last = if para == end.para { end.byte } else { size };
+        let wanted = marks.iter().filter(|(at, _)| *at == line);
+        let changes = restyle(author, para, first..last, wanted.map(|(_, mark)| mark));
+        if !changes.is_empty() {
+            author.push(Op::Edit {
+                para,
+                from,
+                changes,
+            })?;
+        }
+    }
+    Ok(end)
+}
+
+/// 範囲にかかる飾りを `wanted` にする変更。文字に合わない飾りは付けない。
+fn restyle<'a>(
+    author: &impl Author,
+    para: ParaId,
+    range: Range<usize>,
+    wanted: impl Iterator<Item = &'a Mark>,
+) -> Vec<Change> {
+    let main = author.view().paragraph(para).and_then(|p| p.main.as_ref());
+    let Some(before) = main.map(|main| &*main.content) else {
+        return Vec::new();
+    };
+    let mut after = before.clone();
+    let mut changes = vec![Change::Unmark(range)];
+    changes.extend(wanted.cloned().map(Change::Mark));
+    changes.retain(|change| {
+        let old = after.clone();
+        after.change(change) && after != old
+    });
+    if after == *before {
+        return Vec::new();
+    }
+    changes
+}
+
+/// 本文の範囲に目印を付ける。目印の id を返す。場所は [`State::anchored`] で分かる。
+pub fn anchor(author: &mut impl Author, home: Home, start: Pos, end: Pos) -> Result<OpId, Error> {
+    let body = author.view().body(home);
+    let found = |at: Pos| body.iter().position(|p| p.id == at.para);
+    let (Some(first), Some(last)) = (found(start), found(end)) else {
+        return Err(Error::Malformed);
+    };
+    let inside = body.get(first..=last).ok_or(Error::Malformed)?;
+    let mut places = Vec::new();
+    for paragraph in inside {
+        let Some(main) = &paragraph.main else {
+            continue;
+        };
+        let from = if paragraph.id == start.para {
+            start.byte
+        } else {
+            0
+        };
+        let size = main.content.text.len();
+        let to = if paragraph.id == end.para {
+            end.byte
+        } else {
+            size
+        };
+        if from < to {
+            places.push((paragraph.id, main.version, from..to));
+        }
+    }
+    if places.is_empty() {
+        return Err(Error::Malformed);
+    }
+    author.push(Op::Anchor { places })
 }
 
 /// 本文の範囲を置き換える。`text` の改行で段落を分ける。終わりの位置を返す。
@@ -55,7 +149,8 @@ pub fn replace(
         let (_, size) = main(author, start.para)?;
         let delete = size.checked_sub(start.byte).ok_or(Error::Malformed)?;
         splice(author, start.para, start.byte, delete, first)?;
-        for para in between(author, home, start.para, end.para)? {
+        let paras = span(author, home, start.para, end.para)?;
+        for para in paras[1..paras.len() - 1].iter().copied() {
             let from = main(author, para)?.0;
             author.push(Op::Remove { para, from })?;
         }
@@ -79,21 +174,16 @@ pub fn replace(
     let body = author.view().body(home);
     let index = body.iter().position(|p| p.id == at.para);
     let index = index.ok_or(Error::Malformed)?;
-    let next = body.get(index + 1).map(|p| p.order.clone());
-    let mut order = body[index].order.clone();
-    let mut orders = Vec::with_capacity(rest.len());
-    for _ in &rest {
-        order = Order::between(Some(&order), next.as_ref(), author.device());
-        orders.push(order.clone());
-    }
+    let mut orders = room(author, home, index, rest.len())?.into_iter();
+    let between: Vec<_> = orders.by_ref().take(middle.len()).collect();
     let split = Op::Split {
         para: at.para,
         from: main(author, at.para)?.0,
         at: at.byte,
-        order,
+        order: orders.next().ok_or(Error::Malformed)?,
     };
     at.para = ParaId(author.push(split)?);
-    for (line, order) in middle.iter().zip(orders) {
+    for (line, order) in middle.iter().zip(between) {
         let content = Content::plain(*line);
         author.push(Op::Insert {
             home,
@@ -104,6 +194,42 @@ pub fn replace(
     splice(author, at.para, 0, 0, last)?;
     at.byte = last.len();
     Ok(at)
+}
+
+/// 本文の `index` 番目の段落のすぐ後ろに入る鍵を、`count` 個作る。
+///
+/// 後ろに同じ鍵の段落が続いていると、間に入る鍵が無いので、その段落の鍵を付け直す。
+fn room(
+    author: &mut impl Author,
+    home: Home,
+    index: usize,
+    count: usize,
+) -> Result<Vec<Order>, Error> {
+    let body = &author.view().body(home)[index..];
+    let first = &body[0].order;
+    let same = body[1..].iter().take_while(|p| p.order == *first);
+    let same: Vec<_> = same.map(|p| p.id).collect();
+    let next = body.get(1 + same.len()).map(|p| p.order.clone());
+    let mut orders = vec![first.clone()];
+    for _ in 0..count + same.len() {
+        orders.push(order(author, home, orders.last(), next.as_ref()));
+    }
+    for (para, order) in same.into_iter().zip(orders.split_off(1 + count)) {
+        author.push(Op::MovePara { para, home, order })?;
+    }
+    Ok(orders.split_off(1))
+}
+
+/// `before` と `after` の間の、消えた段落も使っていない鍵。
+///
+/// 同じ所で段落を消して作ると、同じ鍵になる。消えた段落は、ほかの端末が直していると戻ってくる。
+fn order(author: &impl Author, home: Home, before: Option<&Order>, after: Option<&Order>) -> Order {
+    let dead = &author.view().dead;
+    let mut order = Order::between(before, after, author.device());
+    while dead.values().any(|d| d.home == home && d.order == order) {
+        order = Order::between(Some(&order), after, author.device());
+    }
+    order
 }
 
 /// 範囲が、その節の本文に出している文字を、前から後ろへ指しているか。
@@ -131,7 +257,7 @@ pub fn append_paragraph(
     content: Content,
 ) -> Result<ParaId, Error> {
     let last = author.view().body(home).last().map(|p| p.order.clone());
-    let order = Order::between(last.as_ref(), None, author.device());
+    let order = order(author, home, last.as_ref(), None);
     let op = Op::Insert {
         home,
         order,
@@ -171,8 +297,8 @@ fn splice(
     Ok(())
 }
 
-/// 2つの段落の間にある、本文に出している段落。
-fn between(
+/// `start` から `end` までの、本文に出している段落。両端を含む。
+fn span(
     author: &impl Author,
     home: Home,
     start: ParaId,
@@ -183,7 +309,23 @@ fn between(
     let (Some(start), Some(end)) = (find(start), find(end)) else {
         return Err(Error::Malformed);
     };
-    let inside = body.get(start + 1..end).ok_or(Error::Malformed)?;
+    let inside = body.get(start..=end).ok_or(Error::Malformed)?;
     let shown = inside.iter().filter(|p| p.main.is_some());
     Ok(shown.map(|p| p.id).collect())
+}
+
+fn text_in(author: &impl Author, home: Home, start: Pos, end: Pos) -> Result<String, Error> {
+    let mut text = String::new();
+    for para in span(author, home, start.para, end.para)? {
+        let paragraph = author.view().paragraph(para).ok_or(Error::Malformed)?;
+        let main = paragraph.main.as_ref().ok_or(Error::Malformed)?;
+        let size = main.content.text.len();
+        let from = if para == start.para { start.byte } else { 0 };
+        let to = if para == end.para { end.byte } else { size };
+        if para != start.para {
+            text.push('\n');
+        }
+        text.push_str(main.content.text.get(from..to).ok_or(Error::Malformed)?);
+    }
+    Ok(text)
 }

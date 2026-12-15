@@ -32,7 +32,7 @@ impl Order {
 
     /// `before` と `after` の間の鍵を作る。`None` は端を指す。
     ///
-    /// 同じ鍵の2つ（消して戻した段落で起こりうる）の間は作れないので、両方の後ろに置く。
+    /// 同じ鍵の2つの間は作れないので、両方の後ろになる。間に入れるには、後ろのほうの鍵を付け直す。
     pub fn between(before: Option<&Self>, after: Option<&Self>, device: DeviceId) -> Self {
         let low = before.map_or(&[][..], |order| &order.0);
         let mut high = after.map(|order| &order.0[..]).filter(|high| low < *high);

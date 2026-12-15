@@ -1,0 +1,368 @@
+//! 組んだ結果の、字形の位置と空き。
+
+mod support;
+
+use model::{Content, Mark, MarkKind, OpId};
+use support::{FONT, METRICS, Page, Random, open, page};
+use tategaki::{Affinity, Glyph, GlyphKind, Metrics, ParagraphLayout, Span, Typesetter, parse};
+
+fn typeset(source: &str, vertical: bool) -> ParagraphLayout {
+    let metrics = Metrics {
+        vertical,
+        ..METRICS
+    };
+    let mut typesetter = Typesetter::new(FONT.to_vec(), metrics).unwrap();
+    typesetter.layout(&parse(source)[0]).unwrap()
+}
+
+/// `byte` の文字の、行の中での始まりと終わり。
+fn cell(layout: &ParagraphLayout, byte: usize) -> (f32, f32) {
+    let next = layout.next_grapheme(byte).unwrap();
+    let span = layout.selection(byte..next)[0];
+    (span.start, span.end)
+}
+
+#[track_caller]
+fn near(left: f32, right: f32) {
+    assert!((left - right).abs() < 0.1, "{left} と {right}");
+}
+
+#[test]
+fn 英単語は回し2桁の数字は縦中横にする() {
+    let mut page = page("12月のhello");
+    let kinds: Vec<_> = page
+        .layout(0)
+        .unwrap()
+        .glyphs()
+        .iter()
+        .map(|glyph| (glyph.kind, glyph.inline))
+        .collect();
+    assert!(
+        kinds[..4]
+            .iter()
+            .all(|(kind, _)| *kind == GlyphKind::Upright)
+    );
+    assert_eq!(kinds[0].1, kinds[1].1, "縦中横の2文字は同じ高さに並ぶ");
+    assert!(
+        kinds[4..]
+            .iter()
+            .all(|(kind, _)| *kind == GlyphKind::Rotated)
+    );
+}
+
+#[test]
+fn ルビがあっても行の送りは変わらない() {
+    let mut plain = page("漢字漢字漢字漢字漢字漢字漢字漢字");
+    let mut ruby = page("漢字《かんじ》漢字漢字漢字漢字漢字漢字漢字");
+    let last = |page: &mut Page| {
+        let layout = page.layout(0).unwrap();
+        layout
+            .glyphs()
+            .iter()
+            .rfind(|g| g.size > 15.)
+            .unwrap()
+            .block
+    };
+    assert!((last(&mut plain) - last(&mut ruby)).abs() < 0.1);
+}
+
+#[test]
+fn 約物は空きを含めて全角になる() {
+    for vertical in [true, false] {
+        let metrics = Metrics {
+            vertical,
+            ..METRICS
+        };
+        let mut page = open(&parse("る。名（あ）"), metrics);
+        let layout = page.layout(0).unwrap();
+        let start = |byte: usize| layout.selection(byte..byte + 3)[0].start;
+        assert_eq!(start(6) - start(3), 20., "句点と後ろの空きで全角");
+        assert_eq!(start(12) - start(6), 40., "始め括弧と前の空きで全角");
+        // 始め括弧の字形は、全角の枠の後ろ半分に描かれている。枠ごと半角だけ前へずらす
+        let glyphs = layout.glyphs();
+        assert!((glyphs[4].inline - glyphs[3].inline - 20.).abs() < 0.1);
+    }
+}
+
+#[test]
+fn カーソルはどの位置でも文字の境目に出る() {
+    let source = "　彼は Rust と《《傍点》》のあるエディタを、ゆっくりと開いた。「速い……」そう呟《つぶや》いた。終";
+    let mut page = page(source);
+    let source_text = page.document().paragraphs()[0].text().to_owned();
+    let length = source_text.len();
+    let layout = page.layout(0).unwrap();
+    let near = |caret: Span, line: usize, inline: f32, name: &str| {
+        assert!(
+            caret.line == line && (caret.start - inline).abs() < 0.2,
+            "{name}：{caret:?} は {line}行目の {inline} のはず"
+        );
+    };
+    let mut byte = 0;
+    while byte < length {
+        let next = layout.next_grapheme(byte).unwrap();
+        let span = layout.selection(byte..next)[0];
+        let name = &source_text[byte..next];
+        near(
+            layout.caret(byte, Affinity::Upstream),
+            span.line,
+            span.start,
+            name,
+        );
+        near(
+            layout.caret(next, Affinity::Downstream),
+            span.line,
+            span.end,
+            name,
+        );
+        byte = next;
+    }
+    let first = layout.caret(0, Affinity::Downstream);
+    near(first, 0, 0., "段落の始め");
+    let last = layout.caret(length, Affinity::Downstream);
+    near(
+        layout.caret(length, Affinity::Upstream),
+        last.line,
+        last.start,
+        "段落の終わり",
+    );
+    assert!(last.line > 0);
+}
+
+#[test]
+fn つながったダッシュの途中にもカーソルを置ける() {
+    let mut page = page("あ——い");
+    let layout = page.layout(0).unwrap();
+    let at = |byte| layout.caret(byte, Affinity::Upstream).start;
+    assert!(at(3) < at(6) && at(6) < at(9));
+}
+
+// --- 字のまとまり（#39） ---
+
+#[test]
+fn 囲みの付いた数字を割らずに組む() {
+    for source in [
+        "1⃣",
+        "手順1⃣を見る",
+        "12⃣",
+        "1⃣2",
+        "!⃣",
+        "1\u{301}",
+        "1️⃣と2️⃣",
+        "《《1⃣》》",
+    ] {
+        for vertical in [true, false] {
+            let layout = typeset(source, vertical);
+            assert!(!layout.glyphs().is_empty(), "{source}");
+        }
+    }
+    // まとまりを割らない数字は、今までどおり縦中横にする
+    let layout = typeset("12あ1⃣", true);
+    let glyphs = layout.glyphs();
+    assert_eq!(glyphs[0].inline, glyphs[1].inline);
+}
+
+/// 飾りがどんな範囲に付いていても、字の途中に境目があっても組める。
+#[test]
+fn でたらめな飾りでも組める() {
+    let mut random = Random(5);
+    let pieces = [
+        "あ",
+        "漢",
+        "1",
+        "12",
+        "1⃣",
+        "!",
+        "!?",
+        "——",
+        "―",
+        "。",
+        "「",
+        "」",
+        "か\u{3099}",
+        "fi",
+        "ffi",
+        "e\u{301}",
+        "👨‍👩‍👧",
+        "🇯🇵",
+        "𠮷",
+        " ",
+        "　",
+        "Rust",
+        "葛\u{e0100}",
+        "\u{301}",
+        "…",
+        "\t",
+    ];
+    let mut typesetters = [true, false].map(|vertical| {
+        let metrics = Metrics {
+            vertical,
+            ..METRICS
+        };
+        Typesetter::new(FONT.to_vec(), metrics).unwrap()
+    });
+    for _ in 0..1500 {
+        let text: String = (0..=random.below(7))
+            .map(|_| *random.pick(&pieces))
+            .collect();
+        let mut content = Content::plain(text);
+        let ends: Vec<_> = content.text.char_indices().map(|(at, _)| at).collect();
+        for _ in 0..random.below(4) {
+            let from = random.below(ends.len());
+            let to = from + random.below(ends.len() - from);
+            let end = ends.get(to + 1).copied().unwrap_or(content.text.len());
+            let kind = match random.below(5) {
+                0 => MarkKind::Ruby("よみ".into()),
+                1 => MarkKind::Ruby(String::new()),
+                2 => MarkKind::Emphasis,
+                3 => MarkKind::Upright,
+                _ => MarkKind::Anchor(OpId::default()),
+            };
+            let range = ends[from]..end;
+            assert!(content.change(&model::Change::Mark(Mark { range, kind })));
+        }
+        for typesetter in &mut typesetters {
+            let layout = typesetter.layout(&content).unwrap();
+            let visible = content.text.chars().any(|ch| ch > '!' && ch != '　');
+            assert!(!visible || !layout.glyphs().is_empty(), "{content:?}");
+            for byte in ends.iter().copied() {
+                let caret = layout.caret(byte, Affinity::Downstream);
+                assert!(caret.line < layout.line_count() && caret.start.is_finite());
+            }
+        }
+    }
+}
+
+/// 組めない飾りだけを外し、本文はそのまま組む。
+#[test]
+fn 飾りが組めなくても文字の数は変わらない() {
+    let mut typesetter = Typesetter::new(FONT.to_vec(), METRICS).unwrap();
+    let kind = MarkKind::Ruby("よみ".into());
+    let mut crossing = Content::plain("あいうえ");
+    for (range, kind) in [(0..6, kind), (3..9, MarkKind::Upright)] {
+        crossing.marks.push(Mark { range, kind });
+    }
+    assert!(crossing.is_valid());
+    let layout = typesetter.layout(&crossing).unwrap();
+    let base = |glyph: &&Glyph| glyph.size == METRICS.font_size;
+    assert_eq!(layout.glyphs().iter().filter(base).count(), 4);
+}
+
+// --- 「——」（#8） ---
+
+#[test]
+fn ダッシュは1つで1文字ぶんになり前後に空きが無い() {
+    // （文字、ダッシュの数、ダッシュの前の長さ。1文字を1として）
+    for (source, count, before) in [
+        ("あ——い", 2, 1.),
+        ("あ―――い", 3, 1.),
+        ("漢——字", 2, 1.),
+        ("ア—イ", 1, 1.),
+        ("——。「い", 2, 0.),
+        ("「——」い", 2, 0.5),
+        ("、——・", 2, 1.),
+    ] {
+        for vertical in [true, false] {
+            let layout = typeset(source, vertical);
+            let first = source.find(['—', '―']).unwrap();
+            for index in 0..count {
+                let (start, end) = cell(&layout, first + index * 3);
+                near(start, (before + index as f32) * 20.);
+                near(end - start, 20.);
+            }
+            let last = first + count * 3;
+            let next = layout.caret(last, Affinity::Downstream);
+            near(next.start, (before + count as f32) * 20.);
+        }
+    }
+}
+
+#[test]
+fn ダッシュの後ろの文字はすぐに続く() {
+    for source in ["あ——い", "あ——漢", "あ——ア", "あ——、", "あ——1つ"]
+    {
+        for vertical in [true, false] {
+            let layout = typeset(source, vertical);
+            near(cell(&layout, 9).0, 60.);
+        }
+    }
+}
+
+#[test]
+fn 続いたダッシュは1本につながる() {
+    for vertical in [true, false] {
+        let layout = typeset("あ——い", vertical);
+        let [_, dash, _] = layout.glyphs() else {
+            panic!("ダッシュは1つの字形になる");
+        };
+        let kind = if vertical {
+            GlyphKind::Rotated
+        } else {
+            GlyphKind::Upright
+        };
+        assert_eq!(dash.kind, kind);
+        near(dash.inline, 20.);
+    }
+}
+
+#[test]
+fn ダッシュは行の途中で切れず行の終わりにちょうど収まる() {
+    for vertical in [true, false] {
+        // 1行は10文字。8文字のあとの「——」は収まり、9文字のあとでは次の行へ送る
+        let fits = typeset("ああああああああ——いい", vertical);
+        assert_eq!(fits.caret(24, Affinity::Upstream).line, 0);
+        assert_eq!(fits.caret(30, Affinity::Upstream).line, 1);
+        let moved = typeset("あああああああああ——いい", vertical);
+        for byte in [27, 30] {
+            assert_eq!(moved.caret(byte, Affinity::Upstream).line, 1);
+        }
+    }
+}
+
+// --- 傍点（#8） ---
+
+#[test]
+fn 傍点を付けても字の間は変わらない() {
+    for text in [
+        "漢字で読みを《《強調》》した",
+        "あ《《い》》う",
+        "「《《ああ》》」、《《漢》》字",
+    ] {
+        for vertical in [true, false] {
+            let dotted = typeset(text, vertical);
+            let plain = text.replace("《《", "").replace("》》", "");
+            let expected = typeset(&plain, vertical);
+            let mut byte = 0;
+            while let Some(next) = expected.next_grapheme(byte) {
+                assert_eq!(cell(&dotted, byte), cell(&expected, byte), "{text} {byte}");
+                byte = next;
+                if byte == plain.len() {
+                    break;
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn 傍点は文字ごとに中心をそろえて打つ() {
+    for vertical in [true, false] {
+        let plain = typeset("あいうえ。", vertical);
+        let dotted = typeset("あ《《いうえ。》》", vertical);
+        let (letters, dots) = dotted.glyphs().split_at(plain.glyphs().len());
+        assert!(letters.iter().all(|glyph| glyph.size == 20.));
+        // 句点には打たない
+        assert_eq!(dots.len(), 3);
+        let shift = |index: usize| {
+            let (start, end) = cell(&dotted, 3 + index * 3);
+            dots[index].inline - (start + end) / 2.
+        };
+        for index in 1..3 {
+            near(shift(index), shift(0));
+            assert_eq!(dots[index].block, dots[0].block);
+        }
+        // 縦書きでは行の右、横書きでは行の上。どちらも文字の枠の外
+        let line = letters[1].block;
+        assert!(dots[0].block < line, "{} {line}", dots[0].block);
+        assert!(dots.iter().all(|dot| dot.size < 20.));
+    }
+}

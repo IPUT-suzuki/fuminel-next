@@ -202,8 +202,8 @@ fn number(mut value: u64) -> Vec<u8> {
 fn a_huge_count_is_refused() {
     for count in [1 << 24, u64::from(u32::MAX), u64::MAX] {
         for zeros in [0, 1 << 24] {
-            // 形の版、添えた中身が0件、変更が `count` 件
-            let raw = [&[1, 0][..], &number(count), &vec![0; zeros]].concat();
+            // 形の版（2）、添えた中身が0件、変更が `count` 件
+            let raw = [&[2, 0][..], &number(count), &vec![0; zeros]].concat();
             let sealed = Sealed {
                 stamp: Stamp {
                     device: 1,
@@ -325,9 +325,10 @@ fn some_text(random: &mut Random) -> String {
 fn some_mark(random: &mut Random) -> Mark {
     Mark {
         range: random.below(8)..random.below(8),
-        kind: match random.below(3) {
+        kind: match random.below(4) {
             0 => MarkKind::Emphasis,
             1 => MarkKind::Upright,
+            2 => MarkKind::Anchor(some_id(random)),
             _ => MarkKind::Ruby("る".to_owned()),
         },
     }
@@ -368,7 +369,7 @@ fn some_op(random: &mut Random) -> Op {
     let ids = |random: &mut Random| -> Vec<OpId> {
         (0..random.below(3)).map(|_| some_id(random)).collect()
     };
-    match random.below(20) {
+    match random.below(21) {
         0 | 1 => Op::CreateNode {
             kind: match random.below(4) {
                 0 => Kind::Chapter,
@@ -436,6 +437,11 @@ fn some_op(random: &mut Random) -> Op {
         18 => Op::PurgeText {
             para,
             version: from,
+        },
+        19 => Op::Anchor {
+            places: (0..random.below(3))
+                .map(|_| (para, from, some_mark(random).range))
+                .collect(),
         },
         _ => Op::Title {
             node,
