@@ -1,7 +1,7 @@
 // dist/ を Chromium で開き、書く画面を確かめる。
 // 使い方：../build.sh && pnpm install && pnpm run check [試験の名前の一部]
 import assert from 'node:assert/strict'
-import { channel, faulty, killable, launch, Screen, serve, tell } from './browser.mjs'
+import { channel, faulty, killable, launch, launchScaled, Screen, serve, tell } from './browser.mjs'
 
 const server = await serve()
 const { port } = server.address()
@@ -16,12 +16,12 @@ const SAMPLE = `　吾輩は猫である。名前はまだ無い。
 const results = []
 const only = process.argv[2]
 /** 試験ごとに、何も保存していないブラウザで開く。 */
-const check = async (name, run, options) => {
+const check = async (name, run, options, start = launch) => {
   if (only && !name.includes(only)) return
-  const { context, close } = await launch(options)
+  const { context, close, zoom } = await start(options)
   const open = (init, at = url) => Screen.open(context, at, init)
   try {
-    const note = await run({ context, open })
+    const note = await run({ context, open, zoom })
     results.push([true, name, note])
   } catch (error) {
     results.push([false, name, error.stack.split('\n').slice(0, 14).join('\n')])
@@ -150,6 +150,51 @@ for (const [name, init] of [['縦書き'], ['横書き', horizontal]]) {
     }
     return `書く向きのずれは最大 ${most.toFixed(2)}px`
   })
+}
+
+for (const scale of [1, 1.25, 1.5, 2]) {
+  await check(`画面の拡大率 ${scale}倍：行の長さが画面の高さに合い、途中で拡大率を変えても崩れない`, async ({ open, zoom }) => {
+    const screen = await open()
+    await screen.commit('あ'.repeat(200))
+    const lines = []
+    const look = async (rate) => {
+      const now = () =>
+        screen.page.evaluate(() => {
+          const { width, height } = document.querySelector('canvas')
+          return { wide: innerWidth, high: innerHeight, dpr: devicePixelRatio, width, height }
+        })
+      let size = await now()
+      for (let i = 0; i < 100 && Math.abs(size.dpr - scale * rate) > 0.01; i++) {
+        await wait(20)
+        size = await now()
+      }
+      assert.ok(Math.abs(size.dpr - scale * rate) < 0.01, `拡大率が ${size.dpr} のまま`)
+      await screen.settle() // 組み直す前に行末へ動かすと、前の長さの行末になる
+      await screen.press('Control+Home', 'End')
+      const { head, caretX, caretY } = await screen.probe()
+      size = await now()
+      const place = `${scale}×${rate}：${JSON.stringify({ ...size, head, caretX, caretY })}`
+      // 窓の端数は切り捨てられるので、1px ずれることがある
+      assert.ok(Math.abs(size.width - size.wide * size.dpr) <= size.dpr, place)
+      assert.ok(Math.abs(size.height - size.high * size.dpr) <= size.dpr, place)
+      // 帯48px と、行頭・行末の余白を除いた高さに入るだけの字が、1行に並ぶ
+      const margins = size.wide > 620 ? [36, 30] : [24, 24]
+      const fits = Math.floor((size.high - 48 - margins[0] - margins[1]) / 18 + 0.001)
+      assert.equal(head, fits, place)
+      assert.ok(Math.abs(caretY - (48 + margins[0] + fits * 18)) < 1, place)
+      // 指した所の字にカーソルが置かれる
+      await screen.page.mouse.click(caretX - 36, 48 + margins[0] + 5 * 18 + 2)
+      assert.equal((await screen.probe()).head, fits + 5, place)
+      lines.push(`${size.dpr.toFixed(2)}倍 ${fits}字`)
+    }
+    await look(1)
+    for (const rate of [1.25, 2, 0.8, 1.5, 1]) {
+      await zoom(rate)
+      await look(rate)
+    }
+    assert.deepEqual(screen.errors, [])
+    return lines.join('、')
+  }, scale, launchScaled)
 }
 
 await check('矢印は書く向きに合わせて動く', async ({ open }) => {

@@ -1,6 +1,6 @@
 // 試験で使うサーバーとブラウザ、画面の操作。
 import { createReadStream } from 'node:fs'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { extname, join } from 'node:path'
@@ -37,7 +37,7 @@ export const serve = async () => {
 }
 
 /** 保存したものがディスクに残るブラウザ。 */
-export const launch = async (options = {}) => {
+export const launch = async ({ args = [], ...options } = {}) => {
   const path = await mkdtemp(join(process.env.PROFILE_DIR ?? tmpdir(), 'fuminel-web-'))
   const context = await chromium.launchPersistentContext(path, {
     channel: 'chromium',
@@ -50,6 +50,7 @@ export const launch = async (options = {}) => {
       '--disable-features=WebGPU',
       // https でも localhost でもないアドレス。名前を手元のサーバーに向けるだけで、外へは開かない
       '--host-resolver-rules=MAP insecure.test 127.0.0.1',
+      ...args,
     ],
   })
   const close = async () => {
@@ -57,6 +58,41 @@ export const launch = async (options = {}) => {
     await rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }
   return { context, close }
+}
+
+/**
+ * 画面の拡大率を決めて開くブラウザ。
+ *
+ * Playwright の `deviceScaleFactor` は拡大率を装うだけで、canvas の実寸が変わらず、本物と違う崩れ方をする（#47）。
+ * 途中で変えるには、ブラウザの拡大・縮小を使う。ページからは変えられないので、試験のときだけ拡張機能を入れる。
+ */
+export const launchScaled = async (scale) => {
+  const extension = await mkdtemp(join(tmpdir(), 'fuminel-zoom-'))
+  const manifest = { manifest_version: 3, name: 'zoom', version: '1', background: { service_worker: 'zoom.js' } }
+  await writeFile(join(extension, 'manifest.json'), JSON.stringify(manifest))
+  await writeFile(join(extension, 'zoom.js'), '')
+  const { context, close } = await launch({
+    viewport: null,
+    args: [
+      `--force-device-scale-factor=${scale}`,
+      '--window-size=900,700',
+      `--disable-extensions-except=${extension}`,
+      `--load-extension=${extension}`,
+    ],
+  })
+  const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker'))
+  const zoom = (rate) =>
+    worker.evaluate(async (rate) => {
+      for (const { id } of await chrome.tabs.query({})) await chrome.tabs.setZoom(id, rate)
+    }, rate)
+  return {
+    context,
+    zoom,
+    close: async () => {
+      await close()
+      await rm(extension, { recursive: true, force: true })
+    },
+  }
 }
 
 /** 画面1つ。`url` に `?check` を付けて開く。 */
