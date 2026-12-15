@@ -3,25 +3,18 @@ name = "font-split"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
-description = "分けたフォントを後から足しても縦書きが崩れないかを確かめる試作（捨てる前提）"
+description = "分けたフォントを、本文と標準の文字描画で使う試作（捨てる前提）"
 
 [lib]
-crate-type = ["cdylib", "rlib"]
-
-[dependencies]
-serde = { version = "1", features = ["derive"] }
-serde_json = "1"
-
-[dev-dependencies]
-tategaki = { path = "../../crates/tategaki" }
+crate-type = ["cdylib"]
 
 [target.'cfg(target_family = "wasm")'.dependencies]
+fonts = { path = "../../crates/fonts" }
+gpui = { git = "https://github.com/IPUT-suzuki/fuminel-gpui", rev = "0daa5195ae59addfccca2243ab078f7d323549bb", default-features = false }
+gpui_platform = { git = "https://github.com/IPUT-suzuki/fuminel-gpui", rev = "0daa5195ae59addfccca2243ab078f7d323549bb", default-features = false }
 tategaki = { path = "../../crates/tategaki" }
-gpui = { git = "https://github.com/IPUT-suzuki/fuminel-gpui", rev = "116e131fb5dbdaac096d6a41444a99c799acf6f9", default-features = false }
-gpui_platform = { git = "https://github.com/IPUT-suzuki/fuminel-gpui", rev = "116e131fb5dbdaac096d6a41444a99c799acf6f9", default-features = false }
-js-sys = "0.3"
 wasm-bindgen = "0.2"
-web-sys = { version = "0.3", features = ["Performance", "Window", "console"] }
+web-sys = { version = "0.3", features = ["Performance", "Window"] }
 
 [lints]
 workspace = true

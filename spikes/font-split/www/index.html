@@ -12,64 +12,6 @@
   </head>
   <body>
     <p id="status">読み込んでいます</p>
-    <script type="module">
-      // ?mode=full         元のフォント1つで描く（比べる相手）
-      // ?mode=split        核だけで始め、必要な部品を後から足す（既定）
-      // ?dir=same          部品に核と同じ書体名を付けたファイルを使う
-      // ?auto=600          足りない部品を、この間隔（ミリ秒）で1つずつ自動で読む
-      // ?preload=1         最初の描画の前に、部品を全部足す（描く順番を元と同じにして比べるため）
-      import init, * as app from './font_split.js'
-      const q = new URLSearchParams(location.search)
-      const mode = q.get('mode') ?? 'split'
-      const dir = q.get('dir') ?? 'split'
-      const status = document.getElementById('status')
-      const get = async (url, kind) => {
-        const r = await fetch(url)
-        if (!r.ok) throw new Error(`${url} を読めません（${r.status}）`)
-        return kind === 'text' ? r.text() : new Uint8Array(await r.arrayBuffer())
-      }
-      try {
-        await init()
-        if (mode === 'full') {
-          app.start_full(await get('./NotoSerifJP-Regular.otf'))
-        } else {
-          const [core, manifest] = await Promise.all([
-            get(`./${dir}/core-layout.otf`),
-            get(`./${dir}/manifest.json`, 'text'),
-          ])
-          const preload = q.get('preload') ? await Promise.all(
-            JSON.parse(manifest).parts.map((_, i) => get(`./${dir}/part-${String(i).padStart(2, '0')}.otf`)),
-          ) : []
-          preload.forEach((data, i) => app.queue_part(i, data))
-          app.start_split(core, manifest, dir === 'same')
-        }
-        const pad = (i) => String(i).padStart(2, '0')
-        const bytes = {}
-        window.fontSplit = {
-          probe: () => JSON.parse(app.probe() || '{}'),
-          // 部品 i を読んで足す。読んだ量（バイト）を返す
-          async loadPart(i) {
-            const data = await get(`./${dir}/part-${pad(i)}.otf`)
-            app.add_part(i, data)
-            bytes[i] = data.length
-            return data.length
-          },
-          loadedBytes: () => ({ ...bytes }),
-        }
-        status.remove()
-        const every = Number(q.get('auto'))
-        if (every > 0) {
-          const step = async () => {
-            const { missing } = window.fontSplit.probe()
-            if (missing?.length) await window.fontSplit.loadPart(missing[0])
-            setTimeout(step, every)
-          }
-          setTimeout(step, every)
-        }
-      } catch (error) {
-        status.textContent = `開けませんでした：${error.message}`
-        throw error
-      }
-    </script>
+    <script type="module" src="./main.js"></script>
   </body>
 </html>

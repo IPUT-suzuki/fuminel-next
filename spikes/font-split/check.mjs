@@ -1,205 +1,219 @@
-// dist/font-split/ を Chromium で開き、分けたフォントを後から足しても縦書きが変わらないかを確かめる。
-// 使い方：./build.sh && pnpm install && pnpm run check [写真を置くフォルダ（既定：screenshots）]
+// dist/font-split/ を Chromium で開き、分けたフォントを後から読む画面を確かめる。写真は screenshots/ に置く。
+// 使い方：./build.sh && pnpm install && pnpm run check
 import assert from 'node:assert/strict'
-import { createReadStream, mkdirSync, statSync } from 'node:fs'
-import { createServer } from 'node:http'
-import { extname, join } from 'node:path'
+import { mkdtemp, rm } from 'node:fs/promises'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+import { setTimeout as sleep } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
+import { AREAS, difference, launchOptions, open, probe, serve } from './browser.mjs'
 
-const dist = process.env.DIST ?? fileURLToPath(new URL('../../dist/font-split', import.meta.url))
-const shots = process.argv[2] ?? fileURLToPath(new URL('./screenshots', import.meta.url))
-mkdirSync(shots, { recursive: true })
-const types = {
-  '.html': 'text/html',
-  '.js': 'text/javascript',
-  '.wasm': 'application/wasm',
-  '.json': 'application/json',
-}
-const server = createServer((request, response) => {
-  const name = decodeURIComponent(request.url.split('?')[0]).replace(/^\/+/, '') || 'index.html'
-  if (name.includes('..')) return response.writeHead(400).end()
-  const type = types[extname(name)] ?? 'application/octet-stream'
-  createReadStream(join(dist, name))
-    .on('open', () => response.writeHead(200, { 'content-type': type }))
-    .on('error', () => response.writeHead(404).end())
-    .pipe(response)
-})
-// 試験のサーバーは自分の端末の中だけ
-await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
-const base = `http://127.0.0.1:${server.address().port}/`
-
-const browser = await chromium.launch({
-  channel: 'chromium',
-  args: ['--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--disable-features=WebGPU'],
-})
-
-const problems = []
-const open = async (query) => {
-  const context = await browser.newContext({ viewport: { width: 1100, height: 720 } })
-  const page = await context.newPage()
-  page.on('pageerror', (error) => problems.push(String(error)))
-  page.on('console', (message) => {
-    if (message.type() === 'error' && !message.text().includes('404')) problems.push(message.text())
-  })
-  await page.goto(`${base}?${query}`)
-  await page.waitForFunction(() => window.fontSplit?.probe().drawn !== undefined)
-  return page
-}
-const settle = (page) =>
-  page.evaluate(
-    () => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done()))),
-  )
-const probe = async (page) => {
-  await settle(page)
-  return page.evaluate(() => window.fontSplit.probe())
-}
-// 縦書きの本文（上の大きな部分）と、標準の文字描画の1行（下の帯）を別々に写す
-const CANVAS = { x: 0, y: 0, width: 1100, height: 720 - 46 }
-const STRIP = { x: 0, y: 720 - 46, width: 1100, height: 46 }
-const shot = async (page, name, clip) => {
-  const path = join(shots, `${name}.png`)
-  const png = await page.screenshot({ path, clip })
-  return png
-}
-// 2枚の絵が1画素ずつ同じか。違う画素の数と、色の差の最大を返す
-const diff = async (page, a, b) =>
-  page.evaluate(
-    async ([a64, b64]) => {
-      const load = async (s) => {
-        const blob = await (await fetch(`data:image/png;base64,${s}`)).blob()
-        const bitmap = await createImageBitmap(blob)
-        const canvas = new OffscreenCanvas(bitmap.width, bitmap.height)
-        const ctx = canvas.getContext('2d')
-        ctx.drawImage(bitmap, 0, 0)
-        return ctx.getImageData(0, 0, bitmap.width, bitmap.height)
-      }
-      const [x, y] = await Promise.all([load(a64), load(b64)])
-      if (x.width !== y.width || x.height !== y.height) return { size: false }
-      let pixels = 0
-      let max = 0
-      for (let i = 0; i < x.data.length; i += 4) {
-        let d = 0
-        for (let c = 0; c < 4; c++) d = Math.max(d, Math.abs(x.data[i + c] - y.data[i + c]))
-        if (d > 0) pixels++
-        max = Math.max(max, d)
-      }
-      return { size: true, pixels, max, total: x.width * x.height }
-    },
-    [a.toString('base64'), b.toString('base64')],
-  )
-
-const results = []
-const check = async (name, run) => {
+const shots = fileURLToPath(new URL('./screenshots', import.meta.url))
+const areas = Object.keys(AREAS)
+// 端末に残すものを、試験ごとに空から始める。ブラウザを閉じても残るよう、ディスクに置く
+const fresh = async (run) => {
+  const path = await mkdtemp(join(tmpdir(), 'fuminel-fonts-'))
+  const start = () => chromium.launchPersistentContext(path, launchOptions)
   try {
-    results.push([true, name, await run()])
-  } catch (error) {
-    results.push([false, name, error.message.split('\n').slice(0, 14).join('\n')])
+    return await run(start)
+  } finally {
+    await rm(path, { recursive: true, force: true, maxRetries: 10 })
   }
 }
-
-// 比べる相手：元のフォント1つで描いた絵
-const fullPage = await open('mode=full')
-const full = await probe(fullPage)
-const fullCanvas = await shot(fullPage, 'full-canvas', CANVAS)
-const fullStrip = await shot(fullPage, 'full-strip', STRIP)
-
-// 核だけで始め、足りない部品を1つずつ足す
-const splitPage = await open('mode=split')
-const states = [await probe(splitPage)]
-const beforeCanvas = await shot(splitPage, 'split-0-core-only', CANVAS)
-await shot(splitPage, 'split-0-core-only-strip', STRIP)
-let loadedBytes = 0
-const order = []
-let step = 0
-while (states.at(-1).missing.length) {
-  const [next] = states.at(-1).missing
-  order.push(next)
-  loadedBytes += await splitPage.evaluate((i) => window.fontSplit.loadPart(i), next)
-  states.push(await probe(splitPage))
-  step++
-  if (step === 2) await shot(splitPage, 'split-1-partial', CANVAS)
-  assert.ok(step < 64, '足りない部品がいつまでも減らない')
-}
-const afterCanvas = await shot(splitPage, 'split-2-all-loaded', CANVAS)
-const splitStrip = await shot(splitPage, 'split-2-all-loaded-strip', STRIP)
-
-await check('核だけのとき、部品に入っている字は仮の四角になる', () => {
-  assert.ok(states[0].placeholders > 0, '仮の四角が出ていない')
-  assert.ok(states[0].missing.length > 0)
-  return `核だけ：描いた字 ${states[0].drawn}、仮の四角 ${states[0].placeholders}、足りない部品 ${JSON.stringify(states[0].missing)}`
-})
-
-await check('部品を足しても、組版の結果（字形番号と位置）が1つも動かない', () => {
-  const hashes = new Set(states.map((s) => s.layout))
-  assert.equal(hashes.size, 1, `指紋が ${hashes.size} 通り：${[...hashes]}`)
-  assert.equal(states[0].layout, full.layout, '元のフォントで組んだ結果と違う')
-  const total = states[0].drawn + states[0].placeholders
-  for (const s of states) assert.equal(s.drawn + s.placeholders, total)
-  return `${states.length} 回の描画で同じ指紋 ${states[0].layout}（元のフォントとも一致）`
-})
-
-await check('必要な部品を全部足すと、仮の四角が無くなり、字の数が元と同じになる', () => {
-  const last = states.at(-1)
-  assert.equal(last.placeholders, 0)
-  assert.equal(last.drawn, full.drawn)
-  return `足した部品 ${JSON.stringify(order)}（全 ${last.loaded.length + 0} 個のうち ${order.length} 個）、読んだ量 ${(loadedBytes / 1e6).toFixed(2)}MB（brotli 前）`
-})
-
-// 1つずつ足したときは、gpui の描画の都合で、回した字形（縦書きの中の「…」など）の端が数画素だけ変わる。
-// 回した字形は、描いた字を貼ったテクスチャを回して描くので、隣に置かれた字の違いが縁の画素に混ざる（swash が
-// 描く字そのものは、核の全 4,806 字形で元と同じ）。多くても数十画素、色の差は小さいことを確かめる
-await check('1つずつ足したあとの縦書きの絵が、元のフォントで描いた絵とほぼ同じ（数画素、縁だけ）', async () => {
-  const d = await diff(splitPage, afterCanvas, fullCanvas)
-  assert.ok(d.size, '絵の大きさが違う')
-  assert.ok(d.pixels <= 30 && d.max <= 64, `${d.pixels} 画素が違う（最大 ${d.max}）`)
-  return `${d.total} 画素のうち ${d.pixels} 画素が違う（色の差は最大 ${d.max} / 255）`
-})
-
-// 描く順番を元と同じにする（最初の描画の前に部品を全部足す）と、絵は1画素も違わない
-const preloadPage = await open('mode=split&preload=1')
-const preloaded = await probe(preloadPage)
-const preloadCanvas = await shot(preloadPage, 'split-preloaded', CANVAS)
-await check('最初の描画の前に部品を全部足すと、絵が元のフォントの絵と1画素も違わない', async () => {
-  assert.equal(preloaded.placeholders, 0)
-  const d = await diff(preloadPage, preloadCanvas, fullCanvas)
-  assert.equal(d.pixels, 0, `${d.pixels} 画素が違う（最大 ${d.max}）`)
-  return `${d.total} 画素すべて同じ（フォントのデータは同じ字形を同じ画素に描くと分かった）`
-})
-
-await check('核だけの絵は、元の絵と違う（比べる試験が空振りしていない）', async () => {
-  const d = await diff(splitPage, beforeCanvas, fullCanvas)
-  assert.ok(d.pixels > 1000, `違う画素が ${d.pixels} しか無い`)
-  return `核だけの絵は ${d.pixels} 画素が元と違う`
-})
-
-// 同じ書体名で足したとき、gpui がどのファイルを選ぶか（resolve_font は書体名から FontId を1つ返す）
-const samePage = await open('mode=split&dir=same')
-const same0 = await probe(samePage)
-let same1 = same0
-for (let n = 0; same1.missing.length && n < 64; n++) {
-  await samePage.evaluate((i) => window.fontSplit.loadPart(i), same1.missing[0])
-  same1 = await probe(samePage)
-}
-const sameCanvas = await shot(samePage, 'same-family-canvas', CANVAS)
-const sameStrip = await shot(samePage, 'same-family-strip', STRIP)
-const sameCanvasDiff = await diff(samePage, sameCanvas, fullCanvas)
-const sameStripDiff = await diff(samePage, sameStrip, fullStrip)
-const splitStripDiff = await diff(splitPage, splitStrip, fullStrip)
-
-await check('同じ書体名で足すと、gpui は書体名から1つのファイルしか選ばない（字形番号で選べない）', () => {
-  // 書体名 → FontId は1つ。部品を足しても、その FontId の字形しか描けない
-  return (
-    `FontId は 部品を足す前 ${same0.familyFont}、全部足した後 ${same1.familyFont}。` +
-    `縦書きの絵が元と違う画素 ${sameCanvasDiff.pixels}（別の書体名で足した場合は 0）。` +
-    `標準の文字描画の帯が元と違う画素：別の書体名 ${splitStripDiff.pixels}、同じ書体名 ${sameStripDiff.pixels}`
+const shoot = async (page, name) => {
+  if (name) await page.screenshot({ path: join(shots, `${name}.png`) })
+  return Object.fromEntries(
+    await Promise.all(areas.map(async (area) => [area, await page.screenshot({ clip: AREAS[area] })])),
   )
+}
+const gaps = async (page, a, b) =>
+  Object.fromEntries(await Promise.all(areas.map(async (area) => [area, await difference(page, a[area], b[area])])))
+// 回した字形（「…」など）の縁は、隣に置かれた字の順で数画素だけ変わる（#22）
+const same = (gap) => Object.values(gap).every(({ pixels, most }) => pixels <= 30 && most <= 64)
+const untilSame = async (page, wanted) => {
+  let gap
+  for (let i = 0; i < 100; i++) {
+    gap = await gaps(page, await shoot(page), wanted)
+    if (same(gap)) return gap
+    await sleep(100)
+  }
+  assert.fail(`元のフォントの絵と同じにならない：${JSON.stringify(gap)}`)
+}
+
+const whole = await fresh(async (start) => {
+  const server = await serve()
+  const context = await start()
+  const page = await open(context, `${server.url}?whole=1`)
+  const result = { probe: await probe(page), shots: await shoot(page, 'whole') }
+  await page.keyboard.type('abc')
+  Object.assign(result, { typedProbe: await probe(page), typedShots: await shoot(page) })
+  await context.close()
+  server.close()
+  return result
 })
 
-await check('画面にエラーが出ていない', () => assert.deepEqual(problems, []))
+const tests = {
+  '後から届いても行と字の位置が動かず、題名・文言・本文が、元のフォントと同じ絵になる': () =>
+    fresh(async (start) => {
+      const server = await serve()
+      server.answer = (name) => (name.startsWith('fonts/part-') ? 'hold' : undefined)
+      const context = await start()
+      const page = await open(context, server.url)
+      const waiting = await shoot(page, 'waiting')
+      const before = await gaps(page, waiting, whole.shots)
+      for (const area of areas) assert.ok(before[area].pixels > 1000, `${area} が初めから元と同じ`)
+      const layouts = new Set([(await probe(page)).layout])
+      assert.ok(server.held.length > 1)
+      while (server.held.length) {
+        server.held.shift().send()
+        await sleep(100)
+        layouts.add((await probe(page)).layout)
+      }
+      const gap = await untilSame(page, whole.shots)
+      await shoot(page, 'arrived')
+      assert.deepEqual([...layouts], [whole.probe.layout])
+      const parts = server.parts()
+      assert.equal(new Set(parts).size, parts.length, '同じ部品を2度頼んだ')
+      assert.equal(server.asked.filter((name) => name.startsWith('fonts/core-')).length, 1)
+      const { paints } = await probe(page)
+      await sleep(500)
+      assert.equal((await probe(page)).paints, paints, '届いたあとも描き続けている')
+      await context.close()
+      server.close()
+      return `部品 ${parts.length}個。元の絵と違う画素：${areas.map((a) => `${a} ${gap[a].pixels}`).join('、')}`
+    }),
 
-for (const [ok, name, note] of results) console.log(`${ok ? '成功' : '失敗'}　${name}${note ? `\n　　${note}` : ''}`)
-console.log(`写真：${shots}`)
-await browser.close()
-server.close()
-process.exitCode = results.every(([ok]) => ok) ? 0 : 1
+  '描く前に部品を頼んでも、2度は頼まない': () =>
+    fresh(async (start) => {
+      const server = await serve()
+      const context = await start()
+      await untilSame(await open(context, `${server.url}?prepare=1`), whole.shots)
+      assert.equal(server.parts().length, 7)
+      assert.equal(new Set(server.parts()).size, 7)
+      await context.close()
+      server.close()
+    }),
+
+  '2度目に開くとき、フォントを通信で読まない': () =>
+    fresh(async (start) => {
+      // ブラウザのキャッシュが効かない配り方でも、読まない
+      const server = await serve({ 'cache-control': 'no-store' })
+      let context = await start()
+      await untilSame(await open(context, server.url), whole.shots)
+      const first = server.fonts().length
+      await context.close()
+      server.asked.length = 0
+      context = await start()
+      await untilSame(await open(context, server.url), whole.shots)
+      assert.deepEqual(server.fonts(), [])
+      const page = await context.newPage()
+      await (await context.newCDPSession(page)).send('Network.clearBrowserCache')
+      await untilSame(await open(context, server.url), whole.shots)
+      assert.deepEqual(server.fonts(), [])
+      await context.close()
+      server.close()
+      return `1度目 ${first}個、ブラウザを閉じて開き直した2度目 0個、ブラウザのキャッシュを消したあと 0個`
+    }),
+
+  '端末に残せないブラウザでも読める': () =>
+    fresh(async (start) => {
+      const visit = async (headers) => {
+        const server = await serve(headers)
+        const context = await start()
+        await context.addInitScript(() => delete window.caches)
+        const page = await open(context, server.url)
+        assert.equal(await page.evaluate(() => 'caches' in window), false)
+        await untilSame(page, whole.shots)
+        server.asked.length = 0
+        await untilSame(await open(context, server.url), whole.shots)
+        const again = server.fonts().length
+        await (await context.newCDPSession(page)).send('Network.clearBrowserCache')
+        server.asked.length = 0
+        await untilSame(await open(context, server.url), whole.shots)
+        const cleared = server.fonts().length
+        await context.close()
+        server.close()
+        return `2度目 ${again}個、ブラウザのキャッシュを消したあと ${cleared}個`
+      }
+      const kept = await visit({ 'cache-control': 'public, max-age=31536000, immutable' })
+      return `immutable で配ったとき：${kept}`
+    }),
+
+  '前の版のフォントを端末から消す': () =>
+    fresh(async (start) => {
+      const server = await serve()
+      const context = await start()
+      const page = await open(context, server.url)
+      await untilSame(page, whole.shots)
+      const names = () =>
+        page.evaluate(async () => (await (await caches.open('fuminel-fonts')).keys()).map(({ url }) => url))
+      await page.evaluate(async () => {
+        await (await caches.open('fuminel-fonts')).put('/fonts/core-old.otf', new Response('old'))
+      })
+      const before = await names()
+      await page.reload()
+      await page.waitForFunction(() => window.probe?.())
+      await sleep(300)
+      const after = await names()
+      assert.deepEqual(after, before.filter((name) => !name.endsWith('core-old.otf')))
+      await context.close()
+      server.close()
+    }),
+
+  '通信が切れていても打てて、戻ったらすぐ直る': () =>
+    fresh(async (start) => {
+      const server = await serve()
+      server.answer = (name) => (name.startsWith('fonts/part-') ? 'hold' : undefined)
+      const context = await start()
+      const page = await open(context, server.url)
+      await context.setOffline(true)
+      // 待っていた分も、途中で切れる
+      server.answer = (name) => (name.startsWith('fonts/part-') ? 503 : undefined)
+      for (const { cut } of server.held) cut()
+      await page.keyboard.type('abc')
+      const typed = await probe(page)
+      assert.equal(typed.typed, 3)
+      assert.equal(typed.layout, whole.typedProbe.layout)
+      await shoot(page, 'offline')
+      server.answer = () => undefined
+      await context.setOffline(false)
+      await untilSame(page, whole.typedShots)
+      await context.close()
+      server.close()
+    }),
+
+  'サーバーが失敗を返すか、別のものを返しても、残さずにやり直す': () =>
+    fresh(async (start) => {
+      const server = await serve()
+      let tries = 0
+      server.answer = (name) => {
+        if (!name.startsWith('fonts/part-')) return undefined
+        tries++
+        return tries % 2 ? 503 : '<p>ログインしてください</p>'
+      }
+      const context = await start()
+      const page = await open(context, server.url)
+      const broken = () => [...new Set(server.parts())].filter((name) => server.parts().filter((n) => n === name).length > 2)
+      while (broken().length < 7) await sleep(50)
+      await page.keyboard.type('abc')
+      assert.equal((await probe(page)).typed, 3)
+      server.answer = () => undefined
+      await untilSame(page, whole.typedShots)
+      await context.close()
+      server.close()
+      return `7個の部品で、合わせて${tries}回の失敗のあと`
+    }),
+}
+
+let failed = 0
+for (const [name, run] of Object.entries(tests)) {
+  try {
+    const note = await run()
+    console.log(`成功　${name}${note ? `\n　　${note}` : ''}`)
+  } catch (error) {
+    failed++
+    console.log(`失敗　${name}\n${error.stack}`)
+  }
+}
+process.exit(failed ? 1 : 0)

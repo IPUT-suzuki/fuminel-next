@@ -1,51 +1,247 @@
 #!/usr/bin/env python3
-"""Noto Serif JP を、先に読む分（核）と、後から読む分（部品）に分ける。
+"""Noto Serif JP を、先に読む分（核）と、後から読む分（部品）に分ける。分け方の理由は issue #22・#38。
 
-使い方：
-    .venv/bin/python split.py                       # 既定の分け方で out/default/ に作る
-    .venv/bin/python split.py --core freq:3000 --parts 16 --order freq --out out/freq16
-    .venv/bin/python split.py --control             # 比べる用の core-only.otf も作る
+* 字形番号は、分ける前と同じままにする（`retain_gids`）。組版が返す字形番号が、どのファイルでも同じ字形を指す
+* 核は、核の字の輪郭に加えて、全部の字の文字表・送り幅・縦書きの置き換え（GSUB）・約物の詰め（GPOS）を持つ。
+  組版は核だけで全部の字の位置を決められるので、後から輪郭を足しても行は動かない
+* 部品は、輪郭だけを持つ。1つの字形の輪郭は、どれか1つのファイルにだけある
 
-何度動かしても、同じ入力と同じ fonttools の版なら同じバイト列になる。
+使い方：.venv/bin/python split.py [出力先（既定：assets/fonts/noto-serif-jp/split）]
+
+同じ入力と、`requirements.txt` の版の fonttools なら、出力は毎回同じバイト列になる。
 """
 
-import argparse
+import hashlib
+import io
+import sys
 from pathlib import Path
 
-import fontsplit as fs
+from fontTools import subset
+from fontTools.ttLib import TTFont
+from fontTools.ttLib.tables.DefaultTable import DefaultTable
+
+HERE = Path(__file__).resolve().parent
+FONT = HERE.parents[1] / "assets/fonts/noto-serif-jp/NotoSerifJP-Regular.otf"
+OUT = FONT.parent / "split"
+# 核に無い字を、使われる回数の多い順に並べたもの。`corpus.py` が作る
+FREQUENCY = HERE / "frequency.txt"
+
+FAMILY = "Noto Serif JP"
+PARTS = 16
+# 字形の持ち主の表（owner.bin）で、部品の番号の代わりに使う値
+CORE = 255
+NOBODY = 254
+
+# 組版で働く置き換え。異体字を選ぶためのもの（aalt・jp78 など）は使わないので、その字形は持たない
+FEATURES = ["ccmp", "locl", "rlig", "liga", "clig", "calt", "vert", "vrt2", "fwid"]
+# 組版が読む表。核には、元のバイト列のまま入れる
+LAYOUT_TABLES = [
+    "cmap", "GSUB", "GPOS", "GDEF", "BASE", "hmtx", "vmtx", "VORG", "hhea", "vhea", "maxp",
+]  # fmt: skip
+
+
+# ---------------------------------------------------------------- 核の字
+
+
+def jis_x0208(ku_from: int, ku_to: int) -> set[int]:
+    """JIS X 0208 の区 `ku_from`〜`ku_to` の文字。"""
+    chars = set()
+    for ku in range(ku_from, ku_to + 1):
+        for ten in range(1, 95):
+            try:
+                chars.add(ord(bytes([0xA0 + ku, 0xA0 + ten]).decode("euc_jp")))
+            except UnicodeDecodeError:
+                pass
+    return chars
+
+
+def core_characters() -> set[int]:
+    chars = jis_x0208(1, 13)  # かな・記号・英数
+    chars |= jis_x0208(16, 47)  # 第1水準の漢字
+    chars |= set(range(0x20, 0x7F))
+    chars |= set(range(0xFF01, 0xFF5F))  # 全角の英数と記号
+    chars |= set(range(0xFF61, 0xFFA0))  # 半角のカナ
+    chars |= set(range(0x3000, 0x3100))  # CJK の記号、ひらがな、カタカナ
+    chars |= {0x2014, 0x2015, 0x2025, 0x2026, 0x00A0, 0x00B7, 0xFE19}
+    # 本文の字としては打たれないが、組版が使う字。傍点と、相手のいない濁点などに添える丸
+    chars |= {ord("﹅"), ord("◌")}
+    return chars
+
+
+# ---------------------------------------------------------------- 分け方
+
+
+def load() -> TTFont:
+    # 保存の時刻を入れず、外枠の寸法も計算し直さない
+    return TTFont(FONT, recalcTimestamp=False, recalcBBoxes=False)
+
+
+def glyph_ids(font: TTFont) -> dict[str, int]:
+    return {name: i for i, name in enumerate(font.getGlyphOrder())}
+
+
+def options(**changes) -> subset.Options:
+    result = subset.Options()
+    result.layout_features = FEATURES
+    result.retain_gids = True
+    result.recalc_timestamp = False
+    result.notdef_outline = True
+    result.name_IDs = ["*"]
+    result.name_languages = ["*"]
+    # 輪郭のヒントを残す。落とすと、gpui の描画が元と1画素ずつ変わる
+    result.hinting = True
+    # 輪郭の共通部分を、ファイルごとに持つより、展開して圧縮したほうが小さい
+    result.desubroutinize = True
+    for name, value in changes.items():
+        setattr(result, name, value)
+    return result
+
+
+def reachable(chars: set[int]) -> set[int]:
+    """文字から、組版の置き換えをたどって届く字形番号。縦書きの字形と、「——」のつながった字形を含む。"""
+    font = load()
+    subsetter = subset.Subsetter(options())
+    subsetter.populate(unicodes=sorted(chars))
+    subsetter._prune_pre_subset(font)
+    subsetter._closure_glyphs(font)
+    ids = glyph_ids(font)
+    return {ids[name] for name in subsetter.glyphs_retained}
+
+
+def outline_sizes() -> dict[int, int]:
+    """文字ごとの、輪郭のバイト数。"""
+    font = load()
+    cff = font["CFF "].cff
+    cff.desubroutinize()
+    outlines = cff.topDictIndex[0].CharStrings
+    sizes = {}
+    for char, name in font.getBestCmap().items():
+        outlines[name].compile()
+        sizes[char] = len(outlines[name].bytecode)
+    return sizes
+
+
+def divide(chars: list[int], count: int) -> list[set[int]]:
+    """並び順のまま、輪郭の量がほぼ同じになるよう `count` 個に分ける。"""
+    sizes = outline_sizes()
+    total = sum(sizes[char] for char in chars)
+    result: list[set[int]] = [set()]
+    done = 0
+    for char in chars:
+        if len(result) < count and done >= total * len(result) / count:
+            result.append(set())
+        result[-1].add(char)
+        done += sizes[char]
+    return result
+
+
+def arrange(chars: set[int], frequent: str) -> list[int]:
+    """後から読む字の並べ方。一緒に要る字を、なるべく同じ部品に集める。
+
+    使われる回数の多い字、残りの第2水準の漢字、それ以外の順。第2水準を先にしないと、作品の中で
+    数回だけ出る字が、めったに使わない字に混ざって全部の部品に散る（#38）。
+    """
+    rank = {ord(char): i for i, char in enumerate(frequent)}
+    level2 = jis_x0208(48, 84)
+    return sorted(chars, key=lambda c: (rank.get(c, len(rank)), c not in level2, c))
+
+
+def owners() -> list[int]:
+    """字形番号ごとの持ち主。部品の番号か、CORE か、組版で出てこない字形なら NOBODY。"""
+    font = load()
+    have = set(font.getBestCmap())
+    core = core_characters() & have
+    rest = arrange(have - core, FREQUENCY.read_text(encoding="utf-8").strip())
+    result = [NOBODY] * len(font.getGlyphOrder())
+    for owner, chars in [(CORE, core), *enumerate(divide(rest, PARTS))]:
+        for glyph in reachable(chars):
+            if result[glyph] == NOBODY:
+                result[glyph] = owner
+    # 別々の部品の字が並んだときだけ現れる字形（「#」と囲みキーキャップなど）は、最後の部品に入れる
+    for glyph in reachable(have):
+        if result[glyph] == NOBODY:
+            result[glyph] = PARTS - 1
+    return result
+
+
+# ---------------------------------------------------------------- ファイル
+
+
+def save(font: TTFont, glyphs: set[int]) -> bytes:
+    """`glyphs` の輪郭だけを残して書き出す。
+
+    持っていない字形は、長さ0にする。1バイトでも置くと、字形の位置の表が圧縮で縮まない。
+    """
+    outlines = font["CFF "].cff.topDictIndex[0].CharStrings
+    for glyph, name in enumerate(font.getGlyphOrder()):
+        if glyph not in glyphs:
+            outlines[name].program = None
+            outlines[name].bytecode = b""
+    buffer = io.BytesIO()
+    font.save(buffer)
+    return buffer.getvalue()
+
+
+def build_core(glyphs: set[int]) -> bytes:
+    full, font = load(), load()
+    last = len(full.getGlyphOrder()) - 1  # 字形の数を、元と同じにする
+    subsetter = subset.Subsetter(options(layout_closure=False))
+    subsetter.populate(gids=sorted(glyphs | {last}))
+    subsetter.subset(font)
+    for tag in LAYOUT_TABLES:
+        table = DefaultTable(tag)
+        table.data = full.reader[tag]
+        font[tag] = table
+    return save(font, glyphs)
+
+
+def build_part(number: int, glyphs: set[int]) -> bytes:
+    font = load()
+    # gpui は、「m」の字形が無い書体を受け付けない
+    m = font.getBestCmap()[ord("m")]
+    glyphs = glyphs | {0, glyph_ids(font)[m]}
+    drop = ["GSUB", "GPOS", "GDEF", "BASE", "VORG", "vmtx", "vhea"]
+    subsetter = subset.Subsetter(options(layout_closure=False, drop_tables=drop))
+    subsetter.populate(gids=sorted(glyphs))
+    subsetter.subset(font)
+    # ほかの字は文字表から外す。文字から選ばれることがなくなり、字形番号でだけ使われる
+    font["cmap"].tables = [table for table in font["cmap"].tables if table.format == 4]
+    for table in font["cmap"].tables:
+        table.cmap = {ord("m"): m}
+    # gpui は書体名で書体を区別する
+    names = {1: f"{FAMILY} Part {number:02}", 2: "Regular", 6: f"NotoSerifJPPart{number:02}-Regular"}
+    font["name"].names = []
+    for name_id, value in names.items():
+        font["name"].setName(value, name_id, 3, 1, 0x409)
+    return save(font, glyphs)
+
+
+def build() -> dict[str, bytes]:
+    """出力するファイルの、名前と中身。
+
+    フォントの名前には中身の SHA-256 を入れる。中身が変われば名前も変わるので、ブラウザにいつまでも残せる。
+    """
+    owner = owners()
+
+    def owned(by: int) -> set[int]:
+        return {glyph for glyph, who in enumerate(owner) if who == by}
+
+    fonts = [("core", build_core(owned(CORE)))]
+    fonts += [(f"part-{i:02}", build_part(i, owned(i))) for i in range(PARTS)]
+    files = {f"{name}-{hashlib.sha256(data).hexdigest()}.otf": data for name, data in fonts}
+    names = "".join(f"{name}\n" for name in files)
+    return {**files, "files.txt": names.encode(), "owner.bin": bytes(owner)}
 
 
 def main() -> None:
-    here = Path(__file__).resolve().parent
-    ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawTextHelpFormatter)
-    ap.add_argument("--font", type=Path, default=fs.DEFAULT_FONT)
-    ap.add_argument("--out", type=Path, default=here / "out/default")
-    ap.add_argument("--core", default="jis1", help="jis1 | base | freq:N（既定 jis1）")
-    ap.add_argument("--parts", type=int, default=8, help="残りを分ける数（既定 8）")
-    ap.add_argument("--order", default="code", help="code | jis | freq（既定 code）")
-    ap.add_argument("--balance", default="bytes", help="count | bytes（既定 bytes）")
-    ap.add_argument("--corpus", type=Path, default=here / "corpus")
-    ap.add_argument("--train", default="kokoro,wagahai", help="頻度を数える作品（corpus/NAME.txt）")
-    ap.add_argument("--same-family", action="store_true", help="部品に核と同じ書体名を付ける（gpui の選び方の実験用）")
-    ap.add_argument("--control", action="store_true", help="比べる用に core-only.otf も作る")
-    args = ap.parse_args()
-
-    train = [t for t in args.train.split(",") if t]
-    plan = fs.make_plan(
-        args.font, args.core, args.parts, args.order, args.balance, args.corpus, train
-    )
-    result = fs.build(args.font, plan, same_family=args.same_family)
-    fs.write(result, args.out)
-    if args.control:
-        (args.out / "core-only.otf").write_bytes(fs.build_control(args.font, plan.core))
-    m = result.manifest
-    print(f"{plan.name}")
-    c = m["core"]
-    print(f"核  {c['chars']:>5}字 {c['glyphs']:>5}字形 {c['bytes']:>8}B  brotli {c['brotli']:>8}B")
-    for i, p in enumerate(m["parts"]):
-        print(f"{i:02d}  {p['chars']:>5}字 {p['glyphs']:>5}字形 {p['bytes']:>8}B  brotli {p['brotli']:>8}B")
-    total = c["brotli"] + sum(p["brotli"] for p in m["parts"])
-    print(f"合計 brotli {total}B  → {args.out}")
+    out = Path(sys.argv[1]) if len(sys.argv) > 1 else OUT
+    files = build()
+    out.mkdir(parents=True, exist_ok=True)
+    for old in out.glob("*.otf"):
+        old.unlink()
+    for name, data in files.items():
+        (out / name).write_bytes(data)
+        print(f"{len(data):>9}  {name}")
 
 
 if __name__ == "__main__":

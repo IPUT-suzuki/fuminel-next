@@ -1302,11 +1302,9 @@ checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 name = "font-split"
 version = "0.1.0"
 dependencies = [
- "gpui",
- "gpui_platform",
- "js-sys",
- "serde",
- "serde_json",
+ "fonts",
+ "gpui 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb)",
+ "gpui_platform 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb)",
  "tategaki",
  "wasm-bindgen",
  "web-sys",
@@ -1364,6 +1362,23 @@ dependencies = [
  "memmap2",
  "slotmap",
  "tinyvec",
+]
+
+[[package]]
+name = "fonts"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "gpui 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb)",
+ "js-sys",
+ "log",
+ "model",
+ "pollster",
+ "tategaki",
+ "ttf-parser",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
 ]
 
 [[package]]
@@ -1626,6 +1641,71 @@ dependencies = [
 [[package]]
 name = "gpui"
 version = "0.3.0"
+source = "git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb#0daa5195ae59addfccca2243ab078f7d323549bb"
+dependencies = [
+ "accesskit",
+ "anyhow",
+ "async-channel",
+ "async-task",
+ "backtrace",
+ "bitflags",
+ "derive_more",
+ "embed-resource",
+ "etagere",
+ "futures",
+ "getrandom 0.3.4",
+ "gpui-macros 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb)",
+ "gpui_http_client 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb)",
+ "gpui_refineable 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb)",
+ "gpui_scheduler 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb)",
+ "gpui_shared_string 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb)",
+ "gpui_sum_tree 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb)",
+ "gpui_util 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb)",
+ "heapless",
+ "icu_segmenter",
+ "image",
+ "inventory",
+ "itertools",
+ "jiff",
+ "libc",
+ "log",
+ "lyon_path",
+ "num_cpus",
+ "objc2-core-foundation",
+ "objc2-core-video",
+ "parking",
+ "parking_lot",
+ "pin-project",
+ "pollster",
+ "profiling",
+ "rand 0.9.5",
+ "raw-window-handle",
+ "regex",
+ "resvg",
+ "schemars",
+ "seahash",
+ "serde",
+ "serde_json",
+ "slotmap",
+ "smallvec",
+ "spin 0.10.1",
+ "strum",
+ "taffy",
+ "thiserror",
+ "tiny-skia-path",
+ "ttf-parser",
+ "unicode-segmentation",
+ "url",
+ "usvg",
+ "uuid",
+ "waker-fn",
+ "windows 0.62.2",
+ "zed-scap",
+]
+
+[[package]]
+name = "gpui"
+version = "0.3.0"
 source = "git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9#116e131fb5dbdaac096d6a41444a99c799acf6f9"
 dependencies = [
  "accesskit",
@@ -1639,13 +1719,13 @@ dependencies = [
  "etagere",
  "futures",
  "getrandom 0.3.4",
- "gpui-macros",
- "gpui_http_client",
- "gpui_refineable",
- "gpui_scheduler",
- "gpui_shared_string",
- "gpui_sum_tree",
- "gpui_util",
+ "gpui-macros 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9)",
+ "gpui_http_client 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9)",
+ "gpui_refineable 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9)",
+ "gpui_scheduler 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9)",
+ "gpui_shared_string 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9)",
+ "gpui_sum_tree 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9)",
+ "gpui_util 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9)",
  "heapless",
  "icu_segmenter",
  "image",
@@ -1691,9 +1771,30 @@ dependencies = [
 [[package]]
 name = "gpui-macros"
 version = "0.3.0"
+source = "git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb#0daa5195ae59addfccca2243ab078f7d323549bb"
+dependencies = [
+ "heck 0.5.0",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "gpui-macros"
+version = "0.3.0"
 source = "git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9#116e131fb5dbdaac096d6a41444a99c799acf6f9"
 dependencies = [
  "heck 0.5.0",
+ "proc-macro2",
+ "quote",
+ "syn 2.0.119",
+]
+
+[[package]]
+name = "gpui_derive_refineable"
+version = "0.3.0"
+source = "git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb#0daa5195ae59addfccca2243ab078f7d323549bb"
+dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
@@ -1707,6 +1808,23 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "gpui_http_client"
+version = "0.3.0"
+source = "git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb#0daa5195ae59addfccca2243ab078f7d323549bb"
+dependencies = [
+ "anyhow",
+ "bytes",
+ "futures",
+ "http",
+ "http-body",
+ "parking_lot",
+ "serde",
+ "serde_json",
+ "serde_urlencoded",
+ "url",
 ]
 
 [[package]]
@@ -1729,16 +1847,70 @@ dependencies = [
 [[package]]
 name = "gpui_platform"
 version = "0.3.0"
+source = "git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb#0daa5195ae59addfccca2243ab078f7d323549bb"
+dependencies = [
+ "anyhow",
+ "console_error_panic_hook",
+ "gpui 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb)",
+ "gpui_platform_ios 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb)",
+ "gpui_platform_linux 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb)",
+ "gpui_platform_macos 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb)",
+ "gpui_platform_web 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb)",
+ "gpui_platform_windows 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb)",
+]
+
+[[package]]
+name = "gpui_platform"
+version = "0.3.0"
 source = "git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9#116e131fb5dbdaac096d6a41444a99c799acf6f9"
 dependencies = [
  "anyhow",
  "console_error_panic_hook",
- "gpui",
- "gpui_platform_ios",
- "gpui_platform_linux",
- "gpui_platform_macos",
- "gpui_platform_web",
- "gpui_platform_windows",
+ "gpui 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9)",
+ "gpui_platform_ios 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9)",
+ "gpui_platform_linux 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9)",
+ "gpui_platform_macos 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9)",
+ "gpui_platform_web 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9)",
+ "gpui_platform_windows 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9)",
+]
+
+[[package]]
+name = "gpui_platform_apple"
+version = "0.3.0"
+source = "git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb#0daa5195ae59addfccca2243ab078f7d323549bb"
+dependencies = [
+ "anyhow",
+ "async-task",
+ "block2 0.6.2",
+ "cbindgen",
+ "core-foundation",
+ "core-foundation-sys",
+ "core-graphics",
+ "core-text",
+ "dispatch2",
+ "etagere",
+ "futures",
+ "gpui 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb)",
+ "gpui_util 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb)",
+ "image",
+ "libc",
+ "log",
+ "mach2",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-core-graphics",
+ "objc2-core-text",
+ "objc2-core-video",
+ "objc2-foundation 0.3.2",
+ "objc2-metal 0.3.2",
+ "objc2-quartz-core 0.3.2",
+ "objc2-security",
+ "parking_lot",
+ "pathfinder_geometry",
+ "serde_json",
+ "smallvec",
+ "thiserror",
+ "zed-font-kit",
 ]
 
 [[package]]
@@ -1757,8 +1929,8 @@ dependencies = [
  "dispatch2",
  "etagere",
  "futures",
- "gpui",
- "gpui_util",
+ "gpui 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9)",
+ "gpui_util 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9)",
  "image",
  "libc",
  "log",
@@ -1783,13 +1955,34 @@ dependencies = [
 [[package]]
 name = "gpui_platform_ios"
 version = "0.3.0"
+source = "git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb#0daa5195ae59addfccca2243ab078f7d323549bb"
+dependencies = [
+ "anyhow",
+ "block2 0.6.2",
+ "futures",
+ "gpui 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb)",
+ "gpui_platform_apple 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb)",
+ "log",
+ "objc2 0.6.5",
+ "objc2-core-foundation",
+ "objc2-foundation 0.3.2",
+ "objc2-quartz-core 0.3.2",
+ "objc2-ui-kit",
+ "parking_lot",
+ "raw-window-handle",
+ "uuid",
+]
+
+[[package]]
+name = "gpui_platform_ios"
+version = "0.3.0"
 source = "git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9#116e131fb5dbdaac096d6a41444a99c799acf6f9"
 dependencies = [
  "anyhow",
  "block2 0.6.2",
  "futures",
- "gpui",
- "gpui_platform_apple",
+ "gpui 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9)",
+ "gpui_platform_apple 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9)",
  "log",
  "objc2 0.6.5",
  "objc2-core-foundation",
@@ -1804,16 +1997,16 @@ dependencies = [
 [[package]]
 name = "gpui_platform_linux"
 version = "0.3.0"
-source = "git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9#116e131fb5dbdaac096d6a41444a99c799acf6f9"
+source = "git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb#0daa5195ae59addfccca2243ab078f7d323549bb"
 dependencies = [
  "accesskit",
  "anyhow",
  "bytemuck",
  "calloop",
  "futures",
- "gpui",
- "gpui_http_client",
- "gpui_util",
+ "gpui 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb)",
+ "gpui_http_client 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb)",
+ "gpui_util 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb)",
  "libc",
  "log",
  "notify-rust",
@@ -1824,6 +2017,71 @@ dependencies = [
  "smol",
  "strum",
  "url",
+ "uuid",
+]
+
+[[package]]
+name = "gpui_platform_linux"
+version = "0.3.0"
+source = "git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9#116e131fb5dbdaac096d6a41444a99c799acf6f9"
+dependencies = [
+ "accesskit",
+ "anyhow",
+ "bytemuck",
+ "calloop",
+ "futures",
+ "gpui 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9)",
+ "gpui_http_client 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9)",
+ "gpui_util 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9)",
+ "libc",
+ "log",
+ "notify-rust",
+ "oo7",
+ "parking_lot",
+ "raw-window-handle",
+ "smallvec",
+ "smol",
+ "strum",
+ "url",
+ "uuid",
+]
+
+[[package]]
+name = "gpui_platform_macos"
+version = "0.3.0"
+source = "git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb#0daa5195ae59addfccca2243ab078f7d323549bb"
+dependencies = [
+ "accesskit",
+ "accesskit_macos",
+ "anyhow",
+ "block2 0.6.2",
+ "core-foundation",
+ "core-foundation-sys",
+ "core-graphics",
+ "ctor",
+ "dispatch2",
+ "foreign-types",
+ "futures",
+ "gpui 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb)",
+ "gpui_platform_apple 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb)",
+ "gpui_scheduler 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb)",
+ "gpui_util 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb)",
+ "image",
+ "itertools",
+ "log",
+ "objc2 0.6.5",
+ "objc2-app-kit 0.3.2",
+ "objc2-core-graphics",
+ "objc2-core-video",
+ "objc2-foundation 0.3.2",
+ "objc2-uniform-type-identifiers",
+ "objc2-user-notifications",
+ "parking_lot",
+ "raw-window-handle",
+ "semver",
+ "serde_json",
+ "smallvec",
+ "strum",
  "uuid",
 ]
 
@@ -1843,10 +2101,10 @@ dependencies = [
  "dispatch2",
  "foreign-types",
  "futures",
- "gpui",
- "gpui_platform_apple",
- "gpui_scheduler",
- "gpui_util",
+ "gpui 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9)",
+ "gpui_platform_apple 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9)",
+ "gpui_scheduler 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9)",
+ "gpui_util 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9)",
  "image",
  "itertools",
  "log",
@@ -1869,17 +2127,46 @@ dependencies = [
 [[package]]
 name = "gpui_platform_web"
 version = "0.3.0"
+source = "git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb#0daa5195ae59addfccca2243ab078f7d323549bb"
+dependencies = [
+ "anyhow",
+ "async-channel",
+ "console_error_panic_hook",
+ "futures",
+ "gpui 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb)",
+ "gpui_http_client 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb)",
+ "gpui_renderer_wgpu 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb)",
+ "gpui_scheduler 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb)",
+ "gpui_util 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb)",
+ "js-sys",
+ "log",
+ "parking_lot",
+ "raw-window-handle",
+ "smallvec",
+ "unicode-properties",
+ "unicode-script",
+ "unicode-segmentation",
+ "uuid",
+ "wasm-bindgen",
+ "wasm-bindgen-futures",
+ "web-sys",
+ "web-time",
+]
+
+[[package]]
+name = "gpui_platform_web"
+version = "0.3.0"
 source = "git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9#116e131fb5dbdaac096d6a41444a99c799acf6f9"
 dependencies = [
  "anyhow",
  "async-channel",
  "console_error_panic_hook",
  "futures",
- "gpui",
- "gpui_http_client",
- "gpui_renderer_wgpu",
- "gpui_scheduler",
- "gpui_util",
+ "gpui 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9)",
+ "gpui_http_client 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9)",
+ "gpui_renderer_wgpu 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9)",
+ "gpui_scheduler 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9)",
+ "gpui_util 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9)",
  "js-sys",
  "log",
  "parking_lot",
@@ -1898,6 +2185,34 @@ dependencies = [
 [[package]]
 name = "gpui_platform_windows"
 version = "0.3.0"
+source = "git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb#0daa5195ae59addfccca2243ab078f7d323549bb"
+dependencies = [
+ "accesskit",
+ "accesskit_windows",
+ "anyhow",
+ "dunce",
+ "futures",
+ "gpui 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb)",
+ "gpui_renderer_d3d11 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb)",
+ "gpui_scheduler 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb)",
+ "gpui_util 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb)",
+ "image",
+ "itertools",
+ "log",
+ "parking_lot",
+ "rand 0.9.5",
+ "raw-window-handle",
+ "smallvec",
+ "uuid",
+ "windows 0.62.2",
+ "windows-core 0.62.2",
+ "windows-numerics 0.3.1",
+ "windows-registry",
+]
+
+[[package]]
+name = "gpui_platform_windows"
+version = "0.3.0"
 source = "git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9#116e131fb5dbdaac096d6a41444a99c799acf6f9"
 dependencies = [
  "accesskit",
@@ -1905,10 +2220,10 @@ dependencies = [
  "anyhow",
  "dunce",
  "futures",
- "gpui",
- "gpui_renderer_d3d11",
- "gpui_scheduler",
- "gpui_util",
+ "gpui 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9)",
+ "gpui_renderer_d3d11 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9)",
+ "gpui_scheduler 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9)",
+ "gpui_util 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9)",
  "image",
  "itertools",
  "log",
@@ -1926,9 +2241,33 @@ dependencies = [
 [[package]]
 name = "gpui_refineable"
 version = "0.3.0"
+source = "git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb#0daa5195ae59addfccca2243ab078f7d323549bb"
+dependencies = [
+ "gpui_derive_refineable 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb)",
+]
+
+[[package]]
+name = "gpui_refineable"
+version = "0.3.0"
 source = "git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9#116e131fb5dbdaac096d6a41444a99c799acf6f9"
 dependencies = [
- "gpui_derive_refineable",
+ "gpui_derive_refineable 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9)",
+]
+
+[[package]]
+name = "gpui_renderer_d3d11"
+version = "0.3.0"
+source = "git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb#0daa5195ae59addfccca2243ab078f7d323549bb"
+dependencies = [
+ "anyhow",
+ "etagere",
+ "find-msvc-tools",
+ "gpui 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb)",
+ "gpui_util 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb)",
+ "itertools",
+ "log",
+ "parking_lot",
+ "windows 0.62.2",
 ]
 
 [[package]]
@@ -1939,8 +2278,8 @@ dependencies = [
  "anyhow",
  "etagere",
  "find-msvc-tools",
- "gpui",
- "gpui_util",
+ "gpui 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9)",
+ "gpui_util 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9)",
  "itertools",
  "log",
  "parking_lot",
@@ -1950,14 +2289,14 @@ dependencies = [
 [[package]]
 name = "gpui_renderer_wgpu"
 version = "0.3.0"
-source = "git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9#116e131fb5dbdaac096d6a41444a99c799acf6f9"
+source = "git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb#0daa5195ae59addfccca2243ab078f7d323549bb"
 dependencies = [
  "anyhow",
  "bytemuck",
  "cosmic-text",
  "etagere",
- "gpui",
- "gpui_util",
+ "gpui 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb)",
+ "gpui_util 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb)",
  "itertools",
  "js-sys",
  "log",
@@ -1971,6 +2310,46 @@ dependencies = [
  "unicode-segmentation",
  "web-sys",
  "wgpu",
+]
+
+[[package]]
+name = "gpui_renderer_wgpu"
+version = "0.3.0"
+source = "git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9#116e131fb5dbdaac096d6a41444a99c799acf6f9"
+dependencies = [
+ "anyhow",
+ "bytemuck",
+ "cosmic-text",
+ "etagere",
+ "gpui 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9)",
+ "gpui_util 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9)",
+ "itertools",
+ "js-sys",
+ "log",
+ "parking_lot",
+ "profiling",
+ "raw-window-handle",
+ "smallvec",
+ "swash",
+ "ttf-parser",
+ "unicode-bidi",
+ "unicode-segmentation",
+ "web-sys",
+ "wgpu",
+]
+
+[[package]]
+name = "gpui_scheduler"
+version = "0.3.0"
+source = "git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb#0daa5195ae59addfccca2243ab078f7d323549bb"
+dependencies = [
+ "async-task",
+ "backtrace",
+ "flume",
+ "futures",
+ "parking_lot",
+ "rand 0.9.5",
+ "web-time",
 ]
 
 [[package]]
@@ -1990,6 +2369,16 @@ dependencies = [
 [[package]]
 name = "gpui_shared_string"
 version = "0.3.0"
+source = "git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb#0daa5195ae59addfccca2243ab078f7d323549bb"
+dependencies = [
+ "schemars",
+ "serde",
+ "smol_str",
+]
+
+[[package]]
+name = "gpui_shared_string"
+version = "0.3.0"
 source = "git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9#116e131fb5dbdaac096d6a41444a99c799acf6f9"
 dependencies = [
  "schemars",
@@ -2000,10 +2389,30 @@ dependencies = [
 [[package]]
 name = "gpui_sum_tree"
 version = "0.3.0"
+source = "git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb#0daa5195ae59addfccca2243ab078f7d323549bb"
+dependencies = [
+ "heapless",
+ "rayon",
+]
+
+[[package]]
+name = "gpui_sum_tree"
+version = "0.3.0"
 source = "git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9#116e131fb5dbdaac096d6a41444a99c799acf6f9"
 dependencies = [
  "heapless",
  "rayon",
+]
+
+[[package]]
+name = "gpui_util"
+version = "0.3.0"
+source = "git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=0daa5195ae59addfccca2243ab078f7d323549bb#0daa5195ae59addfccca2243ab078f7d323549bb"
+dependencies = [
+ "anyhow",
+ "log",
+ "rustc-hash 2.1.4",
+ "which",
 ]
 
 [[package]]
@@ -4766,8 +5175,8 @@ dependencies = [
 name = "tategaki-web"
 version = "0.1.0"
 dependencies = [
- "gpui",
- "gpui_platform",
+ "gpui 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9)",
+ "gpui_platform 0.3.0 (git+https://github.com/IPUT-suzuki/fuminel-gpui?rev=116e131fb5dbdaac096d6a41444a99c799acf6f9)",
  "js-sys",
  "model",
  "sync",
