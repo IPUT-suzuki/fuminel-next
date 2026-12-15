@@ -9,7 +9,7 @@ use std::{
 use app::{StorageError, Work};
 use model::DeviceId;
 use wasm_bindgen::{JsCast, closure::Closure};
-use web_sys::{Document, VisibilityState};
+use web_sys::{EventTarget, VisibilityState};
 
 use crate::{browser, client::WebStorage};
 
@@ -23,7 +23,7 @@ struct Inner {
     /// 起きる約束をしている時刻のうち、一番早いもの
     waking: Cell<Option<Duration>>,
     changed: Box<dyn Fn()>,
-    page: Option<(Document, Closure<dyn FnMut()>)>,
+    leaving: Vec<Listener>,
 }
 
 impl Session {
@@ -52,7 +52,7 @@ impl Session {
                 work: RefCell::new(Work::new(storage, device)),
                 waking: Cell::new(None),
                 changed: Box::new(changed),
-                page: save_when_hidden(weak.clone()),
+                leaving: save_when_leaving(weak),
             }
         });
         Ok(Self(inner))
@@ -96,26 +96,49 @@ impl Inner {
 
 impl Drop for Inner {
     fn drop(&mut self) {
-        if let Some((document, listener)) = &self.page {
+        for (target, name, listener) in &self.leaving {
             let listener = listener.as_ref().unchecked_ref();
-            let _ = document.remove_event_listener_with_callback(HIDDEN, listener);
+            let _ = target.remove_event_listener_with_callback(name, listener);
         }
     }
 }
 
-const HIDDEN: &str = "visibilitychange";
+type Listener = (EventTarget, &'static str, Closure<dyn FnMut()>);
 
 /// 隠れたタブは、時計が遅れるうえ、そのまま閉じられたり捨てられたりする。
-fn save_when_hidden(target: Weak<Inner>) -> Option<(Document, Closure<dyn FnMut()>)> {
-    let document = web_sys::window()?.document()?;
+///
+/// ページを離れるときは、Firefox では隠れた合図が遅く、裏の処理が先に終わってしまうので、
+/// その前の `beforeunload` でも保存する。
+fn save_when_leaving(inner: &Weak<Inner>) -> Vec<Listener> {
+    let Some(window) = web_sys::window() else {
+        return Vec::new();
+    };
+    let Some(document) = window.document() else {
+        return Vec::new();
+    };
     let page = document.clone();
-    let listener = Closure::<dyn FnMut()>::new(move || {
-        let hidden = page.visibility_state() == VisibilityState::Hidden;
-        if let Some(inner) = target.upgrade().filter(|_| hidden) {
-            inner.work.borrow_mut().save_now();
+    let target = inner.clone();
+    let hidden = Closure::<dyn FnMut()>::new(move || {
+        if page.visibility_state() == VisibilityState::Hidden {
+            save_now(&target);
         }
     });
-    let added =
-        document.add_event_listener_with_callback(HIDDEN, listener.as_ref().unchecked_ref());
-    added.is_ok().then_some((document, listener))
+    let target = inner.clone();
+    let left = Closure::<dyn FnMut()>::new(move || save_now(&target));
+    let listeners: Vec<Listener> = vec![
+        (document.into(), "visibilitychange", hidden),
+        (window.into(), "beforeunload", left),
+    ];
+    for (target, name, listener) in &listeners {
+        let added =
+            target.add_event_listener_with_callback(name, listener.as_ref().unchecked_ref());
+        added.expect("聞き手は、いつも足せる");
+    }
+    listeners
+}
+
+fn save_now(target: &Weak<Inner>) {
+    if let Some(inner) = target.upgrade() {
+        inner.work.borrow_mut().save_now();
+    }
 }
