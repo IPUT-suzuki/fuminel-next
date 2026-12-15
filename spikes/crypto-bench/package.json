@@ -1,0 +1,7 @@
+{
+  "name": "crypto-bench-check",
+  "private": true,
+  "type": "module",
+  "scripts": { "bench": "node bench.mjs" },
+  "devDependencies": { "playwright": "1.65.1" }
+}

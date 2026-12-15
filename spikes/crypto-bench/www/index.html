@@ -1,0 +1,14 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <title>crypto-bench</title>
+  </head>
+  <body>
+    <script type="module">
+      import init, * as bench from './crypto_bench.js'
+      await init()
+      window.cryptoBench = bench
+    </script>
+  </body>
+</html>
