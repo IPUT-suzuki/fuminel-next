@@ -1,5 +1,6 @@
 // dist/ を Chromium で開き、変換・操作・長い文章の速さを確かめる。
 // 使い方：./build.sh && pnpm run check [写真を置くフォルダ]
+// CHECK_URL を渡すと、dist/ の代わりにそのアドレスを開く（配信の設定ごと確かめるとき）
 import assert from 'node:assert/strict'
 import { createReadStream } from 'node:fs'
 import { createServer } from 'node:http'
@@ -34,7 +35,7 @@ page.on('pageerror', (error) => problems.push(String(error)))
 page.on('console', (message) => {
   if (message.type() === 'error' && !message.text().includes('404')) problems.push(message.text())
 })
-await page.goto(`http://127.0.0.1:${server.address().port}/`)
+await page.goto(process.env.CHECK_URL ?? `http://127.0.0.1:${server.address().port}/`)
 await page.waitForFunction(() => window.tategaki?.probe())
 const cdp = await context.newCDPSession(page)
 

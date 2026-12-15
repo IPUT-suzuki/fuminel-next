@@ -1,0 +1,9 @@
+.git
+.github
+target
+dist
+**/node_modules
+tools/fonts/.venv
+tools/fonts/out
+tools/fonts/corpus
+docs

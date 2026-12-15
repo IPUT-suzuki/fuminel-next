@@ -6,4 +6,4 @@ target="${CARGO_TARGET_DIR:-target}"
 cargo build --release --target wasm32-unknown-unknown -p tategaki-web
 rm -rf dist && mkdir dist
 wasm-bindgen --target web --out-dir dist "$target/wasm32-unknown-unknown/release/tategaki_web.wasm"
-cp spikes/tategaki-web/www/index.html assets/fonts/noto-serif-jp/NotoSerifJP-Regular.otf dist/
+cp spikes/tategaki-web/www/* assets/fonts/noto-serif-jp/NotoSerifJP-Regular.otf dist/
