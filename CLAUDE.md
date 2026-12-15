@@ -8,21 +8,25 @@
 
 | 目的 | コマンド |
 |---|---|
+| まとめて確かめる（CI と同じ） | `./scripts/check.sh` |
 | 中核の試験 | `cargo test -p tategaki` |
-| lint | `cargo clippy -p tategaki --all-targets -- -D warnings` と `cargo clippy -p tategaki-web --target wasm32-unknown-unknown -- -D warnings` |
 | 整形 | `cargo fmt` |
 | 組版の時間 | `cargo run --release -p tategaki --example time` |
 | 試作の Web 版を作る | `./spikes/tategaki-web/build.sh`（`dist/` に出る） |
 | 試作をブラウザで確かめる | `cd spikes/tategaki-web && pnpm install && pnpm run check`（先に `build.sh`） |
 
-要るもの：Rust（stable、`wasm32-unknown-unknown`）、`wasm-bindgen-cli`（`Cargo.lock` の `wasm-bindgen` と同じ版）。
+要るもの：Rust（版は `rust-toolchain.toml`）、`wasm-bindgen-cli`（`Cargo.lock` の `wasm-bindgen` と同じ版）。
 
 ## 構成
 
 | 場所 | 中身 |
 |---|---|
 | `crates/tategaki/` | 縦書き・横書きの本文を編集する中核。描画に依存しない |
+| `crates/model/` | 作品の木と本文の形、変更を当てる処理。何にも依存しない |
+| `crates/sync/` | 変更の記録、まとめ、端末どうしをそろえる処理 |
+| `crates/crypto/` | 暗号化、鍵の受け渡し、署名、復元コード |
 | `spikes/tategaki-web/` | gpui の Web 版で試す画面。捨てる前提 |
+| `spikes/crypto-bench/` | 暗号をブラウザで測る画面。捨てる前提 |
 | `assets/fonts/` | 同梱するフォントとライセンス |
 
 ## このプロジェクトだけの決まり
