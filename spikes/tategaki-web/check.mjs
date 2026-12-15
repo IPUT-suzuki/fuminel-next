@@ -10,7 +10,12 @@ import { chromium } from 'playwright'
 
 const dist = fileURLToPath(new URL('../../dist', import.meta.url))
 const shots = process.argv[2]
-const types = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm' }
+const types = {
+  '.html': 'text/html',
+  '.css': 'text/css',
+  '.js': 'text/javascript',
+  '.wasm': 'application/wasm',
+}
 const server = createServer((request, response) => {
   const name = request.url === '/' ? 'index.html' : request.url.slice(1)
   const type = types[extname(name)] ?? 'application/octet-stream'
