@@ -1,3 +1,7 @@
 /target
 /dist
 node_modules/
+/tools/fonts/.venv/
+/tools/fonts/out/
+/tools/fonts/corpus/
+__pycache__/
