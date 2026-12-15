@@ -100,27 +100,7 @@ impl Write {
         document.text_in(at(self.range.start)..at(self.range.end))
     }
 
-    /// 範囲をまたぐ飾りのうち、この書き換えで外れず、伸び縮みしただけのものか。
-    fn kept(&self, mark: &Mark) -> bool {
-        let [before] = &*self.before else {
-            return false;
-        };
-        let Range { start, end } = mark.range;
-        if self.inserted.contains('\n') || start >= self.from || end <= self.to {
-            return false;
-        }
-        let mut after = (**before).clone();
-        let splice = Change::Splice {
-            at: self.from,
-            delete: self.to - self.from,
-            insert: self.inserted.clone(),
-        };
-        let range = start..end + self.inserted.len() - (self.to - self.from);
-        let kind = mark.kind.clone();
-        after.change(&splice) && after.marks.contains(&Mark { range, kind })
-    }
-
-    /// 戻すための書き換え。飾りも、この書き換えで外れたものを付け直す。
+    /// 戻すための書き換え。戻す文字の飾りも、書き換える前のとおりにする。
     fn edit(&self, document: &Document) -> Edit {
         let start = document.pos_at_flat(self.range.start);
         let end = document.pos_at_flat(self.range.end);
@@ -129,6 +109,15 @@ impl Write {
             document.paragraphs()[index].text().split_at(byte)
         };
         let (head, tail) = (text(start).0, text(end).1);
+        // 範囲のすぐ外の文字に付いている傍点
+        let dots = |pos| {
+            let (index, byte) = document.locate(pos);
+            let marks = document.paragraphs()[index].marks().iter();
+            let dots = marks.filter(|mark| mark.kind == MarkKind::Emphasis);
+            dots.map(move |mark| (mark.range.clone(), byte))
+        };
+        let dots_head = dots(start).find(|(dots, at)| dots.start < *at && *at <= dots.end);
+        let dots_tail = dots(end).find(|(dots, at)| dots.start <= *at && *at < dots.end);
         let last = self.before.len() - 1;
         let mut marks = Vec::new();
         for (line, content) in self.before.iter().enumerate() {
@@ -144,28 +133,36 @@ impl Write {
                 if start >= to || end <= from {
                     continue;
                 }
-                // 外していない飾りが今は無いなら、外したのはほかの端末なので、付け直さない
-                if !mark.kind.is_anchor() && self.kept(mark) {
+                // 始めの段落だけは、前にある文字の長さが変わっていることがある
+                let place = |byte: usize| match line {
+                    0 => byte + head.len() - from,
+                    _ => byte,
+                };
+                let inside = start.max(from)..end.min(to);
+                if mark.kind == MarkKind::Emphasis {
+                    let head = dots_head.as_ref().filter(|_| start < from);
+                    let tail = dots_tail.as_ref().filter(|_| end > to);
+                    // 外の文字に残ったはずの傍点が今は無いなら、外したのはほかの端末なので、付け直さない
+                    let removed = (start < from || end > to) && head.is_none() && tail.is_none();
+                    if !removed && !inside.is_empty() {
+                        let range = head.map_or(place(inside.start), |(dots, _)| dots.start)
+                            ..place(inside.end) + tail.map_or(0, |(dots, at)| dots.end - at);
+                        let kind = MarkKind::Emphasis;
+                        marks.push((line, Mark { range, kind }));
+                    }
                     continue;
                 }
-                let inside = start.max(from)..end.min(to);
                 // 範囲の外にはみ出した分は、外の文字が今も同じときだけ付け直す
                 let fits_head = start >= from || head.ends_with(&content.text[start..from]);
                 let fits_tail = end <= to || tail.starts_with(&content.text[to..end]);
                 let range = match mark.kind {
                     MarkKind::Anchor(_) => inside,
                     _ if fits_head && fits_tail => start..end,
-                    MarkKind::Emphasis => inside,
-                    MarkKind::Ruby(_) | MarkKind::Upright => continue,
+                    _ => continue,
                 };
                 if range.is_empty() {
                     continue;
                 }
-                // 始めの段落だけは、前にある文字の長さが変わっていることがある
-                let place = |byte: usize| match line {
-                    0 => byte + head.len() - from,
-                    _ => byte,
-                };
                 marks.push((
                     line,
                     Mark {

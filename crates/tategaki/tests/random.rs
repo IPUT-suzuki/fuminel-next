@@ -260,6 +260,8 @@ struct Letters {
     doubled: HashSet<char>,
     /// 端末ごとの、今の変換が隠している本文の字
     hidden: [HashSet<char>; 2],
+    /// 最後の操作で、傍点が付いたか外れた字
+    redotted: HashSet<char>,
     /// 端末ごとの、自分の操作で飾りが変わった字。元に戻す・やり直すで飾りが変わってよい
     restyled: [HashSet<char>; 2],
     /// まだ使っていないルビの読み
@@ -369,9 +371,24 @@ impl Letters {
         let style = decorated(page).into_iter();
         let style = style.filter(|(ch, _)| !self.doubled.contains(ch));
         let changed = style.filter(|(ch, new)| old_style.get(ch).is_some_and(|old| old != new));
-        let changed: HashSet<_> = changed.map(|(ch, _)| ch).collect();
+        let changed: HashMap<_, _> = changed.collect();
+        let dots = changed.iter().filter(|(ch, new)| old_style[*ch].0 != new.0);
+        self.redotted = dots.map(|(ch, _)| *ch).collect();
+        let changed: HashSet<_> = changed.into_keys().collect();
         self.restyled[index].extend(&changed);
         changed
+    }
+
+    /// 文字だけの書き換えを行う。残った字の傍点は変わらない。
+    fn rewrite(
+        &mut self,
+        index: usize,
+        act: impl FnOnce(&mut Pair),
+        allowed: impl FnOnce(&Self) -> HashSet<char>,
+    ) {
+        self.check(index, act, allowed);
+        let redotted = &self.redotted;
+        assert!(redotted.is_empty(), "{redotted:?} の傍点が変わった");
     }
 
     /// 選んだ字だけに傍点を付けるか外す。または、選んだ字と、それにかかるルビの字だけのルビを変える。
@@ -479,7 +496,7 @@ impl Letters {
                     let edit = page.insert(range, &text);
                     page.record(edit);
                 };
-                self.check(index, write, |all| &inside(all) | &letters(&selection));
+                self.rewrite(index, write, |all| &inside(all) | &letters(&selection));
                 if let Some(expected) = expected {
                     assert_eq!(self.pair.pages[index].body(), expected);
                 }
@@ -496,7 +513,7 @@ impl Letters {
                     let confirmed = pair.pages[index].compose(range, &text, None);
                     counts.add("離れた所で変換を始める", confirmed);
                 };
-                self.check(index, act, |all| all.hidden[index].clone());
+                self.rewrite(index, act, |all| all.hidden[index].clone());
                 // 本文にあるのに画面から消えるのは、指した範囲の文字だけ
                 let page = &self.pair.pages[index];
                 let shown = letters(&page.text());
@@ -514,7 +531,7 @@ impl Letters {
                     counts.add("変換の確定", edit.is_some());
                     pair.pages[index].record(edit);
                 };
-                self.check(index, unmark, |all| all.hidden[index].clone());
+                self.rewrite(index, unmark, |all| all.hidden[index].clone());
             }
             10 | 11 => {
                 let forward = random.below(2) == 0;
@@ -530,7 +547,7 @@ impl Letters {
                     rest.chars().next_back().into_iter().collect()
                 };
                 let erase = |pair: &mut Pair| pair.pages[index].erase(forward);
-                self.check(index, erase, |all| &letters(&target) | &all.hidden[index]);
+                self.rewrite(index, erase, |all| &letters(&target) | &all.hidden[index]);
             }
             12 => {
                 self.pair.pages[index].select(range);
@@ -572,7 +589,12 @@ impl Letters {
                     let mine = &self.restyled[index] | &self.own[index];
                     let marked = marked_texts(&self.pair.pages[index]);
                     let changed = self.check(index, turn, |all| all.own[index].clone());
-                    // 戻す文字が相手の飾りの中にあれば、打ったり消したりしたときと同じ決まりで外れる
+                    let redotted = &self.redotted;
+                    assert!(
+                        redotted.is_subset(&mine),
+                        "{redotted:?} の傍点は自分が変えていない"
+                    );
+                    // 戻す文字が相手のルビの中にあれば、打ったり消したりしたときと同じ決まりで外れる
                     let body = self.pair.pages[index].body();
                     let cut = marked.iter().filter(|text| {
                         !body.contains(*text) || !letters(text).is_disjoint(&self.doubled)
@@ -622,6 +644,7 @@ fn 消していない文字は消えず二重にもならない() {
             rewritten: 0,
             doubled: HashSet::new(),
             hidden: Default::default(),
+            redotted: HashSet::new(),
             restyled: Default::default(),
             reading: 0,
         };

@@ -404,6 +404,81 @@ fn 飾りの付け外しを1回ずつ戻してやり直せる() {
     }
 }
 
+/// 端の文字を消すか直すか、段落を分けても、残った文字の傍点は残り、戻すと元の範囲に付く。
+#[test]
+fn 縮んだ傍点も戻してやり直せる() {
+    for (source, [start, end], text, expected) in [
+        (
+            "あ《《いうえ》》お",
+            [(0, 9), (0, 12)],
+            "",
+            "あ《《いう》》お",
+        ),
+        (
+            "あ《《いうえ》》お",
+            [(0, 9), (0, 12)],
+            "か",
+            "あ《《いう》》かお",
+        ),
+        (
+            "あ《《いうえ》》お",
+            [(0, 3), (0, 6)],
+            "か",
+            "あか《《うえ》》お",
+        ),
+        ("あ《《いうえ》》お", [(0, 6), (0, 15)], "", "あ《《い》》"),
+        (
+            "あ《《いうえ》》お",
+            [(0, 6), (0, 9)],
+            "\n",
+            "あ《《い》》\n《《え》》お",
+        ),
+        (
+            "あ《《いうえ》》お",
+            [(0, 6), (0, 6)],
+            "\n",
+            "あ《《い》》\n《《うえ》》お",
+        ),
+        (
+            "《《あい》》う\n《《えお》》",
+            [(0, 3), (1, 3)],
+            "",
+            "《《あお》》",
+        ),
+        (
+            "《《あ》》い《《う》》",
+            [(0, 3), (0, 6)],
+            "",
+            "《《あ》》《《う》》",
+        ),
+        (
+            "《《あ》》い\n《《う》》",
+            [(0, 3), (1, 0)],
+            "",
+            "《《あう》》",
+        ),
+    ] {
+        let mut page = page(source);
+        replace(&mut page, [start, end], text);
+        assert_eq!(written(&page), expected, "{source}");
+        for _ in 0..2 {
+            assert!(page.undo_once());
+            assert_eq!(written(&page), source);
+            assert!(page.redo_once());
+            assert_eq!(written(&page), expected, "{source}");
+        }
+    }
+    // 続けて消した分も、まとめて戻る
+    let mut page = page("あ《《いうえ》》お");
+    page.put_caret(0, 15);
+    for _ in 0..3 {
+        page.erase(false);
+    }
+    assert_eq!(written(&page), "あ《《い》》");
+    assert!(page.undo_once());
+    assert_eq!(written(&page), "あ《《いうえ》》お");
+}
+
 #[test]
 fn 飾りを戻しても選択は残る() {
     let mut page = page("あいう\nかきく");
@@ -639,8 +714,13 @@ fn ほかの端末が付けた飾りを外さない() {
     assert!(pair.pages[1].undo_once());
     assert_eq!(written(&pair.pages[1]), "あいう");
 
-    // 自分の文字を戻すときも、その所をまたぐ相手の傍点は残る
-    for (from, to, text) in [(3, 3, "か"), (3, 6, "かき"), (3, 6, "")] {
+    // 自分の文字を戻すときも、その所をまたぐ相手の傍点は残る。戻した文字は、書き換える前と同じになる
+    let hole = "《《あ》》い《《う》》";
+    for (from, to, text, expected) in [
+        (3, 3, "か", "《《あいう》》"),
+        (3, 6, "かき", hole),
+        (3, 6, "", hole),
+    ] {
         let mut pair = Pair::new("あいう");
         replace(&mut pair.pages[1], [(0, from), (0, to)], text);
         pair.settle();
@@ -651,9 +731,10 @@ fn ほかの端末が付けた飾りを外さない() {
         let page = &mut pair.pages[1];
         let dotted = written(page);
         assert!(page.undo_once());
-        assert_eq!(written(page), "《《あいう》》");
+        assert_eq!(written(page), expected);
         assert!(page.redo_once());
-        assert_eq!(written(page), dotted);
+        // 接する傍点は、分かれていても見た目は同じ
+        assert_eq!(written(page).replace("》》《《", ""), dotted);
     }
 }
 
