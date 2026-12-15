@@ -994,3 +994,26 @@ fn 変わった段落だけを組み直す() {
     assert_eq!(place(page, 0), before[0]);
     assert_eq!(place(page, 4), before[2]);
 }
+
+// --- 単語（#37） ---
+
+#[test]
+fn 単語を文字の種類か渡した切れ目で選ぶ() {
+    let mut page = page("前の段落\n吾輩は猫である。");
+    let mut select = |byte, boundaries: Option<&[usize]>| {
+        page.put_caret(1, byte);
+        page.select_word(boundaries).unwrap();
+        page.document().text_in(page.selection())
+    };
+    for (byte, word) in [
+        (0, "吾輩"),
+        (3, "吾輩"),
+        (6, "は"),
+        (9, "猫"),
+        (15, "である"),
+        (21, "。"),
+    ] {
+        assert_eq!(select(byte, None), word);
+    }
+    assert_eq!(select(15, Some(&[6, 9, 12, 15, 21, 24])), "ある");
+}
