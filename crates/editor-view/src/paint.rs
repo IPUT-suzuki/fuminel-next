@@ -3,8 +3,7 @@ use std::f32::consts::FRAC_PI_2;
 use gpui::{
     Bounds, Context, CursorStyle, ElementInputHandler, GlyphId, InteractiveElement as _,
     IntoElement, LongPressEvent, MouseButton, MouseMoveEvent, ParentElement as _, Pixels, Render,
-    Styled as _, TextAlign, TextRun, Window, canvas, div, fill, font, prelude::FluentBuilder as _,
-    px, radians,
+    Styled as _, TextAlign, TextRun, Window, canvas, div, fill, font, px, radians,
 };
 use tategaki::{Affinity, GlyphKind};
 use web_time::Instant;
@@ -175,17 +174,20 @@ impl Render for EditorView {
         );
         let element = div()
             .id("manuscript")
-            .relative()
             .size_full()
             .overflow_hidden()
-            .key_context(keys::CONTEXT)
+            .key_context(if self.converting {
+                keys::CONVERTING
+            } else {
+                keys::CONTEXT
+            })
             .track_focus(&self.focus)
             .cursor(if self.style().vertical {
                 CursorStyle::IBeamCursorForVerticalLayout
             } else {
                 CursorStyle::IBeam
             });
-        Self::with_keys(element, cx)
+        let surface = Self::with_keys(element, cx)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
             .on_mouse_up(
                 MouseButton::Left,
@@ -196,9 +198,13 @@ impl Render for EditorView {
                 cx.listener(|view, _, _, cx| view.release(cx)),
             )
             .on_scroll(cx.listener(Self::on_scroll))
-            .child(surface.size_full())
-            .when_some(self.render_tools(window, cx), |this, tools| {
-                this.child(tools)
-            })
+            .child(surface.size_full());
+        // 道具は本文の外に置く。中に置くと、ルビの欄で押したキーが本文の操作にもなる
+        div()
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .child(surface)
+            .children(self.render_tools(window, cx))
     }
 }

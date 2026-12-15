@@ -23,7 +23,7 @@ pub(crate) fn ring(color: Hsla) -> Vec<BoxShadow> {
 /// ふつうのボタン。枠も地の色も無い。
 pub fn button(id: &'static str, window: &Window, cx: &App) -> Button {
     let colors = palette(cx);
-    let (hover, accent) = (colors.hover, colors.accent);
+    let (hover, accent, background) = (colors.hover, colors.accent, colors.background);
     Button::new(id)
         .flex_none()
         .h(control_height(window))
@@ -34,7 +34,8 @@ pub fn button(id: &'static str, window: &Window, cx: &App) -> Button {
         .text_color(colors.text)
         .cursor_pointer()
         .hover(move |style| style.bg(hover))
-        .focus_visible(move |style| style.shadow(ring(accent)))
+        // 枠は影で描くので、地の色が無いと中まで塗られる
+        .focus_visible(move |style| style.bg(background).shadow(ring(accent)))
         .styles(|styles| styles.disabled(|style| style.opacity(0.45).cursor_not_allowed()))
 }
 
@@ -51,11 +52,13 @@ pub fn outlined(id: &'static str, window: &Window, cx: &App) -> Button {
 /// いちばん押してほしいボタン。
 pub fn filled(id: &'static str, window: &Window, cx: &App) -> Button {
     let colors = palette(cx);
+    let (text, accent) = (colors.text, colors.accent);
     button(id, window, cx)
         .px(px(16.))
         .bg(colors.text)
         .text_color(colors.background)
         .hover(|style| style.opacity(0.85))
+        .focus_visible(move |style| style.bg(text).shadow(ring(accent)))
 }
 
 /// 指したときに出す、短い説明。

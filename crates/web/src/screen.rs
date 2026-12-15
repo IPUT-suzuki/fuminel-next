@@ -294,14 +294,20 @@ impl Screen {
             input
         });
         input.update(cx, |input, cx| input.focus(window, cx));
-        let events = cx.subscribe_in(&input, window, |screen, _, event, window, cx| match event {
-            InputEvent::PressEnter { .. } => {
-                screen.finish_title(true, cx);
-                screen.focus_editor(window, cx);
-            }
-            InputEvent::Blur => screen.finish_title(true, cx),
-            InputEvent::Change | InputEvent::Focus => {}
-        });
+        let events = cx.subscribe_in(
+            &input,
+            window,
+            |screen, input, event, window, cx| match event {
+                // 変換を確定する Enter では終えない
+                InputEvent::PressEnter { .. } if input.read(cx).is_composing() => {}
+                InputEvent::PressEnter { .. } => {
+                    screen.finish_title(true, cx);
+                    screen.focus_editor(window, cx);
+                }
+                InputEvent::Blur => screen.finish_title(true, cx),
+                InputEvent::Change | InputEvent::Focus => {}
+            },
+        );
         self.title = Some((input, events));
         cx.notify();
     }
@@ -585,7 +591,8 @@ impl Screen {
                 title: "コピーせずに開き直しますか",
                 text: "まだ保存できていない文章は消えます。元に戻せません。",
                 note: None,
-                buttons: &[Answer::Back, Answer::Discard],
+                // 続けて Enter を押しても文を捨てないよう、「開き直す」のあった所に「戻る」を置く
+                buttons: &[Answer::Discard, Answer::Back],
             }
         } else {
             Dialog {
@@ -622,12 +629,14 @@ impl Screen {
 
     fn render_dialog(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let dialog = self.dialog()?;
-        let buttons = dialog.buttons.iter().map(|&answer| {
-            let (id, label, main) = match answer {
-                Answer::Copy => ("copy-all", "全文をコピー", false),
-                Answer::Back => ("back", "戻る", false),
-                Answer::Reopen => ("reopen", "開き直す", true),
-                Answer::Discard => ("discard", "コピーせずに開き直す", true),
+        // 中身が替わっても、キーで選んでいる所が外れないよう、場所で名前を付ける
+        let ids = ["dialog-first", "dialog-second"];
+        let buttons = ids.into_iter().zip(dialog.buttons).map(|(id, &answer)| {
+            let (label, main) = match answer {
+                Answer::Copy => ("全文をコピー", false),
+                Answer::Discard => ("コピーせずに開き直す", false),
+                Answer::Reopen => ("開き直す", true),
+                Answer::Back => ("戻る", true),
             };
             let button = if main {
                 ui::filled(id, window, cx)
@@ -667,6 +676,7 @@ impl Screen {
         let dialog = self.dialog();
         set("dialog", dialog.as_ref().map(|dialog| dialog.title).into());
         set("note", dialog.and_then(|dialog| dialog.note).into());
+        set("marks", editor.probe_marks().join("、").into());
         set("handleMs", probe.handle.into());
         set("editMs", probe.edit.into());
         set("paintMs", probe.paint.into());

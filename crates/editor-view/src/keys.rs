@@ -4,6 +4,8 @@ use tategaki::Movement;
 use crate::view::EditorView;
 
 pub(crate) const CONTEXT: &str = "Manuscript";
+/// 変換の途中。Mac のブラウザは、変換を確定する Enter なども打鍵として届けるので、操作を割り当てない。
+pub(crate) const CONVERTING: &str = "ManuscriptConverting";
 
 actions!(
     manuscript,

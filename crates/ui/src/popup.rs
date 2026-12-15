@@ -42,11 +42,11 @@ pub fn tools(cx: &App) -> Div {
 /// 道具の帯の中のボタン。
 pub fn tools_button(id: &'static str, label: &'static str, window: &Window, cx: &App) -> Button {
     let colors = palette(cx);
-    let hover = colors.float_hover;
+    let (hover, float) = (colors.float_hover, colors.float);
     button(id, window, cx)
         .text_color(colors.float_text)
         .hover(move |style| style.bg(hover))
-        .focus_visible(|style| style.shadow(ring(gpui::white())))
+        .focus_visible(move |style| style.bg(float).shadow(ring(gpui::white())))
         .child(label)
 }
 

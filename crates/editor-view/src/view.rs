@@ -44,6 +44,8 @@ enum Waiting {
     Compose(Option<Range<Pos>>, String, Option<Range<usize>>),
     Unmark,
     Delete(bool),
+    Emphasize(bool),
+    Ruby(String),
     Undo,
     Redo,
 }
@@ -77,6 +79,10 @@ pub struct EditorView {
     pub(crate) font: Option<FontId>,
     /// 次に描くとき、カーソルを見える位置へ動かす
     reveal: bool,
+    /// 直前の操作で飾りが変わった所。次に描くとき、カーソルの代わりにここを見せる
+    changed_mark: Option<Pos>,
+    /// ブラウザで変換が続いている。打鍵は変換のもので、操作にしない
+    pub(crate) converting: bool,
     /// ドラッグで選んでいる間の、指している位置
     dragging: Option<Point<Pixels>>,
     /// ドラッグで端の外に出て、送り続けている
@@ -130,6 +136,8 @@ impl EditorView {
             page: None,
             font: None,
             reveal: false,
+            changed_mark: None,
+            converting: false,
             dragging: None,
             rolling: false,
             tools: Tools::default(),
@@ -224,6 +232,7 @@ impl EditorView {
 
     /// 変換の途中の文字を、今すぐ本文に入れる。編集をほかへ移す前に呼ぶ。
     pub fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.converting = false;
         if self.editor.marked().is_some() {
             self.act(Waiting::Unmark, window, cx);
         }
@@ -256,10 +265,33 @@ impl EditorView {
             Waiting::Compose(range, text, selected) => self.editor.compose(range, &text, selected),
             Waiting::Unmark => self.editor.unmark(),
             Waiting::Delete(forward) => report(self.editor.delete(forward)).flatten(),
+            Waiting::Emphasize(on) => report(self.editor.emphasize(on)).flatten(),
+            Waiting::Ruby(reading) => report(self.editor.ruby(&reading)).flatten(),
             Waiting::Undo => self.editor.undo(),
             Waiting::Redo => self.editor.redo(),
         };
+        self.changed_mark = edit.as_ref().and_then(|edit| self.first_changed_mark(edit));
         self.record(edit);
+    }
+
+    /// 飾りだけを変える書き換えなら、変わるはじめの所。カーソルが動かないので、代わりにそこを見せる。
+    fn first_changed_mark(&self, edit: &Edit) -> Option<Pos> {
+        let marks = edit.marks.as_ref()?;
+        let document = self.editor.document();
+        if document.text_in(edit.start..edit.end) != edit.text {
+            return None;
+        }
+        let first = document.locate(edit.start).0;
+        let last = document.locate(edit.end).0;
+        (first..=last).find_map(|index| {
+            let old = document.paragraphs()[index].marks();
+            let new = marks.iter().filter(|(line, _)| first + line == index);
+            let new: Vec<_> = new.map(|(_, mark)| mark).collect();
+            let added = new.iter().filter(|mark| !old.contains(mark)).copied();
+            let removed = old.iter().filter(|mark| !new.contains(mark));
+            let at = added.chain(removed).map(|mark| mark.range.start).min()?;
+            Some(document.at(index, at))
+        })
     }
 
     /// エディタの返した書き換えを記録にする。
@@ -291,7 +323,7 @@ impl EditorView {
             self.probe.handle = milliseconds(edited);
         }
         self.reveal = true;
-        self.tools.reset();
+        self.tools.close();
         window.notify_text_input_changed(&self.focus);
         window.invalidate_character_coordinates();
         cx.emit(EditorEvent::Edited);
@@ -300,7 +332,8 @@ impl EditorView {
 
     pub(crate) fn moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.reveal = true;
-        self.tools.reset();
+        self.changed_mark = None;
+        self.tools.close();
         window.notify_text_selection_changed(&self.focus);
         window.invalidate_character_coordinates();
         cx.notify();
@@ -315,6 +348,7 @@ impl EditorView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.converting = false;
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
         self.act(Waiting::Insert(range, text), window, cx);
     }
@@ -327,12 +361,22 @@ impl EditorView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        self.converting = !text.is_empty();
         let step = Waiting::Compose(range, text.to_owned(), selected);
         self.act(step, window, cx);
     }
 
     pub(crate) fn delete(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
         self.act(Waiting::Delete(forward), window, cx);
+    }
+
+    pub(crate) fn emphasize(&mut self, on: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.act(Waiting::Emphasize(on), window, cx);
+    }
+
+    /// 選んだ文字にルビを付ける。読みが空なら外す。
+    pub(crate) fn ruby(&mut self, reading: String, window: &mut Window, cx: &mut Context<Self>) {
+        self.act(Waiting::Ruby(reading), window, cx);
     }
 
     pub fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -584,7 +628,10 @@ impl EditorView {
     pub(crate) fn settle(&mut self) {
         if let Some(page) = self.page.filter(|_| self.reveal) {
             self.reveal = false;
-            report(self.editor.reveal_caret(page.text_extent()));
+            report(match self.changed_mark.take() {
+                Some(place) => self.editor.reveal(place, page.text_extent()),
+                None => self.editor.reveal_caret(page.text_extent()),
+            });
         }
     }
 
@@ -695,6 +742,22 @@ impl EditorView {
 
 /// 自動の試験のための口。
 impl EditorView {
+    /// 付いている飾り。ルビは「字《読み》」、傍点は「《《字》》」の形にする。
+    pub fn probe_marks(&self) -> Vec<String> {
+        let paragraphs = self.editor.document().paragraphs().iter();
+        let marks = paragraphs.flat_map(|paragraph| {
+            paragraph.marks().iter().filter_map(|mark| {
+                let text = &paragraph.text()[mark.range.clone()];
+                match &mark.kind {
+                    model::MarkKind::Ruby(reading) => Some(format!("{text}《{reading}》")),
+                    model::MarkKind::Emphasis => Some(format!("《《{text}》》")),
+                    _ => None,
+                }
+            })
+        });
+        marks.collect()
+    }
+
     /// カーソル、変換中の文字、選択の位置と数を渡す。描いたときの面で答える。
     pub fn probe_positions(&self, set: &mut dyn FnMut(&str, f64)) {
         let document = self.editor.document();

@@ -1002,10 +1002,25 @@ impl Editor {
 
     /// カーソルのある行が見える位置まで動かす。
     pub fn reveal_caret(&mut self, view_extent: f32) -> Result<(), LayoutError> {
+        let line = self.caret()?.line;
+        self.reveal_line(self.document.locate(self.head).0, line, view_extent)
+    }
+
+    /// `pos` のある行が見える位置まで動かす。カーソルは動かさない。
+    pub fn reveal(&mut self, pos: Pos, view_extent: f32) -> Result<(), LayoutError> {
+        let (paragraph, byte) = self.document.locate(pos);
+        let caret = self.layout(paragraph)?.caret(byte, Affinity::Downstream);
+        self.reveal_line(paragraph, caret.line, view_extent)
+    }
+
+    fn reveal_line(
+        &mut self,
+        paragraph: usize,
+        line: usize,
+        view_extent: f32,
+    ) -> Result<(), LayoutError> {
         let pitch = self.metrics().line_pitch;
-        let caret = self.caret()?;
-        let paragraph = self.document.locate(self.head).0;
-        let offset = caret.line as f32 * pitch;
+        let offset = line as f32 * pitch;
         if (paragraph, offset) < (self.top.0, self.top.1) {
             self.top = (paragraph, offset);
             return Ok(());
