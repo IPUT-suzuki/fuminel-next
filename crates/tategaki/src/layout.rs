@@ -266,6 +266,10 @@ impl Typesetter {
                 .with_feature(feature("ccmp", 0)?);
             document.span(range.clone(), style)?;
         }
+        for range in &plan.western {
+            let style = SpanStyle::new().with_feature(feature("kern", 1)?);
+            document.span(range.clone(), style)?;
+        }
         for (range, construct) in &plan.constructs {
             match construct {
                 Construct::Ruby(reading) => document.group_ruby(range.clone(), reading)?,
@@ -292,6 +296,8 @@ impl Typesetter {
             // 続いているダッシュの、`glyphs` の中の始まりと数
             let mut dashes: Option<(usize, usize)> = None;
             let mut dots = Vec::new();
+            // ルビの字の、行の中での範囲
+            let mut rubies: Vec<Range<f32>> = Vec::new();
             let mut last = None;
             for glyph in line.glyphs() {
                 let cell = glyph.cell_bounds();
@@ -344,25 +350,37 @@ impl Typesetter {
                         GlyphKind::Upright
                     },
                 });
-                if base && last != Some(source.clone()) {
-                    let (start, extent) = if metrics.vertical {
-                        (cell.y(), cell.height())
-                    } else {
-                        (cell.x(), cell.width())
-                    };
-                    for center in plan.dots(&source) {
-                        let dot = self.dot()?;
-                        dots.push(Glyph {
-                            inline: start + extent * center + dot.inline,
-                            block: line_block + dot.block,
-                            ..dot
-                        });
-                    }
+                let (start, extent) = if metrics.vertical {
+                    (cell.y(), cell.height())
+                } else {
+                    (cell.x(), cell.width())
+                };
+                if !base {
+                    rubies.push(start..start + extent);
+                } else if last != Some(source.clone()) {
+                    let centers = plan.dots(&source).into_iter();
+                    dots.extend(centers.map(|(at, center)| (at, start + extent * center)));
                     last = Some(source);
                 }
             }
             self.connect(&mut glyphs, dashes)?;
-            glyphs.append(&mut dots);
+            for (at, center) in dots {
+                let dot = self.dot()?;
+                let half = dot.size / 2.;
+                // 長いルビは、隣の文字の上にもかかる
+                let covered =
+                    |ruby: &Range<f32>| ruby.start < center + half && center - half < ruby.end;
+                let dot = if plan.has_ruby(at) || rubies.iter().any(covered) {
+                    self.outer_dot(dot)
+                } else {
+                    Some(dot)
+                };
+                glyphs.extend(dot.map(|dot| Glyph {
+                    inline: center + dot.inline,
+                    block: line_block + dot.block,
+                    ..dot
+                }));
+            }
         }
         Ok(glyphs)
     }
@@ -420,7 +438,41 @@ impl Typesetter {
         self.dot = Some(dot);
         Ok(dot)
     }
+
+    /// ルビの外側に置く傍点。ルビと隣の行の間に、どちらにも付かない大きさで置く。
+    ///
+    /// 縮めても読めないほど狭ければ `None` を返し、ルビだけを出す。隣の行には重ねない。
+    fn outer_dot(&self, dot: Glyph) -> Option<Glyph> {
+        // 傍点の字形の、枠に対する墨の長さ
+        const INK: f32 = 0.7;
+        // すき間のうち、墨が占めてよい割合。残りは、隣の行の側に多く空ける
+        const FILL: f32 = 0.7;
+        // すき間がこれより狭いと読めない。本文の文字の大きさを1として測る
+        const NARROWEST: f32 = 0.19;
+        let Metrics {
+            font_size,
+            line_pitch,
+            ..
+        } = self.metrics;
+        let ruby = font_size / 2.;
+        let room = line_pitch - font_size - ruby;
+        if room < font_size * NARROWEST {
+            return None;
+        }
+        let scale = (room * FILL / (dot.size * INK)).min(1.);
+        let ink = dot.size * scale * INK;
+        // 行間が広くても、ルビから離しすぎない
+        let gap = ((room - ink) / 3.).min(dot.size * (1. - INK) / 2.);
+        let center = ruby + gap + ink / 2.;
+        Some(Glyph {
+            inline: dot.inline * scale,
+            block: (dot.block + dot.size / 2.) * scale - center,
+            size: dot.size * scale,
+            ..dot
+        })
+    }
 }
+
 fn options(metrics: Metrics) -> Result<LayoutOptions, LayoutError> {
     LayoutOptions::try_new(metrics.line_extent, metrics.font_size)?
         .with_writing_mode(if metrics.vertical {
@@ -430,6 +482,8 @@ fn options(metrics: Metrics) -> Result<LayoutOptions, LayoutError> {
         })
         // jlreq は約物の後ろの空きを別に足すので、約物そのものは半角の幅で受け取る
         .with_feature(feature(if metrics.vertical { "vhal" } else { "halt" }, 1)?)
+        // 和文は字の間をそろえて組む。横書きの欧文だけ、`compose` で字詰めを戻す
+        .with_feature(feature("kern", u32::from(metrics.vertical))?)
         .with_line_gap(metrics.line_pitch - metrics.font_size)
 }
 
@@ -451,6 +505,8 @@ struct Plan {
     constructs: Vec<(Range<usize>, Construct)>,
     /// 続いているダッシュ
     dashes: Vec<Range<usize>>,
+    /// 横書きの、続いている欧文
+    western: Vec<Range<usize>>,
     /// 傍点を付ける範囲。
     ///
     /// jlreq の傍点は使わない。添え字の付いた文字（JLREQ の文字クラス21）として扱うので、仮名や漢字との
@@ -476,6 +532,7 @@ impl Plan {
         let numbers = if vertical {
             tate_chu_yoko(&plan.text)
         } else {
+            plan.western = western(&plan.text);
             Vec::new()
         };
         let mut marks = content.marks.iter();
@@ -543,8 +600,13 @@ impl Plan {
             .is_some_and(|range| range.start <= at)
     }
 
-    /// 1つの字形になった範囲の中で、傍点を打つ中心。範囲の長さを1として測る。
-    fn dots(&self, cluster: &Range<usize>) -> Vec<f32> {
+    fn has_ruby(&self, at: usize) -> bool {
+        let mut constructs = self.constructs.iter();
+        constructs.any(|(range, kind)| matches!(kind, Construct::Ruby(_)) && range.contains(&at))
+    }
+
+    /// 1つの字形になった範囲の中で、傍点を打つ文字と、その中心。範囲の長さを1として測る。
+    fn dots(&self, cluster: &Range<usize>) -> Vec<(usize, f32)> {
         if self.emphasis.is_empty() {
             return Vec::new();
         }
@@ -557,7 +619,7 @@ impl Plan {
                 let dotted = self.emphasis.iter().any(|range| range.contains(*at));
                 dotted && self.text[**at..].chars().next().is_some_and(takes_dot)
             })
-            .map(|(index, _)| (index as f32 + 0.5) / count)
+            .map(|(index, at)| (*at, (index as f32 + 0.5) / count))
             .collect()
     }
 }
@@ -566,6 +628,22 @@ impl Plan {
 fn takes_dot(ch: char) -> bool {
     !ch.is_whitespace()
         && !"、。，．,.「」『』（）()〈〉《》【】〔〕［］[]｛｝{}〘〙〖〗“”‘’〝〟".contains(ch)
+}
+
+/// 2文字以上続く欧文。空白と、欧文の引用符やハイフンも含む。
+fn western(text: &str) -> Vec<Range<usize>> {
+    let mut out: Vec<Range<usize>> = Vec::new();
+    for (at, ch) in text.char_indices() {
+        if matches!(ch, '\0'..'\u{2000}' | '\u{2010}'..='\u{2013}' | '\u{2018}'..='\u{201f}') {
+            let end = at + ch.len_utf8();
+            match out.last_mut() {
+                Some(last) if last.end == at => last.end = end,
+                _ => out.push(at..end),
+            }
+        }
+    }
+    out.retain(|range| text[range.clone()].chars().nth(1).is_some());
+    out
 }
 
 /// 縦中横にする範囲：2桁までの半角の数字と、2つ続く `!`・`?`。
