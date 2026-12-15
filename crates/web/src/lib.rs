@@ -55,5 +55,5 @@ pub fn start(font: Vec<u8>, ready: Function) {
 /// 閉じると失う文があるか。
 #[wasm_bindgen]
 pub fn has_unsaved() -> bool {
-    with_screen(|screen, _| screen.has_unsaved()).unwrap_or(false)
+    with_screen(|screen, cx| screen.has_unsaved(cx)).unwrap_or(false)
 }

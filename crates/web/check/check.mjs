@@ -31,6 +31,20 @@ const check = async (name, run, options) => {
 }
 const wait = (time) => new Promise((done) => setTimeout(done, time))
 
+/** 「開き直す」を押すと、確認を挟まずに読み直されるのを見る。 */
+const reopens = async (screen, ...keys) => {
+  const asked = []
+  screen.page.on('dialog', (dialog) => {
+    asked.push(dialog.type())
+    return dialog.accept()
+  })
+  await screen.page.evaluate(() => (window.before = true))
+  await screen.press(...keys)
+  await screen.page.waitForFunction(() => !window.before && window.fuminel, undefined, { timeout: 5000 })
+  await screen.ready()
+  assert.deepEqual(asked, [], '離れる前の確認が出た')
+}
+
 /** 見本の文を入れ、先頭から `steps` 文字目にカーソルを置く。 */
 const sample = async (screen, steps = 0) => {
   await screen.paste(SAMPLE)
@@ -75,7 +89,10 @@ const imeText = (page, count) =>
     const field = document.querySelector('textarea')
     const style = getComputedStyle(field)
     const copy = document.createElement('div')
-    for (const name of ['left', 'top', 'width', 'height', 'font', 'writingMode', 'whiteSpace'])
+    // まとめた指定の font は、字詰めを切ってあると空になるので、1つずつ写す
+    const font = ['fontFamily', 'fontSize', 'fontWeight', 'lineHeight', 'letterSpacing', 'fontKerning']
+    const trims = ['fontVariantLigatures', 'textSpacingTrim', 'textAutospace']
+    for (const name of ['left', 'top', 'width', 'height', 'writingMode', 'whiteSpace', ...font, ...trims])
       copy.style[name] = style[name]
     copy.style.position = 'fixed'
     copy.textContent = field.value
@@ -89,26 +106,49 @@ const imeText = (page, count) =>
     return { x, y, width, height, scroll: [field.scrollLeft, field.scrollTop] }
   }, count)
 
+/** 変換の文字を伸ばしながら、候補を出す位置と画面の文字のずれを見る。 */
+const follow = async (screen, words, place) => {
+  let most = 0
+  for (const text of words) {
+    await screen.compose(text)
+    await screen.settle()
+    const now = await screen.probe()
+    const { scroll, ...first } = await imeText(screen.page, text.length)
+    assert.deepEqual(scroll, [0, 0], `${place}・${text}：入力欄の中が動いた`)
+    // 文字の枠はフォントの余白のぶん行より太いので、行の太さの向きは中心で比べる
+    const [along, across] = now.vertical
+      ? [first.y - now.markedY, first.x + first.width / 2 - now.markedX]
+      : [first.x - now.markedX, first.y + first.height / 2 - now.markedY]
+    assert.ok(Math.abs(along) < 1 && Math.abs(across) < 1.5, `${place}・${text}：${along} ${across}`)
+    most = Math.max(most, Math.abs(along))
+  }
+  await screen.compose('')
+  return most
+}
+
 for (const [name, init] of [['縦書き'], ['横書き', horizontal]]) {
   await check(`${name}：変換の候補を出す位置が、画面の文字に重なったまま動かない`, async ({ open }) => {
     const screen = await open(init)
     await sample(screen)
     for (const steps of [3, 40, 110]) {
       await screen.press('Control+Home', ...Array(steps).fill(init ? 'ArrowRight' : 'ArrowDown'))
-      for (const text of ['へ', 'へん', 'へんか', 'へんかの', 'へんかのま', 'へんかのまど']) {
-        await screen.compose(text)
-        await screen.settle()
-        const now = await screen.probe()
-        const { scroll, ...first } = await imeText(screen.page, text.length)
-        assert.deepEqual(scroll, [0, 0], `${text}：入力欄の中が動いた`)
-        // 文字の枠はフォントの余白のぶん行より太いので、行の太さの向きは中心で比べる
-        const [along, across] = now.vertical
-          ? [first.y - now.markedY, first.x + first.width / 2 - now.markedX]
-          : [first.x - now.markedX, first.y + first.height / 2 - now.markedY]
-        assert.ok(Math.abs(along) < 1.5 && Math.abs(across) < 1.5, `${text}：${along} ${across}`)
-      }
-      await screen.compose('')
+      await screen.settle()
+      await follow(screen, ['へ', 'へん', 'へんか', 'へんかの', 'へんかのま', 'へんかのまど'], steps)
     }
+  })
+
+  // 入力欄の中で字詰めが効くと、直前の字と変換の1文字目の組み合わせで位置がずれる
+  await check(`${name}：変換の候補を出す位置が、直前の字との字詰めでずれない`, async ({ open }) => {
+    const screen = await open(init)
+    let most = 0
+    for (const before of ['え', 'と', 'く', 'ト', '」', '、', '（', 'Rust', 'To', 'fi', '12']) {
+      await screen.press('Control+a')
+      await screen.commit(`吾輩は${before}`)
+      await wait(50) // 入力欄に本文が写るのを待つ
+      for (const words of [['へ', 'へん'], ['く', 'くつ'], ['「', '「あ'], ['Ａ'], ['A', 'AV']])
+        most = Math.max(most, await follow(screen, words, before))
+    }
+    return `書く向きのずれは最大 ${most.toFixed(2)}px`
   })
 }
 
@@ -425,18 +465,38 @@ await check('打ち続けている間は「保存しています」のまま、�
   await screen.until((now) => now.status === '保存済み')
 })
 
+/** ページを離れようとしたときに、確認を出すか。 */
+const asks = (screen) =>
+  screen.page.evaluate(() => {
+    const event = new Event('beforeunload', { cancelable: true })
+    window.dispatchEvent(event)
+    return event.defaultPrevented
+  })
+
 await check('保存できていない間だけ、閉じる前に確かめる', async ({ open }) => {
   const screen = await open()
-  const asks = () =>
-    screen.page.evaluate(() => {
-      const event = new Event('beforeunload', { cancelable: true })
-      window.dispatchEvent(event)
-      return event.defaultPrevented
-    })
   await screen.commit('あ')
-  assert.equal(await asks(), true)
+  assert.equal(await asks(screen), true)
   await screen.saved()
-  assert.equal(await asks(), false)
+  assert.equal(await asks(screen), false)
+})
+
+await check('データを消さないようブラウザに頼むのは、書いて保存が済んでから1度だけ', async ({ open }) => {
+  const screen = await open(() => {
+    window.persisted = 0
+    navigator.storage.persist = async () => ++window.persisted > 0
+  })
+  const times = () => screen.page.evaluate(() => window.persisted)
+  await screen.saved()
+  await wait(1500)
+  assert.equal(await times(), 0, '何も書かないうちに頼んだ')
+  await screen.commit('あ')
+  await screen.saved()
+  await screen.until((now) => now.status === '保存済み')
+  assert.equal(await times(), 1)
+  await screen.commit('い')
+  await screen.saved()
+  assert.equal(await times(), 1)
 })
 
 await check('2つ目のタブは読むだけで、「このタブで書く」で移る。変換の途中の文字も残る', async ({ open }) => {
@@ -493,6 +553,248 @@ await check('編集を頼んだタブがすぐ閉じても、その間に打っ�
   }
   assert.deepEqual(first.errors, [])
   return `途中の状態：${[...modes].join('、')}`
+})
+
+// 書き込みを遅らせて、編集を渡す途中を長くする。`fail` なら書けなかったことにするので、渡すのを断る
+const slow = `${channel}
+  let slow = { time: 0 }
+  channel.onmessage = (event) => (slow = event.data)
+  const { write } = FileSystemSyncAccessHandle.prototype
+  FileSystemSyncAccessHandle.prototype.write = function (...rest) {
+    const end = Date.now() + slow.time
+    while (Date.now() < end);
+    if (slow.fail) throw new DOMException('試験', 'QuotaExceededError')
+    return write.apply(this, rest)
+  }`
+const TAKE = [820, 72]
+
+/** 渡す途中から、どうやって書けるように戻るか。 */
+const returns = {
+  相手が拒まれる: { time: 900, fail: true },
+  相手がすぐ閉じる: { time: 900, closes: true },
+  '10秒で諦める': { time: 11500 },
+}
+// 次のコマを待つと、そのあいだに渡す途中が終わることがある
+const waiting = (screen) =>
+  screen.page.waitForFunction(() => JSON.parse(window.fuminel.probe()).mode === 'Waiting', undefined, { polling: 5 })
+const handing = async (context, open, how, prepare) => {
+  await faulty(context, slow)
+  const first = await open()
+  await first.commit('前')
+  await first.saved()
+  const second = await open()
+  await prepare(first)
+  await tell(first, { time: how.time, fail: how.fail })
+  await second.page.mouse.click(...TAKE)
+  await waiting(first)
+  const back = async () => {
+    if (how.closes) await second.page.close()
+    await first.until((now) => now.mode === 'Writable')
+    await tell(first, { time: 0 })
+  }
+  return { first, second, back }
+}
+
+for (const [name, how] of Object.entries(returns)) {
+  await check(`編集を渡す途中で戻っても、変換の続きが重ならない：${name}`, async ({ context, open }) => {
+    const { first, back } = await handing(context, open, how, (first) => first.compose('あ'))
+    await first.compose('あい')
+    assert.equal(await first.text(), '前あい')
+    await back()
+    assert.equal(await first.text(), '前あい')
+    await first.compose('あいう')
+    assert.equal(await first.text(), '前あいう')
+    await first.commit('愛う')
+    assert.equal(await first.text(), '前愛う')
+    await first.saved()
+    await first.page.reload()
+    await first.ready()
+    assert.equal(await first.text(), '前愛う')
+    assert.deepEqual(first.errors, [])
+  })
+}
+
+await check('編集を渡す途中で変換を終えても、取り消しても、文字が重ならない', async ({ context, open }) => {
+  const { first, second, back } = await handing(context, open, { time: 900, fail: true }, (first) => first.compose('あ'))
+  await first.compose('あい')
+  await first.commit('愛')
+  await first.commit('を')
+  await back()
+  assert.equal(await first.text(), '前愛を')
+  const again = async () => {
+    await first.until((now) => now.saved)
+    await first.compose('け')
+    await tell(first, { time: 900, fail: true })
+    await second.until((now) => now.access === 'ReadOnly')
+    await second.page.mouse.click(...TAKE)
+    await waiting(first)
+  }
+  await again()
+  await first.compose('けす')
+  await first.compose('')
+  await back()
+  assert.equal(await first.text(), '前愛を')
+  // 続きが届かないまま終えたら、入れた文字のまま
+  await again()
+  await back()
+  await first.commit('け')
+  assert.equal(await first.text(), '前愛をけ')
+  await first.commit('た')
+  assert.equal(await first.text(), '前愛をけた')
+  assert.deepEqual(first.errors, [])
+})
+
+await check('編集を渡す途中で打った文字が、打った順に入る', async ({ context, open }) => {
+  const { first, back } = await handing(context, open, { time: 1200, fail: true }, (first) => first.commit('の'))
+  const remove = () => first.page.evaluate(() => document.execCommand('delete'))
+  await first.commit('a')
+  await first.commit('b')
+  await first.commit('c')
+  await remove()
+  await first.commit('d')
+  await first.press('Enter')
+  await first.commit('e')
+  await back()
+  assert.equal(await first.text(), '前のabd\ne')
+  assert.deepEqual(first.errors, [])
+})
+
+await check('頼んだのに20秒答えが無ければ、移せなかったと知らせ、もう一度頼める', async ({ context, open }) => {
+  const first = await open()
+  await first.commit('先の文')
+  await first.saved()
+  // 移せなかったという答えも、届かないようにする
+  await faulty(
+    context,
+    `${channel}
+    let deaf = true
+    channel.onmessage = () => (deaf = false)
+    const post = self.postMessage.bind(self)
+    self.postMessage = (message, transfer) => {
+      if (!deaf || message[0] !== 'take-over-failed') post(message, transfer)
+    }
+    const talk = BroadcastChannel.prototype.postMessage
+    BroadcastChannel.prototype.postMessage = function (message) {
+      if (!deaf) talk.call(this, message)
+    }`,
+  )
+  const second = await open()
+  const start = Date.now()
+  await second.page.mouse.click(...TAKE)
+  await second.until((now) => now.access === 'TakingOver')
+  const failed = await second.until((now) => now.access === 'ReadOnly', 25000)
+  assert.ok(Date.now() - start > 15000, '裏の処理の答えで戻った')
+  assert.equal(
+    failed.notice,
+    'もう一方のタブから返事がないので、移せませんでした。そのタブを閉じてから、もう一度試してください。',
+  )
+  await tell(first, 'hear')
+  await second.page.mouse.click(...TAKE)
+  await second.until((now) => now.mode === 'Writable')
+  await second.commit('続き')
+  assert.match(await second.text(), /続き/)
+  assert.deepEqual([...first.errors, ...second.errors], [])
+})
+
+/** 題名の欄を開き、全部を選ぶ。 */
+const editTitle = async (screen) => {
+  await screen.page.mouse.click(40, 24)
+  await screen.settle()
+  await screen.press('Control+a')
+}
+
+await check('題名を直している途中で編集を移しても、題名が消えない', async ({ open }) => {
+  const first = await open()
+  await first.saved()
+  const second = await open()
+  await editTitle(first)
+  await first.commit('灯台')
+  await first.compose('もり')
+  await second.page.mouse.click(...TAKE)
+  await second.until((now) => now.mode === 'Writable')
+  assert.equal((await second.probe()).title, '灯台もり')
+  const after = await first.until((now) => now.mode === 'ReadOnly')
+  assert.equal(after.titleField, undefined, '同じ題名なら、欄は閉じる')
+  assert.deepEqual([...first.errors, ...second.errors], [])
+})
+
+await check('編集を渡す途中で打った題名は、欄に残して知らせ、書けるようになったら入れる', async ({ context, open }) => {
+  const { first, second } = await handing(context, open, { time: 900 }, async (first) => {
+    await editTitle(first)
+    await first.commit('灯台')
+  })
+  await first.commit('守')
+  await first.press('Enter')
+  const kept = await first.until((now) => now.mode === 'ReadOnly')
+  await tell(first, { time: 0 })
+  assert.deepEqual([kept.title, kept.titleField], ['灯台', '灯台守'])
+  assert.match(kept.notice, /題名を保存できていません/)
+  assert.equal(await asks(first), true)
+  await second.until((now) => now.mode === 'Writable')
+  await first.page.mouse.click(...TAKE)
+  const back = await first.until((now) => now.mode === 'Writable')
+  assert.deepEqual([back.title, back.titleField], ['灯台守', undefined])
+  await first.commit('x')
+  assert.match(await first.text(), /x/, '題名の欄を閉じたら、本文を書ける')
+  assert.deepEqual([...first.errors, ...second.errors], [])
+})
+
+await check('編集を移せずに戻っても、題名の続きを打てる', async ({ context, open }) => {
+  const { first, back } = await handing(context, open, { time: 900, fail: true }, async (first) => {
+    await editTitle(first)
+    await first.commit('灯台')
+  })
+  await first.commit('守')
+  await back()
+  assert.equal((await first.probe()).titleField, '灯台守')
+  await first.commit('の娘')
+  await first.press('Enter')
+  const now = await first.probe()
+  assert.deepEqual([now.title, now.titleField], ['灯台守の娘', undefined])
+  assert.equal(await first.text(), '前')
+})
+
+await check('題名を直している途中で、隠しても閉じても題名が残る。取りやめると前の題名に戻る', async ({ context, open }) => {
+  const screen = await open()
+  await editTitle(screen)
+  await screen.commit('前の題名')
+  await screen.press('Enter')
+  await screen.saved()
+  assert.equal(await asks(screen), false)
+  await editTitle(screen)
+  await screen.commit('直した題名')
+  const hide = () =>
+    screen.page.evaluate(() => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
+      document.dispatchEvent(new Event('visibilitychange'))
+      delete document.visibilityState
+    })
+  await hide()
+  await screen.saved()
+  const hidden = await screen.probe()
+  assert.equal(hidden.title, '直した題名')
+  // 隠れたあと、そのまま捨てられる
+  await editTitle(screen)
+  await screen.commit('途中')
+  await screen.compose('のだい')
+  await hide()
+  await screen.page.close()
+  const again = await open()
+  assert.equal((await again.probe()).title, '途中のだい')
+  // 閉じるときは確かめたうえで、題名も保存する。やめて戻ったら続きを直せて、取りやめもできる
+  await editTitle(again)
+  await again.commit('やめる')
+  assert.equal(await asks(again), true)
+  const stayed = await again.probe()
+  assert.deepEqual([stayed.title, stayed.titleField], ['やめる', 'やめる'])
+  await again.press('Escape')
+  assert.equal((await again.probe()).title, '途中のだい')
+  await editTitle(again)
+  await again.commit('閉じる前')
+  assert.equal(await asks(again), true)
+  await again.page.close()
+  assert.equal((await (await open()).probe()).title, '閉じる前')
+  assert.deepEqual([...screen.errors, ...again.errors], [])
 })
 
 await check('内部のエラーで止まっても「開き直す」で続けられ、失うのは最後の2秒ぶんまで', async ({ open }) => {
@@ -569,9 +871,7 @@ await check('保存の処理が止まったら、書いた文をコピーして�
   await screen.press('Shift+Tab', 'Enter')
   await wait(200)
   assert.equal(await screen.page.evaluate(() => navigator.clipboard.readText()), '保存した文まだの文')
-  await screen.press('Tab', 'Enter')
-  await wait(500)
-  await screen.ready()
+  await reopens(screen, 'Tab', 'Enter')
   assert.equal(await screen.text(), '保存した文')
 })
 
@@ -582,9 +882,7 @@ await check('保存の処理が止まっても、文が残っていれば、ふ�
   await screen.saved()
   await tell(screen, 'die')
   assert.equal((await screen.until((now) => now.dialog)).dialog, '画面が止まりました')
-  await screen.press('Tab', 'Enter')
-  await wait(500)
-  await screen.ready()
+  await reopens(screen, 'Tab', 'Enter')
   assert.equal(await screen.text(), '保存した文')
 })
 
@@ -604,6 +902,8 @@ await check('保存した文章が壊れていたら、新しい作品として�
   const broken = await open()
   const now = await broken.probe()
   assert.deepEqual([now.access, now.dialog], ['Stopped', '文章を読めませんでした'])
+  await reopens(broken, 'Tab', 'Enter')
+  assert.equal((await broken.probe()).dialog, '文章を読めませんでした')
   await broken.page.close()
   await context.unroute('**/worker.js')
   assert.equal(await (await open()).text(), '大事な文')
@@ -611,6 +911,8 @@ await check('保存した文章が壊れていたら、新しい作品として�
 
 await check('端末に保存できないブラウザでは、そう知らせる', async ({ open }) => {
   const screen = await open(undefined, `http://insecure.test:${port}`)
+  assert.equal((await screen.probe()).dialog, 'このブラウザでは開けません')
+  await reopens(screen, 'Tab', 'Enter')
   assert.equal((await screen.probe()).dialog, 'このブラウザでは開けません')
 })
 

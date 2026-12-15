@@ -19,4 +19,4 @@ pub mod worker;
 #[cfg(target_family = "wasm")]
 pub use browser::keep_data;
 #[cfg(target_family = "wasm")]
-pub use session::Session;
+pub use session::{Closing, Session};

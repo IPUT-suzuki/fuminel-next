@@ -11,6 +11,7 @@ use gpui::{
     actions, div, prelude::FluentBuilder as _, px,
 };
 use js_sys::Function;
+use platform_web::Closing;
 use ui::{Icon, InputEvent, InputState};
 use wasm_bindgen::JsValue;
 
@@ -51,6 +52,8 @@ enum Rescue {
 #[derive(Clone, Copy)]
 enum Answer {
     Copy,
+    /// 「開き直す」と出し、保存できていない文を捨ててよいか確かめる
+    Ask,
     Reopen,
     Back,
     Discard,
@@ -63,6 +66,16 @@ struct Dialog {
     buttons: &'static [Answer],
 }
 
+/// 直している途中の題名。
+struct TitleField {
+    input: Entity<InputState>,
+    /// 直し始める前の題名。取りやめたら、ここに戻す
+    before: String,
+    /// 確定したが、まだ書けていない
+    confirmed: bool,
+    _events: Subscription,
+}
+
 pub struct Screen {
     book: Book,
     editor: Entity<EditorView>,
@@ -71,7 +84,7 @@ pub struct Screen {
     ready: Option<Function>,
     opened: bool,
     menu_open: bool,
-    title: Option<(Entity<InputState>, Subscription)>,
+    title: Option<TitleField>,
     /// 画面に「保存済み」と出しているか
     saved: bool,
     settling: Option<Task<()>>,
@@ -80,8 +93,6 @@ pub struct Screen {
     rescue: Rescue,
     /// 保存できていない文を捨ててよいと決めた
     leaving: bool,
-    /// ここで書いたことがある
-    written: bool,
     /// ブラウザに、データを消さないよう頼んだ
     kept: bool,
     _edited: Subscription,
@@ -96,29 +107,11 @@ impl Screen {
     ) -> Self {
         let settings = Settings::load();
         ui::set_dark(settings.dark, cx);
-        let callback =
-            |window: &mut Window,
-             cx: &mut Context<Self>,
-             run: fn(&mut Self, &mut Window, &mut Context<Self>)| {
-                let (app, window, screen) =
-                    (cx.to_async(), window.window_handle(), cx.weak_entity());
-                // 作品の知らせは gpui の外から届く
-                move || {
-                    let ran = app.update(|cx| {
-                        window.update(cx, |_, window, cx| {
-                            screen.update(cx, |screen, cx| run(screen, window, cx))
-                        })
-                    });
-                    let _ = ran;
-                }
-            };
-        let changed = callback(window, cx, Self::on_work_changed);
-        let asked = callback(window, cx, |screen, window, cx| {
-            screen
-                .editor
-                .update(cx, |editor, cx| editor.confirm(window, cx));
+        let changed = Self::from_outside(window, cx, |screen, (), window, cx| {
+            screen.on_work_changed(window, cx);
         });
-        let book = Book::open(changed, asked);
+        let closing = Self::from_outside(window, cx, Self::on_closing);
+        let book = Book::open(move || changed(()), closing);
         let manuscript = book.clone();
         let editor = cx.new(|cx| EditorView::new(font, manuscript, settings.style(), cx));
         let edited = cx.subscribe_in(&editor, window, Self::on_editor_event);
@@ -139,17 +132,59 @@ impl Screen {
             toast: None,
             rescue: Rescue::Asking,
             leaving: false,
-            written: false,
             kept: false,
             _edited: edited,
         }
     }
 
-    pub fn has_unsaved(&self) -> bool {
-        !self.book.is_saved() && self.rescue != Rescue::Copied && !self.leaving
+    /// 作品の知らせは gpui の外から届くので、画面を借りてから渡す。
+    fn from_outside<T: 'static>(
+        window: &Window,
+        cx: &Context<Self>,
+        run: fn(&mut Self, T, &mut Window, &mut Context<Self>),
+    ) -> impl Fn(T) + use<T> {
+        let (app, window, screen) = (cx.to_async(), window.window_handle(), cx.weak_entity());
+        move |value| {
+            let ran = app.update(|cx| {
+                window.update(cx, |_, window, cx| {
+                    screen.update(cx, |screen, cx| run(screen, value, window, cx))
+                })
+            });
+            let _ = ran;
+        }
+    }
+
+    /// 閉じると失う文があるか。
+    pub fn has_unsaved(&self, cx: &App) -> bool {
+        let text = self.is_at_risk() && self.rescue != Rescue::Copied;
+        self.opened && !self.leaving && (text || self.unsaved_title(cx).is_some())
+    }
+
+    /// 画面にある本文が、端末に残っていないか。
+    fn is_at_risk(&self) -> bool {
+        let lost = matches!(
+            self.book.problem(),
+            Some(Problem::Stopped(StorageError::Gone | StorageError::Data(_)))
+        );
+        lost || !self.book.is_saved()
     }
 
     // --- 作品の変化 ---
+
+    /// もうすぐ書けなくなるので、打ちかけの文字を入れる。
+    fn on_closing(&mut self, reason: Closing, window: &mut Window, cx: &mut Context<Self>) {
+        if reason == Closing::HandingOver {
+            self.editor
+                .update(cx, |editor, cx| editor.take_in(window, cx));
+        }
+        // 移せずに戻ることも、隠れただけのこともあるので、欄は閉じない
+        if let Some(title) = self.unsaved_title(cx)
+            && self.book.set_title(title)
+        {
+            self.settle(cx);
+            cx.notify();
+        }
+    }
 
     fn on_work_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let access = self.book.access();
@@ -174,6 +209,7 @@ impl Screen {
                 editor.set_mode(next, window, cx);
             });
             self.returning = (next == Mode::Waiting).then(|| self.give_up_later(window, cx));
+            self.sort_title(window, cx);
         }
         if let Some(ready) = self
             .ready
@@ -187,7 +223,7 @@ impl Screen {
                 cx.notify();
             });
         }
-        if self.written && !self.kept && self.book.is_saved() {
+        if self.book.has_written() && !self.kept && self.book.is_saved() {
             self.kept = true;
             platform_web::keep_data();
         }
@@ -205,6 +241,7 @@ impl Screen {
                         screen.editor.update(cx, |editor, cx| {
                             editor.set_mode(Mode::ReadOnly, window, cx);
                         });
+                        screen.sort_title(window, cx);
                         cx.notify();
                     }
                 })
@@ -239,7 +276,6 @@ impl Screen {
     ) {
         match event {
             EditorEvent::Edited => {
-                self.written |= !self.book.is_saved();
                 self.settle(cx);
                 cx.notify();
             }
@@ -287,10 +323,10 @@ impl Screen {
         if self.editor.read(cx).mode() != Mode::Writable || self.title.is_some() {
             return;
         }
-        let title = self.book.title();
+        let before = self.book.title();
         let input = cx.new(|cx| {
             let mut input = InputState::new(window, cx).placeholder(UNTITLED);
-            input.set_value(title, window, cx);
+            input.set_value(before.clone(), window, cx);
             input
         });
         input.update(cx, |input, cx| input.focus(window, cx));
@@ -301,28 +337,72 @@ impl Screen {
                 // 変換を確定する Enter では終えない
                 InputEvent::PressEnter { .. } if input.read(cx).is_composing() => {}
                 InputEvent::PressEnter { .. } => {
-                    screen.finish_title(true, cx);
-                    screen.focus_editor(window, cx);
+                    if screen.finish_title(cx) {
+                        screen.focus_editor(window, cx);
+                    }
                 }
-                InputEvent::Blur => screen.finish_title(true, cx),
+                InputEvent::Blur => {
+                    screen.finish_title(cx);
+                }
                 InputEvent::Change | InputEvent::Focus => {}
             },
         );
-        self.title = Some((input, events));
+        self.title = Some(TitleField {
+            input,
+            before,
+            confirmed: false,
+            _events: events,
+        });
         cx.notify();
     }
 
-    fn finish_title(&mut self, keep: bool, cx: &mut Context<Self>) {
-        let Some((input, _)) = self.title.take() else {
-            return;
-        };
-        let title = input.read(cx).value().trim().to_owned();
-        if keep && title != self.book.title() {
-            self.book.set_title(title);
-            self.written = true;
+    /// 題名の欄にある、まだ作品に入れていない題名。
+    fn unsaved_title(&self, cx: &App) -> Option<String> {
+        let value = self.title.as_ref()?.input.read(cx).value();
+        let title = value.trim();
+        (title != self.book.title()).then(|| title.to_owned())
+    }
+
+    /// 題名を確定して、欄を閉じる。今は書けなければ、欄を残して偽を返す。
+    fn finish_title(&mut self, cx: &mut Context<Self>) -> bool {
+        let title = self.unsaved_title(cx);
+        let written = title.is_none_or(|title| self.book.set_title(title));
+        if written {
+            self.title = None;
+            self.settle(cx);
+        } else if let Some(field) = &mut self.title {
+            field.confirmed = true;
+        }
+        cx.notify();
+        written
+    }
+
+    fn cancel_title(&mut self, cx: &mut Context<Self>) {
+        // 途中で入れた題名があれば戻す。書けない間なら、入れた題名のまま残る
+        if let Some(field) = self.title.take()
+            && field.before != self.book.title()
+            && self.book.set_title(field.before)
+        {
             self.settle(cx);
         }
         cx.notify();
+    }
+
+    /// 書けるかどうかが変わったので、開いたままの題名の欄を片付ける。
+    fn sort_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(field) = &self.title else {
+            return;
+        };
+        let done = match self.editor.read(cx).mode() {
+            Mode::Writable => field.confirmed,
+            Mode::Waiting => false,
+            Mode::ReadOnly => self.unsaved_title(cx).is_none(),
+        };
+        let focus = gpui::Focusable::focus_handle(field.input.read(cx), cx);
+        let focused = focus.is_focused(window);
+        if done && self.finish_title(cx) && focused {
+            self.focus_editor(window, cx);
+        }
     }
 
     fn copy_all(&mut self, cx: &mut Context<Self>) {
@@ -347,7 +427,7 @@ impl Screen {
     // --- 描く ---
 
     fn render_title(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        if let Some((input, _)) = &self.title {
+        if let Some(TitleField { input, .. }) = &self.title {
             return div()
                 .id("title-field")
                 .flex_1()
@@ -358,7 +438,7 @@ impl Screen {
                         "enter" => cx.stop_propagation(),
                         "escape" => {
                             cx.stop_propagation();
-                            screen.finish_title(false, cx);
+                            screen.cancel_title(cx);
                             screen.focus_editor(window, cx);
                         }
                         _ => {}
@@ -549,7 +629,12 @@ impl Screen {
         let problem = self.book.problem();
         let message = problem.as_ref().and_then(messages::notice);
         let reading = self.editor.read(cx).mode() == Mode::ReadOnly;
-        message.or(reading.then_some("別のタブで開いているので、ここでは読むだけです。"))
+        message.or(reading.then(|| match self.unsaved_title(cx) {
+            Some(_) => {
+                "別のタブで開いているので、題名を保存できていません。「このタブで書く」を押すと保存します。"
+            }
+            None => "別のタブで開いているので、ここでは読むだけです。",
+        }))
     }
 
     fn render_notice(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
@@ -561,6 +646,7 @@ impl Screen {
                 .disabled(moving)
                 .on_click(cx.listener(|screen, _, window, cx| {
                     screen.book.take_over();
+                    screen.finish_title(cx);
                     screen.focus_editor(window, cx);
                     cx.notify();
                 }))
@@ -574,8 +660,6 @@ impl Screen {
         let Some(Problem::Stopped(error)) = self.book.problem() else {
             return None;
         };
-        // 端末の文が無くなったか壊れたときは、画面に残っている文だけが頼りになる
-        let lost = matches!(error, StorageError::Gone | StorageError::Data(_));
         let plain = |(title, text)| Dialog {
             title,
             text,
@@ -584,10 +668,10 @@ impl Screen {
         };
         Some(if !self.opened {
             plain(messages::cannot_open(&error))
-        } else if self.book.is_saved() && !lost {
+        } else if !self.is_at_risk() {
             plain((
                 "画面が止まりました",
-                "文章はこの端末に保存してあります。開き直すと、最後に保存した所から続けられます。",
+                "開き直すと、最後に保存した所から続けられます。止まる直前の数秒に書いた文章は、残っていないことがあります。",
             ))
         } else if self.rescue == Rescue::Confirming {
             Dialog {
@@ -610,7 +694,10 @@ impl Screen {
                 },
                 note: (self.rescue == Rescue::CopyFailed)
                     .then_some("コピーできませんでした。もう一度お試しください。"),
-                buttons: &[Answer::Copy, Answer::Reopen],
+                buttons: match self.rescue {
+                    Rescue::Copied => &[Answer::Copy, Answer::Reopen],
+                    _ => &[Answer::Copy, Answer::Ask],
+                },
             }
         })
     }
@@ -619,12 +706,16 @@ impl Screen {
         match answer {
             Answer::Copy => return self.copy_all(cx),
             Answer::Back => self.rescue = Rescue::Asking,
-            Answer::Reopen if self.has_unsaved() => self.rescue = Rescue::Confirming,
+            Answer::Ask => self.rescue = Rescue::Confirming,
             Answer::Reopen | Answer::Discard => {
                 self.leaving = true;
-                if let Some(window) = web_sys::window() {
-                    let _ = window.location().reload();
-                }
+                // 離れる前の確認がこの中で呼ばれても画面を見られるよう、gpui から出てから開き直す
+                cx.spawn(async move |_, _| {
+                    if let Some(window) = web_sys::window() {
+                        let _ = window.location().reload();
+                    }
+                })
+                .detach();
             }
         }
         cx.notify();
@@ -638,7 +729,7 @@ impl Screen {
             let (label, main) = match answer {
                 Answer::Copy => ("全文をコピー", false),
                 Answer::Discard => ("コピーせずに開き直す", false),
-                Answer::Reopen => ("開き直す", true),
+                Answer::Ask | Answer::Reopen => ("開き直す", true),
                 Answer::Back => ("戻る", true),
             };
             let button = if main {
@@ -670,6 +761,9 @@ impl Screen {
         set("saved", self.book.is_saved().into());
         set("status", self.status(cx).map(|(text, _)| text).into());
         set("title", self.book.title().into());
+        let field = self.title.as_ref();
+        let field = field.map(|field| field.input.read(cx).value().to_string());
+        set("titleField", field.into());
         set("count", (editor.character_count() as f64).into());
         set("vertical", self.settings.vertical.into());
         set("size", self.settings.size.into());

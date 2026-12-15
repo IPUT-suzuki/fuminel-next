@@ -395,7 +395,14 @@ fn an_answer_that_does_not_come_is_reported_until_it_comes() {
     let by = ms(40_000) + TAKE_OVER + ANSWER;
     assert_eq!(desk.work.wake_at(), Some(by));
     desk.work.tick(by);
-    assert_eq!(desk.work.problem(), Some(&Problem::NoAnswer));
+    let problem = Problem::TakeOver(StorageError::NoAnswer);
+    assert_eq!(desk.work.problem(), Some(&problem));
+    assert_eq!(desk.work.access(), Access::ReadOnly, "もう一度頼める");
+    desk.work.take_over(by);
+    assert_eq!(desk.work.access(), Access::TakingOver);
+    assert_eq!(desk.work.problem(), None);
+    desk.work.tick(by + TAKE_OVER + ANSWER);
+    // 諦めたあとで移ってきても、書ける
     desk.work.handle(opened(true, Some(&desk.file)), by);
     assert_eq!(desk.work.problem(), None);
     assert_eq!(desk.work.access(), Access::Writing);

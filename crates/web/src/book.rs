@@ -5,7 +5,7 @@ use std::{cell::Cell, rc::Rc, sync::Arc};
 use app::{Access, Problem, StorageError};
 use editor_view::Manuscript;
 use model::{Edit, Home, Op, Pos, WorkField};
-use platform_web::Session;
+use platform_web::{Closing, Session};
 
 /// 今は作品が1つだけなので、名前も端末の番号も決めておく。
 const WORK: &str = "work";
@@ -17,14 +17,17 @@ pub struct Book(Rc<Inner>);
 struct Inner {
     session: Result<Session, StorageError>,
     home: Cell<Option<Home>>,
+    /// 利用者がここで何かを書いた
+    written: Cell<bool>,
 }
 
 impl Book {
-    /// `changed` と `asked` の決まりは [`Session::open`] と同じ。
-    pub fn open(changed: impl Fn() + 'static, asked: impl Fn() + 'static) -> Self {
+    /// `changed` と `closing` の決まりは [`Session::open`] と同じ。
+    pub fn open(changed: impl Fn() + 'static, closing: impl Fn(Closing) + 'static) -> Self {
         Self(Rc::new(Inner {
-            session: Session::open("./worker.js", WORK, DEVICE, changed, asked),
+            session: Session::open("./worker.js", WORK, DEVICE, changed, closing),
             home: Cell::new(None),
+            written: Cell::new(false),
         }))
     }
 
@@ -71,12 +74,21 @@ impl Book {
         session.ok().and_then(title).unwrap_or_default()
     }
 
-    pub fn set_title(&self, title: String) {
-        if let Ok(session) = &self.0.session {
-            let op = Op::Work(WorkField::Title(title));
-            // 書けなくなった直後なら、題名は前のまま残る
-            let _ = session.update(|work, now| work.push(op, now));
-        }
+    /// 題名を変える。今は書けなければ偽。
+    #[must_use]
+    pub fn set_title(&self, title: String) -> bool {
+        let Ok(session) = &self.0.session else {
+            return false;
+        };
+        let op = Op::Work(WorkField::Title(title));
+        let set = session.update(|work, now| work.push(op, now)).is_ok();
+        self.0.written.set(self.0.written.get() || set);
+        set
+    }
+
+    /// 利用者が書いたことがあるか。はじめの場面を作っただけなら偽。
+    pub fn has_written(&self) -> bool {
+        self.0.written.get()
     }
 
     pub fn take_over(&self) {
@@ -95,7 +107,11 @@ impl Book {
 impl Manuscript for Book {
     fn write(&self, edit: &Edit) -> Option<Pos> {
         let (session, home) = (self.0.session.as_ref().ok()?, self.0.home.get()?);
-        session.update(|work, now| work.edit(home, edit, now)).ok()
+        let end = session
+            .update(|work, now| work.edit(home, edit, now))
+            .ok()?;
+        self.0.written.set(true);
+        Some(end)
     }
 
     fn read(&self, read: &mut dyn FnMut(&[Arc<model::Paragraph>])) {

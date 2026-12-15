@@ -50,7 +50,7 @@ pub enum Problem {
     Save(StorageError),
     /// 編集を移せなかった
     TakeOver(StorageError),
-    /// 開く・保存する・移す頼みに、窓口が答えない。答えが届いたら消える
+    /// 開く・保存する頼みに、窓口が答えない。答えが届いたら消える
     NoAnswer,
 }
 
@@ -202,10 +202,18 @@ impl<S: Storage> Work<S> {
         if self.answer_by.is_some_and(|by| by <= now) {
             self.answer_by = None;
             self.problem = Some(Problem::NoAnswer);
-            // 頼んだ所はもう諦めている。書けないまま待たせない
-            if self.access == Access::HandingOver {
-                self.storage.refuse();
-                self.access = Access::Writing;
+            match self.access {
+                // 頼んだ所はもう諦めている。書けないまま待たせない
+                Access::HandingOver => {
+                    self.storage.refuse();
+                    self.access = Access::Writing;
+                }
+                // もう一度頼めるようにする。遅れて移ってきたら、そのときに書けるようになる
+                Access::TakingOver => {
+                    self.access = Access::ReadOnly;
+                    self.problem = Some(Problem::TakeOver(StorageError::NoAnswer));
+                }
+                _ => {}
             }
         }
         if self.save_at().is_some_and(|due| due <= now) {

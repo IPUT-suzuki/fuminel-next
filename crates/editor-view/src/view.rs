@@ -38,10 +38,21 @@ pub enum EditorEvent {
     CopyFailed,
 }
 
+/// 書き換える所。
+enum Place {
+    /// 変換中の文字か、選択
+    Current,
+    At(Range<Pos>),
+    /// 選択を、前と後ろに広げた所（UTF-16 の長さ）。
+    ///
+    /// ブラウザは、ためてある文字も入ったつもりで、カーソルからの近さで指してくる
+    Around(usize, usize),
+}
+
 /// [`Mode::Waiting`] の間の操作。
 enum Waiting {
-    Insert(Option<Range<Pos>>, String),
-    Compose(Option<Range<Pos>>, String, Option<Range<usize>>),
+    Insert(Place, String),
+    Compose(Place, String, Option<Range<usize>>),
     Unmark,
     Delete(bool),
     Emphasize(bool),
@@ -83,6 +94,10 @@ pub struct EditorView {
     changed_mark: Option<Pos>,
     /// ブラウザで変換が続いている。打鍵は変換のもので、操作にしない
     pub(crate) converting: bool,
+    /// 編集をほかへ移す前に入れた、変換の途中の文字と、その範囲。
+    ///
+    /// ブラウザの変換はまだ続くので、続きが届いたら、足さずにここを書き換える
+    taken: Option<(Range<Pos>, String)>,
     /// ドラッグで選んでいる間の、指している位置
     dragging: Option<Point<Pixels>>,
     /// ドラッグで端の外に出て、送り続けている
@@ -138,6 +153,7 @@ impl EditorView {
             reveal: false,
             changed_mark: None,
             converting: false,
+            taken: None,
             dragging: None,
             rolling: false,
             tools: Tools::default(),
@@ -221,6 +237,7 @@ impl EditorView {
             Mode::Waiting => {}
             Mode::ReadOnly => {
                 self.waiting.clear();
+                self.taken = None;
                 // 入れられなかった変換の途中の文字は、画面からも消す
                 let _ = self.editor.insert(None, "");
                 self.tools.close();
@@ -230,16 +247,40 @@ impl EditorView {
         cx.notify();
     }
 
-    /// 変換の途中の文字を、今すぐ本文に入れる。編集をほかへ移す前に呼ぶ。
-    pub fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    /// 変換が終わったので、途中の文字が残っていれば本文に入れる。
+    pub(crate) fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.converting = false;
+        self.taken = None;
         if self.editor.marked().is_some() {
             self.act(Waiting::Unmark, window, cx);
         }
     }
 
+    /// 変換の途中の文字を、今すぐ本文に入れる。編集をほかへ移す前に呼ぶ。
+    ///
+    /// ブラウザの変換は止められないので、権利が戻れば続きが届く。
+    pub fn take_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let marked = self.editor.marked();
+        let Some(marked) = marked.filter(|_| self.mode == Mode::Writable) else {
+            return;
+        };
+        let document = self.editor.document();
+        let start = document.pos_to_utf16(marked.start);
+        let text = document.text_in(marked);
+        self.act(Waiting::Unmark, window, cx);
+        if self.editor.marked().is_none() {
+            let document = self.editor.document();
+            let end = start + text.encode_utf16().count();
+            let range = document.pos_from_utf16(start)..document.pos_from_utf16(end);
+            self.taken = Some((range, text));
+        }
+    }
+
     /// 書けるならすぐ行い、待っているなら、ためておく。
     fn act(&mut self, step: Waiting, window: &mut Window, cx: &mut Context<Self>) {
+        if !matches!(step, Waiting::Compose(..)) {
+            self.taken = None;
+        }
         match self.mode {
             Mode::ReadOnly => return,
             Mode::Waiting => {
@@ -248,6 +289,7 @@ impl EditorView {
                 if shown {
                     self.run(step);
                 } else {
+                    let step = self.relative(step);
                     self.waiting.push_back(step);
                 }
             }
@@ -259,10 +301,53 @@ impl EditorView {
         self.changed(window, cx);
     }
 
+    /// ためる間に位置が動いても合うよう、範囲を選択からの近さに直す。
+    fn relative(&self, step: Waiting) -> Waiting {
+        let around = |place| {
+            let Place::At(range) = place else {
+                return place;
+            };
+            let document = self.editor.document();
+            let selection = self.editor.selection();
+            let units = |pos| document.pos_to_utf16(pos);
+            let before = units(selection.start).saturating_sub(units(range.start));
+            let after = units(range.end).saturating_sub(units(selection.end));
+            Place::Around(before, after)
+        };
+        match step {
+            Waiting::Insert(place, text) => Waiting::Insert(around(place), text),
+            Waiting::Compose(place, text, selected) => {
+                Waiting::Compose(around(place), text, selected)
+            }
+            step => step,
+        }
+    }
+
+    fn resolve(&self, place: Place) -> Option<Range<Pos>> {
+        match place {
+            Place::Current => None,
+            Place::At(range) => Some(range),
+            Place::Around(before, after) => {
+                let document = self.editor.document();
+                let selection = self.editor.selection();
+                let start = document.pos_to_utf16(selection.start);
+                let end = document.pos_to_utf16(selection.end);
+                let start = document.pos_from_utf16(start.saturating_sub(before));
+                Some(start..document.pos_from_utf16(end + after))
+            }
+        }
+    }
+
     fn run(&mut self, step: Waiting) {
         let edit = match step {
-            Waiting::Insert(range, text) => self.editor.insert(range, &text),
-            Waiting::Compose(range, text, selected) => self.editor.compose(range, &text, selected),
+            Waiting::Insert(place, text) => {
+                let range = self.resolve(place);
+                self.editor.insert(range, &text)
+            }
+            Waiting::Compose(place, text, selected) => {
+                let range = self.resolve(place);
+                self.editor.compose(range, &text, selected)
+            }
             Waiting::Unmark => self.editor.unmark(),
             Waiting::Delete(forward) => report(self.editor.delete(forward)).flatten(),
             Waiting::Emphasize(on) => report(self.editor.emphasize(on)).flatten(),
@@ -333,6 +418,7 @@ impl EditorView {
     pub(crate) fn moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.reveal = true;
         self.changed_mark = None;
+        self.taken = None;
         self.tools.close();
         window.notify_text_selection_changed(&self.focus);
         window.invalidate_character_coordinates();
@@ -350,7 +436,8 @@ impl EditorView {
     ) {
         self.converting = false;
         let text = text.replace("\r\n", "\n").replace('\r', "\n");
-        self.act(Waiting::Insert(range, text), window, cx);
+        let place = range.map_or(Place::Current, Place::At);
+        self.act(Waiting::Insert(place, text), window, cx);
     }
 
     pub(crate) fn compose(
@@ -362,8 +449,30 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) {
         self.converting = !text.is_empty();
-        let step = Waiting::Compose(range, text.to_owned(), selected);
+        let taken = self.taken.clone().filter(|_| range.is_none());
+        let taken = taken.filter(|_| self.waiting.is_empty());
+        let mut place = range.map_or(Place::Current, Place::At);
+        let mut dropped = None;
+        if let Some((range, _)) = taken {
+            if text.is_empty() {
+                dropped = Some(range);
+            } else if self.editor.marked().is_none() && self.still_taken() {
+                place = Place::At(range);
+            }
+        }
+        let step = Waiting::Compose(place, text.to_owned(), selected);
         self.act(step, window, cx);
+        // 先に入れた文字まで取り消したので、本文からも消す
+        if let Some(range) = dropped.filter(|_| self.still_taken()) {
+            self.act(Waiting::Insert(Place::At(range), String::new()), window, cx);
+        }
+    }
+
+    /// 先に入れた文字が、今もそのままあるか。
+    fn still_taken(&self) -> bool {
+        let document = self.editor.document();
+        let taken = self.taken.as_ref();
+        taken.is_some_and(|(range, text)| document.text_in(range.clone()) == *text)
     }
 
     pub(crate) fn delete(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
