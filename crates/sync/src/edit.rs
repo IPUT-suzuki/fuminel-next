@@ -57,12 +57,16 @@ pub fn edit(author: &mut impl Author, home: Home, edit: &Edit) -> Result<Pos, Er
         let first = if line == 0 { start.byte } else { 0 };
         let last = if para == end.para { end.byte } else { size };
         let wanted = marks.iter().filter(|(at, _)| *at == line);
-        let changes = restyle(
-            author,
-            para,
-            (!rewrites).then_some(first..last),
-            wanted.map(|(_, mark)| mark),
-        );
+        let paragraph = author.view().paragraph(para);
+        let shown = paragraph.and_then(|p| p.main.as_ref());
+        let before = &shown.ok_or(Error::Malformed)?.content;
+        let wanted = wanted.map(|(_, mark)| mark);
+        let after = if rewrites {
+            rewritten(before, first..last, wanted)
+        } else {
+            restyled(before, first..last, wanted)
+        };
+        let changes = changes(before, &after);
         if !changes.is_empty() {
             author.push(Op::Edit {
                 para,
@@ -74,38 +78,72 @@ pub fn edit(author: &mut impl Author, home: Home, edit: &Edit) -> Result<Pos, Er
     Ok(end)
 }
 
-/// 飾りを `wanted` にする変更。`clear` の範囲にかかる飾りは、先に外す。文字に合わない飾りは付けない。
-///
-/// 外す範囲が無ければ、今ある飾りに重なるものは付けない。
-fn restyle<'a>(
-    author: &impl Author,
-    para: ParaId,
-    clear: Option<Range<usize>>,
+/// 範囲にかかる飾りを `wanted` にしたもの。文字に合わない飾りは付けない。
+fn restyled<'a>(
+    before: &Content,
+    range: Range<usize>,
     wanted: impl Iterator<Item = &'a Mark>,
-) -> Vec<Change> {
-    let main = author.view().paragraph(para).and_then(|p| p.main.as_ref());
-    let Some(before) = main.map(|main| &*main.content) else {
-        return Vec::new();
-    };
+) -> Content {
     let mut after = before.clone();
-    let adds = clear.is_none();
-    let mut changes: Vec<_> = clear.map(Change::Unmark).into_iter().collect();
-    changes.extend(wanted.cloned().map(Change::Mark));
-    changes.retain(|change| {
+    let _ = after.change(&Change::Unmark(range));
+    for mark in wanted {
+        let _ = after.change(&Change::Mark(mark.clone()));
+    }
+    after
+}
+
+/// 範囲の文字を入れたあとに、`wanted` の飾りを足したもの。今ある飾りを縮めるか外すものは付けない。
+///
+/// 範囲の外の文字の飾りは減らさない。入れた文字の傍点は、`wanted` のとおりにする。
+fn rewritten<'a>(
+    before: &Content,
+    range: Range<usize>,
+    wanted: impl Iterator<Item = &'a Mark>,
+) -> Content {
+    let mut after = before.clone();
+    let _ = after.emphasize(range, false);
+    for mark in wanted {
         let mut next = after.clone();
-        let fits = next.change(change) && next != after;
-        // 目印は、重なっていてもつながるだけで、外れない
-        let replaces = matches!(change, Change::Mark(mark) if !mark.kind.is_anchor())
-            && next.marks.len() <= after.marks.len();
-        let keep = fits && !(adds && replaces);
-        if keep {
+        let fits = next.change(&Change::Mark(mark.clone()));
+        let covers = |old: &Mark| {
+            let inside = mark.range.start <= old.range.start && old.range.end <= mark.range.end;
+            old.kind == mark.kind && inside
+        };
+        let mut lost = after.marks.iter().filter(|old| !next.marks.contains(old));
+        // 目印は、重なっていてもつながるだけで、減らない
+        if fits && (mark.kind.is_anchor() || lost.all(covers)) {
             after = next;
         }
-        keep
-    });
-    if after == *before {
-        return Vec::new();
     }
+    after
+}
+
+/// 文字の同じ2つの中身の、飾りの違いを埋める変更。目印は外せない。
+fn changes(before: &Content, after: &Content) -> Vec<Change> {
+    let mut now = before.clone();
+    let mut changes = Vec::new();
+    let missing = |now: &Content| -> Vec<Change> {
+        let missing = after.marks.iter().filter(|mark| !now.marks.contains(mark));
+        missing.cloned().map(Change::Mark).collect()
+    };
+    let mut apply = |now: &mut Content, new: Vec<Change>| {
+        for change in new {
+            if now.change(&change) {
+                changes.push(change);
+            }
+        }
+    };
+    let new = missing(&now);
+    apply(&mut now, new);
+    let extra = now.marks.iter().filter(|mark| !after.marks.contains(mark));
+    let extra = extra.filter(|mark| !mark.kind.is_anchor());
+    let extra = extra
+        .map(|mark| Change::Unmark(mark.range.clone()))
+        .collect();
+    apply(&mut now, extra);
+    // 外したときに、重なっていたほかの飾りも外れている
+    let new = missing(&now);
+    apply(&mut now, new);
     changes
 }
 
