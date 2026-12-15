@@ -923,9 +923,10 @@ impl Editor {
         Ok((self.document.at(paragraph, byte), affinity))
     }
 
-    pub fn select_word(&mut self) -> Result<(), LayoutError> {
+    /// カーソルの所の単語を選ぶ。`boundaries` は、その段落の単語の切れ目（バイトの位置）。
+    pub fn select_word(&mut self, boundaries: Option<&[usize]>) -> Result<(), LayoutError> {
         let (index, byte) = self.document.locate(self.head);
-        if let Some(word) = self.layout(index)?.word(byte) {
+        if let Some(word) = self.layout(index)?.word(byte, boundaries) {
             self.select(self.document.at(index, word.start)..self.document.at(index, word.end));
         }
         Ok(())
