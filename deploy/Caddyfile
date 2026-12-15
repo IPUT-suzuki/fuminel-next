@@ -1,0 +1,27 @@
+{
+	admin off
+	auto_https off
+}
+
+:80 {
+	root * /srv
+
+	handle /healthz {
+		respond 200
+	}
+
+	handle {
+		header {
+			Content-Security-Policy "default-src 'none'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; font-src 'self'; connect-src 'self'; worker-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
+			X-Content-Type-Options nosniff
+			Referrer-Policy no-referrer
+			X-Robots-Tag "noindex, nofollow"
+			# 名前に版が入っていないので、毎回新しいかを確かめさせる
+			Cache-Control "private, no-cache"
+			-Server
+		}
+		file_server {
+			precompressed br gzip
+		}
+	}
+}

@@ -40,19 +40,9 @@ jobs:
       - name: 写しを読む鍵を用意する
         if: steps.changes.outputs.code == 'true'
         env:
-          GPUI_KEY: ${{ secrets.FUMINEL_GPUI_DEPLOY_KEY }}
-          JLREQ_KEY: ${{ secrets.FUMINEL_JLREQ_DEPLOY_KEY }}
-        run: |
-          umask 077
-          mkdir -p ~/.ssh
-          curl -fsS https://api.github.com/meta | jq -r '.ssh_keys[] | "github.com \(.)"' > ~/.ssh/known_hosts
-          add() {
-            printf '%s\n' "$2" > ~/.ssh/"$1"
-            printf 'Host %s\n  HostName github.com\n  HostKeyAlias github.com\n  User git\n  IdentityFile ~/.ssh/%s\n  IdentitiesOnly yes\n' "$1" "$1" >> ~/.ssh/config
-            git config --global url."ssh://git@$1/IPUT-suzuki/$1".insteadOf "https://github.com/IPUT-suzuki/$1"
-          }
-          add fuminel-gpui "$GPUI_KEY"
-          add fuminel-jlreq "$JLREQ_KEY"
+          FUMINEL_GPUI_DEPLOY_KEY: ${{ secrets.FUMINEL_GPUI_DEPLOY_KEY }}
+          FUMINEL_JLREQ_DEPLOY_KEY: ${{ secrets.FUMINEL_JLREQ_DEPLOY_KEY }}
+        run: ./scripts/private-deps.sh
 
       - run: rustup toolchain install
         if: steps.changes.outputs.code == 'true'
