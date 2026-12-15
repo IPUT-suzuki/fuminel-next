@@ -29,6 +29,7 @@
 | `spikes/crypto-bench/` | 暗号をブラウザで測る画面。捨てる前提 |
 | `spikes/font-split/` | 分けたフォントで組版と描画を比べる試作。捨てる前提 |
 | `tools/fonts/` | フォントを、先に読む分と後から読む分に分ける道具 |
+| `Dockerfile`・`deploy/` | dev のページの組み立てと配信。手順は `docs/operations.md` |
 | `assets/fonts/` | 同梱するフォントとライセンス |
 
 ## このプロジェクトだけの決まり
