@@ -10,7 +10,7 @@ use model::{Change, Content, Edit, ParaId, Pos, Version};
 use crate::{
     diff::{Side, hunks, shift},
     document::{Document, Paragraph, Shown, shown, utf16_to_byte},
-    history::{History, Kind, Source, Step},
+    history::{History, Kind, Restyled, Source, Step, Write, restyle},
     layout::{Metrics, ParagraphLayout, Span, Typesetter},
 };
 
@@ -48,6 +48,17 @@ struct Composing {
 enum Next {
     Compose(String, Option<Range<usize>>),
     Write(String, Kind),
+}
+
+/// 今の選択に付いている飾り。道具の見せ方を決めるのに使う。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Decorations {
+    /// 選んだ文字すべてに傍点が付いているか
+    pub emphasis: bool,
+    /// 選んだ文字にかかるルビの読み。前から順に並べる
+    pub rubies: Vec<String>,
+    /// 選んだ文字が1つの段落に収まり、ルビを付けられるか
+    pub takes_ruby: bool,
 }
 
 /// 本文の写しと、カーソル・選択・変換中の範囲・表示の位置。
@@ -509,6 +520,92 @@ impl Editor {
         Ok(self.replace(Some(range), "", kind))
     }
 
+    // --- 飾り ---
+
+    /// 今の選択に付いている飾り。何も選んでいないときと、変換の途中は、何も付いていないとする。
+    pub fn decorations(&mut self) -> Result<Decorations, LayoutError> {
+        let selected = self.selected()?;
+        let paragraphs = self.document.paragraphs();
+        let contents = || {
+            let places = selected.iter();
+            places.map(|(index, range)| (paragraphs[*index].content(), range))
+        };
+        let rubies = contents().flat_map(|(content, range)| content.rubies(range));
+        Ok(Decorations {
+            emphasis: !selected.is_empty()
+                && contents().all(|(content, range)| content.is_emphasized(range)),
+            rubies: rubies.map(str::to_owned).collect(),
+            takes_ruby: selected.len() == 1,
+        })
+    }
+
+    /// 選んだ文字に傍点を付けるか、外す。選択は変えない。
+    ///
+    /// 記録にする書き換えを返す。変わる所が無いときと、変換の途中は `None` を返す。
+    pub fn emphasize(&mut self, on: bool) -> Result<Option<Edit>, LayoutError> {
+        let selected = self.selected()?;
+        Ok(self.decorate(selected, |content, range| content.emphasize(range, on)))
+    }
+
+    /// 選んだ文字にルビを付けるか、読みを直す。読みが空なら外す。選択は変えない。
+    ///
+    /// 選んだ文字に一部でもかかるルビは、全体を1つのルビに直すか、全体を外す。段落をまたいで付けることは
+    /// できない。記録にする書き換えを返す。変わる所が無いときと、変換の途中は `None` を返す。
+    pub fn ruby(&mut self, reading: &str) -> Result<Option<Edit>, LayoutError> {
+        let reading = reading.replace(['\n', '\r'], "");
+        let reading = reading.trim();
+        let selected = self.selected()?;
+        if selected.len() > 1 && !reading.is_empty() {
+            return Ok(None);
+        }
+        Ok(self.decorate(selected, |content, range| content.set_ruby(range, reading)))
+    }
+
+    /// 選んだ文字の、段落の番号と範囲。1つの字として扱うまとまりの途中なら、境目まで広げる。
+    /// 変換の途中は空。
+    fn selected(&mut self) -> Result<Vec<(usize, Range<usize>)>, LayoutError> {
+        let Range { start, end } = self.selection();
+        if start == end || self.composing.is_some() {
+            return Ok(Vec::new());
+        }
+        let ((first, from), (last, to)) = (self.document.locate(start), self.document.locate(end));
+        let layout = self.layout(first)?;
+        let from = match layout.next_grapheme(from) {
+            Some(next) => layout.prev_grapheme(next).unwrap_or(0),
+            None => from,
+        };
+        let layout = self.layout(last)?;
+        let to = match layout.prev_grapheme(to) {
+            Some(previous) => layout.next_grapheme(previous).unwrap_or(to),
+            None => to,
+        };
+        let paragraphs = self.document.paragraphs()[first..=last].iter();
+        let places = paragraphs.zip(first..).map(|(paragraph, index)| {
+            let from = if index == first { from } else { 0 };
+            let length = paragraph.text().len();
+            (index, from..if index == last { to } else { length })
+        });
+        Ok(places.filter(|(_, range)| !range.is_empty()).collect())
+    }
+
+    fn decorate(
+        &mut self,
+        places: Vec<(usize, Range<usize>)>,
+        change: impl Fn(&mut Content, Range<usize>) -> bool,
+    ) -> Option<Edit> {
+        let after = places.into_iter().map(|(index, range)| {
+            let mut content = (**self.document.paragraphs()[index].content()).clone();
+            assert!(change(&mut content, range), "範囲は文字の境目にある");
+            (index, content)
+        });
+        let edit = restyle(&self.document, after.collect())?;
+        self.next = None;
+        (self.source, self.confirming) = (Source::Write(Kind::Other), false);
+        Some(edit)
+    }
+
+    // --- 元に戻す ---
+
     /// 自分の最後の書き換えを戻す。
     #[must_use = "記録にしないと、本文に入らない"]
     pub fn undo(&mut self) -> Option<Edit> {
@@ -539,9 +636,22 @@ impl Editor {
         let (last, to) = self.document.locate(edit.end);
         let start = self.document.flat(edit.start);
         let before = self.document.paragraphs()[first..=last].iter();
-        let before = before.map(|p| p.content().clone()).collect();
+        let before: Vec<_> = before.map(|p| p.content().clone()).collect();
+        let marks_only =
+            edit.marks.is_some() && self.document.text_in(edit.start..edit.end) == edit.text;
         if let Some((range, new)) = self.changed(&shown(body)) {
             self.put(range, new);
+        }
+        if marks_only {
+            let mut start = self.document.flat_start(first);
+            let mut places = Vec::new();
+            for (before, after) in before.iter().zip(&self.document.paragraphs()[first..]) {
+                places.extend(Restyled::new(before, after.content(), start));
+                start += after.text().len() + 1;
+            }
+            // 文字は変わらないので、選択とカーソルは動かさない
+            self.history.record(Step::Marks(places), self.source);
+            return None;
         }
         let kind = match self.source {
             Source::Write(kind) => kind,
@@ -552,7 +662,7 @@ impl Editor {
             edit.text,
             "打った文字は、指した所に入る"
         );
-        let step = Step {
+        let write = Write {
             range: start..self.document.flat(end),
             inserted: edit.text.clone(),
             before,
@@ -560,7 +670,7 @@ impl Editor {
             to,
             kind,
         };
-        self.history.record(step, self.source);
+        self.history.record(Step::Write(write), self.source);
         (self.anchor, self.head) = (end, end);
         self.affinity = Affinity::Upstream;
         self.goal = None;

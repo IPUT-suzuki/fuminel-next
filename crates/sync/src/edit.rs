@@ -47,7 +47,8 @@ pub fn edit(author: &mut impl Author, home: Home, edit: &Edit) -> Result<Pos, Er
         return replace(author, home, start, end, &edit.text);
     };
     check(author.view(), home, start, end)?;
-    if text_in(author, home, start, end)? != edit.text {
+    let rewrites = text_in(author, home, start, end)? != edit.text;
+    if rewrites {
         end = replace(author, home, start, end, &edit.text)?;
     }
     let paras = span(author, home, start.para, end.para)?;
@@ -56,7 +57,12 @@ pub fn edit(author: &mut impl Author, home: Home, edit: &Edit) -> Result<Pos, Er
         let first = if line == 0 { start.byte } else { 0 };
         let last = if para == end.para { end.byte } else { size };
         let wanted = marks.iter().filter(|(at, _)| *at == line);
-        let changes = restyle(author, para, first..last, wanted.map(|(_, mark)| mark));
+        let changes = restyle(
+            author,
+            para,
+            (!rewrites).then_some(first..last),
+            wanted.map(|(_, mark)| mark),
+        );
         if !changes.is_empty() {
             author.push(Op::Edit {
                 para,
@@ -68,11 +74,13 @@ pub fn edit(author: &mut impl Author, home: Home, edit: &Edit) -> Result<Pos, Er
     Ok(end)
 }
 
-/// 範囲にかかる飾りを `wanted` にする変更。文字に合わない飾りは付けない。
+/// 飾りを `wanted` にする変更。`clear` の範囲にかかる飾りは、先に外す。文字に合わない飾りは付けない。
+///
+/// 外す範囲が無ければ、今ある飾りに重なるものは付けない。
 fn restyle<'a>(
     author: &impl Author,
     para: ParaId,
-    range: Range<usize>,
+    clear: Option<Range<usize>>,
     wanted: impl Iterator<Item = &'a Mark>,
 ) -> Vec<Change> {
     let main = author.view().paragraph(para).and_then(|p| p.main.as_ref());
@@ -80,11 +88,20 @@ fn restyle<'a>(
         return Vec::new();
     };
     let mut after = before.clone();
-    let mut changes = vec![Change::Unmark(range)];
+    let adds = clear.is_none();
+    let mut changes: Vec<_> = clear.map(Change::Unmark).into_iter().collect();
     changes.extend(wanted.cloned().map(Change::Mark));
     changes.retain(|change| {
-        let old = after.clone();
-        after.change(change) && after != old
+        let mut next = after.clone();
+        let fits = next.change(change) && next != after;
+        // 目印は、重なっていてもつながるだけで、外れない
+        let replaces = matches!(change, Change::Mark(mark) if !mark.kind.is_anchor())
+            && next.marks.len() <= after.marks.len();
+        let keep = fits && !(adds && replaces);
+        if keep {
+            after = next;
+        }
+        keep
     });
     if after == *before {
         return Vec::new();

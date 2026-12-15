@@ -144,6 +144,28 @@ impl Page {
         self.record(edit);
     }
 
+    /// 選んだ文字に傍点を付けるか、外す。変わる所があれば `true` を返す。
+    pub fn dot(&mut self, on: bool) -> bool {
+        let edit = self.emphasize(on).unwrap();
+        self.restyled(edit)
+    }
+
+    /// 選んだ文字にルビを付けるか、外す。変わる所があれば `true` を返す。
+    pub fn read_as(&mut self, reading: &str) -> bool {
+        let edit = self.ruby(reading).unwrap();
+        self.restyled(edit)
+    }
+
+    /// 飾りの書き換えを記録にする。文字も選択も変わらない。
+    fn restyled(&mut self, edit: Option<Edit>) -> bool {
+        let found = edit.is_some();
+        let (text, selection, head) = (self.text(), self.selection(), self.head());
+        self.record(edit);
+        assert_eq!(self.text(), text);
+        assert_eq!((self.selection(), self.head()), (selection, head));
+        found
+    }
+
     pub fn undo_once(&mut self) -> bool {
         let edit = self.undo();
         let found = edit.is_some();
@@ -173,6 +195,7 @@ impl Page {
             };
             assert_eq!(paragraph.id(), id);
             assert_eq!(paragraph.content(), &main.content);
+            assert!(main.content.is_valid());
             count += 1;
         }
         assert!(shown.next().is_none(), "画面に出していない段落がある");
