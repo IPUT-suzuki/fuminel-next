@@ -1,0 +1,11 @@
+//! 画面から呼ぶ操作と、端末の機能の窓口。
+//!
+//! 今は、1つの作品を開く・書く・保存するだけ。時計とファイルには触らず、時刻は呼ぶ側が渡す。
+
+mod schedule;
+mod storage;
+mod work;
+
+pub use schedule::{IDLE, LONGEST, RETRY};
+pub use storage::{Event, Storage, StorageError};
+pub use work::{Access, Problem, Work, WriteError};

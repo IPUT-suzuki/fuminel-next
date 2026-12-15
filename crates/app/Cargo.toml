@@ -1,0 +1,13 @@
+[package]
+name = "app"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "画面から呼ぶ操作と、端末の機能の窓口"
+
+[dependencies]
+model = { path = "../model" }
+sync = { path = "../sync" }
+
+[lints]
+workspace = true

@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ja">
+  <meta charset="utf-8" />
+  <link rel="icon" href="data:," />
+  <title>強制終了の試験</title>
+  <script type="module">
+    import init, * as app from './harness.js'
+    import { check, write } from './write.js'
+    // 起動ごとに違う番号を付け、前の起動の知らせと混ざらないようにする
+    const round = new URLSearchParams(location.search).get('round')
+    const tell = (kind, value) => fetch(`/tell?${new URLSearchParams({ round, kind, value })}`, { method: 'POST' })
+    try {
+      await init()
+      await new Promise((opened) => {
+        window.changed = opened
+        app.open('./faulty-worker.js?rate=0.03', 'work', () => window.changed())
+      })
+      const found = check(app)
+      await tell('opened', found)
+      write(app, found, (count) => tell('saved', count))
+    } catch (error) {
+      tell('error', error)
+    }
+  </script>
+</html>
