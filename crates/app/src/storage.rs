@@ -11,14 +11,19 @@ pub trait Storage {
     fn save(&mut self, save: Save);
 
     /// 書く権利を手放す。[`Event::Asked`] への答えで、保存がすべて済んでから呼ばれる。
+    ///
+    /// 頼んだ所がもう諦めていて誰も受け取らなければ、取り戻して [`Event::Opened`] を返す。
     fn release(&mut self);
 
     /// 保存できないので書く権利を渡さない。[`Event::Asked`] への答え。
     fn refuse(&mut self);
 
     /// 書く権利を移すよう、持っている所に頼む。移ったら [`Event::Opened`] で中身を読み直す。
-    /// 移らなければ [`Event::TakeOverFailed`] を返す。
+    /// [`crate::TAKE_OVER`] の間に移らなければ [`Event::TakeOverFailed`] を返す。
     fn take_over(&mut self);
+
+    /// もう使わない。書く権利があれば手放す。このあとは何も呼ばれない。
+    fn close(&mut self);
 }
 
 #[derive(Clone, Debug)]
@@ -34,7 +39,7 @@ pub enum Event {
     },
     Saved,
     SaveFailed(StorageError),
-    /// 別の所が、書く権利を移すよう頼んでいる。
+    /// 別の所が、書く権利を移すよう頼んでいる。諦めたあとの頼みは届けない。
     Asked,
     TakeOverFailed(StorageError),
     /// 開けない、または動かなくなった。この窓口ではもう何もできない。

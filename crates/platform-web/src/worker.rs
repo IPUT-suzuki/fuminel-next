@@ -5,8 +5,8 @@
 
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
-use app::StorageError;
-use js_sys::Uint8Array;
+use app::{StorageError, TAKE_OVER};
+use js_sys::{Array, Uint8Array};
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
@@ -29,13 +29,13 @@ const FILES: [&str; 2] = ["a", "b"];
 const REOPEN: Duration = Duration::from_secs(1);
 /// 落ちた処理がファイルを手放すのを待つ時間。
 const HANDLES: Duration = Duration::from_secs(2);
-/// 書く権利を移すよう頼む間隔と回数。
+/// 書く権利を移すよう頼む間隔。
 const ASK_EVERY: Duration = Duration::from_secs(1);
-const ASKS: usize = 10;
 /// 読んでいる間に書き換わったときに、読み直す間隔と回数。
 const READ_AGAIN: Duration = Duration::from_millis(50);
 const READS: usize = 40;
 
+/// `[ASK, 諦める時刻]` の形で送る。
 const ASK: &str = "ask";
 const REFUSED: &str = "refused";
 const NO_ANSWER: &str = "no-answer";
@@ -82,9 +82,7 @@ pub fn run() {
 
     let target = desk.clone();
     let on_talk = Closure::<dyn FnMut(MessageEvent)>::new(move |event: MessageEvent| {
-        if let Some(talk) = event.data().as_string() {
-            target.heard(&talk);
-        }
+        target.heard(&event.data().unchecked_into());
     });
     let on_talk = on_talk.into_js_value();
     desk.channel.set_onmessage(Some(on_talk.unchecked_ref()));
@@ -110,12 +108,7 @@ impl Desk {
     async fn open(&self) -> Result<(), StorageError> {
         // 鍵より先に、置き場を使えるかを見る
         let directory = self.directory().await.map_err(unavailable)?;
-        let controller = AbortController::new().map_err(unavailable)?;
-        let waiting = controller.clone();
-        browser::after(REOPEN, move || {
-            waiting.abort_with_reason(&NO_ANSWER.into());
-        });
-        match self.lock(&controller).await {
+        match self.lock_soon().await {
             Ok(lock) => self.write_here(&directory, lock).await,
             Err(reason) if reason == NO_ANSWER => {
                 let body = read(&directory).await?;
@@ -129,6 +122,16 @@ impl Desk {
 
     async fn lock(&self, controller: &AbortController) -> Result<Lock, JsValue> {
         Lock::take(&format!("fuminel-work:{}", self.work), &controller.signal()).await
+    }
+
+    /// 鍵を [`REOPEN`] の間だけ待つ。取れなければ [`NO_ANSWER`] を返す。
+    async fn lock_soon(&self) -> Result<Lock, JsValue> {
+        let controller = AbortController::new()?;
+        let waiting = controller.clone();
+        browser::after(REOPEN, move || {
+            waiting.abort_with_reason(&NO_ANSWER.into());
+        });
+        self.lock(&controller).await
     }
 
     async fn directory(&self) -> Result<FileSystemDirectoryHandle, JsValue> {
@@ -160,6 +163,8 @@ impl Desk {
                 *self.writer.borrow_mut() = Some(Writer { slots, lock });
                 let writable = true;
                 self.reply(&Reply::Opened { writable, body });
+                // 取り戻している間に、移すよう頼み始めていたら、もう要らない
+                self.stop_taking(NO_ANSWER);
                 Ok(())
             }
             Err(error) => {
@@ -178,9 +183,11 @@ impl Desk {
                     // 次に取ったタブがすぐ開けるよう、鍵より先に閉じる
                     slots.into_files().iter().for_each(|file| file.0.close());
                     lock.release();
+                    let desk = self.clone();
+                    spawn_local(async move { desk.regain().await });
                 }
             }
-            Command::Refuse => self.tell(REFUSED),
+            Command::Refuse => self.tell(&Array::of1(&REFUSED.into())),
             Command::TakeOver => {
                 let desk = self.clone();
                 spawn_local(async move { desk.take_over().await });
@@ -197,15 +204,42 @@ impl Desk {
         self.reply(&result.map_or_else(Reply::SaveFailed, |()| Reply::Saved));
     }
 
-    fn tell(&self, talk: &str) {
-        let _ = self.channel.post_message(&talk.into());
+    /// 手放した鍵を、頼んだタブが受け取らなければ取り戻す。
+    ///
+    /// 頼んだタブは、こちらが手放すのと同時に諦めたり、閉じたりする。そのままだと、
+    /// 書けるタブが無くなる。鍵は頼んだ順に渡るので、待っているタブより先には取らない。
+    async fn regain(&self) {
+        if let Ok(lock) = self.lock_soon().await {
+            self.write_again(lock).await;
+        }
+    }
+
+    /// 始めに開いたあとで鍵を取ったので、書けるように開き直す。
+    async fn write_again(&self, lock: Lock) {
+        let opened = match self.directory().await {
+            Ok(directory) => self.write_here(&directory, lock).await,
+            Err(error) => {
+                lock.release();
+                Err(unavailable(error))
+            }
+        };
+        if let Err(error) = opened {
+            self.reply(&Reply::Stopped(error));
+        }
+    }
+
+    fn tell(&self, talk: &Array) {
+        let _ = self.channel.post_message(talk);
     }
 
     /// ほかのタブから届いた。
-    fn heard(&self, talk: &str) {
-        match talk {
-            ASK if self.writer.borrow().is_some() => self.reply(&Reply::Asked),
-            REFUSED => self.stop_taking(REFUSED),
+    fn heard(&self, talk: &Array) {
+        match talk.get(0).as_string().as_deref() {
+            Some(ASK) if self.writer.borrow().is_some() => {
+                let until = talk.get(1).as_f64().unwrap_or_default();
+                self.reply(&Reply::Asked { until });
+            }
+            Some(REFUSED) => self.stop_taking(REFUSED),
             _ => {}
         }
     }
@@ -227,11 +261,13 @@ impl Desk {
         let own = controller.clone();
         spawn_local(async move {
             // 相手が開いている途中だと届かないので、繰り返す
-            for _ in 0..ASKS {
+            let until = js_sys::Date::now() + TAKE_OVER.as_secs_f64() * 1000.;
+            let talk = Array::of2(&ASK.into(), &until.into());
+            for _ in 0..TAKE_OVER.div_duration_f64(ASK_EVERY) as usize {
                 if desk.taking.borrow().as_ref() != Some(&own) {
                     return;
                 }
-                desk.tell(ASK);
+                desk.tell(&talk);
                 sleep(ASK_EVERY).await;
             }
             if desk.taking.borrow().as_ref() == Some(&own) {
@@ -239,7 +275,10 @@ impl Desk {
             }
         });
         let lock = self.lock(&controller).await;
-        self.taking.take();
+        // やめたあとに頼み直していたら、そちらは残す
+        self.taking
+            .borrow_mut()
+            .take_if(|taking| *taking == controller);
         let lock = match lock {
             Ok(lock) => lock,
             Err(reason) => {
@@ -251,16 +290,7 @@ impl Desk {
                 return self.reply(&Reply::TakeOverFailed(error));
             }
         };
-        let opened = match self.directory().await {
-            Ok(directory) => self.write_here(&directory, lock).await,
-            Err(error) => {
-                lock.release();
-                Err(unavailable(error))
-            }
-        };
-        if let Err(error) = opened {
-            self.reply(&Reply::Stopped(error));
-        }
+        self.write_again(lock).await;
     }
 }
 

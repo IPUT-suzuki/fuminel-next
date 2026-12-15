@@ -29,7 +29,8 @@ struct Inner {
 impl Session {
     /// `worker_url` は `web/worker.js` を置いた場所。`work` は作品の名前で、置き場のフォルダになる。
     ///
-    /// 開き終わったとき、保存が済んだとき、書けるかどうかが変わったときに `changed` を呼ぶ。
+    /// 開き終わったとき、保存が済んだとき、書けるかどうかや知らせることが変わったときに
+    /// `changed` を呼ぶ。
     pub fn open(
         worker_url: &str,
         work: &str,
@@ -49,12 +50,13 @@ impl Session {
                 }
             });
             Inner {
-                work: RefCell::new(Work::new(storage, device)),
+                work: RefCell::new(Work::new(storage, device, browser::clock())),
                 waking: Cell::new(None),
                 changed: Box::new(changed),
                 leaving: save_when_leaving(weak),
             }
         });
+        inner.wake();
         Ok(Self(inner))
     }
 
@@ -88,8 +90,13 @@ impl Inner {
             if inner.waking.get() == Some(at) {
                 inner.waking.set(None);
             }
+            let shown = |work: &Work<WebStorage>| (work.access(), work.problem().cloned());
+            let before = shown(&inner.work.borrow());
             inner.work.borrow_mut().tick(browser::clock());
             inner.wake();
+            if before != shown(&inner.work.borrow()) {
+                (inner.changed)();
+            }
         });
     }
 }
@@ -139,6 +146,6 @@ fn save_when_leaving(inner: &Weak<Inner>) -> Vec<Listener> {
 
 fn save_now(target: &Weak<Inner>) {
     if let Some(inner) = target.upgrade() {
-        inner.work.borrow_mut().save_now();
+        inner.work.borrow_mut().save_now(browser::clock());
     }
 }

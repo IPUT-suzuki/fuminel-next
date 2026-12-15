@@ -25,7 +25,10 @@ pub enum Reply {
     },
     Saved,
     SaveFailed(StorageError),
-    Asked,
+    Asked {
+        /// 頼んだタブが諦める時刻（`Date.now()`）
+        until: f64,
+    },
     TakeOverFailed(StorageError),
     Stopped(StorageError),
 }
@@ -109,7 +112,7 @@ impl Reply {
             }
             Self::Saved => Packet::new("saved"),
             Self::SaveFailed(error) => Packet::new("save-failed").error(error),
-            Self::Asked => Packet::new("asked"),
+            Self::Asked { until } => Packet::new("asked").value(*until),
             Self::TakeOverFailed(error) => Packet::new("take-over-failed").error(error),
             Self::Stopped(error) => Packet::new("stopped").error(error),
         }
@@ -132,7 +135,8 @@ impl Reply {
             }
             "saved" => Event::Saved,
             "save-failed" => Event::SaveFailed(error(message)?),
-            "asked" => Event::Asked,
+            // 画面の処理が止まっていた間に、頼んだタブが諦めていることがある
+            "asked" if js_sys::Date::now() < message.get(1).as_f64()? => Event::Asked,
             "take-over-failed" => Event::TakeOverFailed(error(message)?),
             "stopped" => Event::Stopped(error(message)?),
             _ => return None,

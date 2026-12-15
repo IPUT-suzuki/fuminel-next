@@ -42,11 +42,8 @@ impl WebStorage {
                 }
             })
         };
-        let worker = self.worker.clone();
         // 裏の処理を読めなかったときと、中で止まったとき
         let on_error = Closure::new(move |event: web_sys::Event| {
-            // 鍵を持ったまま残さない
-            worker.terminate();
             let event = event.dyn_into::<web_sys::ErrorEvent>().ok();
             let text = event.map(|event| event.message()).unwrap_or_default();
             let text = format!("保存の処理が止まった {text}");
@@ -91,12 +88,17 @@ impl Storage for WebStorage {
     fn take_over(&mut self) {
         self.send(&Command::TakeOver);
     }
+
+    /// 裏の処理が止まったあとでも、終わらせないと鍵を持ったまま残る。
+    fn close(&mut self) {
+        self.worker.set_onmessage(None);
+        self.worker.set_onerror(None);
+        self.worker.terminate();
+    }
 }
 
 impl Drop for WebStorage {
     fn drop(&mut self) {
-        self.worker.set_onmessage(None);
-        self.worker.set_onerror(None);
-        self.worker.terminate();
+        self.close();
     }
 }

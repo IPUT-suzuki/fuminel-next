@@ -2,7 +2,7 @@
 
 use std::{cell::RefCell, mem, rc::Rc, time::Duration};
 
-use app::{Access, Event, Problem, Storage, StorageError, Work, WriteError};
+use app::{ANSWER, Access, Event, Problem, Storage, StorageError, TAKE_OVER, Work, WriteError};
 use model::{Content, Home, Kind, NodeId, Op, Order, ParaId, Part, Place};
 use sync::{Pos, Save, Stored};
 
@@ -12,6 +12,7 @@ struct Calls {
     released: usize,
     refused: usize,
     taken: usize,
+    closed: usize,
 }
 
 /// 呼ばれたことを覚えるだけの窓口。
@@ -30,6 +31,9 @@ impl Storage for Fake {
     }
     fn take_over(&mut self) {
         self.0.borrow_mut().taken += 1;
+    }
+    fn close(&mut self) {
+        self.0.borrow_mut().closed += 1;
     }
 }
 
@@ -63,7 +67,7 @@ impl Desk {
     fn new() -> Self {
         let fake = Fake::default();
         let calls = fake.0.clone();
-        let mut work = Work::new(fake, 1);
+        let mut work = Work::new(fake, 1, ms(0));
         work.handle(opened(true, None), ms(0));
         let place = Place {
             parent: None,
@@ -84,7 +88,7 @@ impl Desk {
             home,
             para,
         };
-        desk.work.save_now();
+        desk.work.save_now(ms(0));
         desk.finish(0);
         assert!(desk.work.is_saved());
         desk
@@ -133,7 +137,7 @@ impl Desk {
 
     /// 保存したファイルだけを見て開き直した中身。
     fn on_disk(&self) -> String {
-        let mut work = Work::new(Fake::default(), 9);
+        let mut work = Work::new(Fake::default(), 9, ms(0));
         work.handle(opened(true, Some(&self.file)), ms(0));
         shown(&work, self.para)
     }
@@ -156,9 +160,9 @@ fn saves_half_a_second_after_the_last_key() {
     desk.work.tick(ms(1800));
     assert_eq!(desk.started(), 1);
     assert!(!desk.work.is_saved(), "書き終えるまでは保存済みにしない");
-    assert_eq!(desk.work.wake_at(), None);
     desk.finish(1810);
     assert!(desk.work.is_saved());
+    assert_eq!(desk.work.wake_at(), None);
     assert_eq!(desk.on_disk(), "あい");
 }
 
@@ -183,9 +187,6 @@ fn text_typed_during_a_save_keeps_its_own_time() {
     desk.type_in("前", 1000);
     desk.work.tick(ms(1500));
     desk.type_in("後", 1600);
-    // 画面が隠れても、書いている間は2つめを始めず、忘れもしない
-    desk.work.save_now();
-    assert_eq!(desk.started(), 1);
     desk.finish(1700);
     assert!(!desk.work.is_saved());
     assert_eq!(desk.on_disk(), "前");
@@ -264,7 +265,7 @@ fn a_reader_takes_over_and_reads_again() {
     let before = desk.file.clone();
     let fake = Fake::default();
     let calls = fake.0.clone();
-    let mut reader = Work::new(fake, 1);
+    let mut reader = Work::new(fake, 1, ms(0));
     reader.handle(opened(false, Some(&before)), ms(0));
     assert_eq!(reader.access(), Access::ReadOnly);
     let start = Pos {
@@ -273,10 +274,10 @@ fn a_reader_takes_over_and_reads_again() {
     };
     let refused = reader.replace(desk.home, start, start, "×", ms(0));
     assert_eq!(refused, Err(WriteError::NotWriting));
-    reader.save_now();
+    reader.save_now(ms(0));
     assert!(calls.borrow().saves.is_empty(), "読むだけなら保存しない");
 
-    reader.take_over();
+    reader.take_over(ms(0));
     reader.handle(Event::TakeOverFailed(StorageError::NoAnswer), ms(1));
     assert_eq!(reader.access(), Access::ReadOnly);
     let problem = Problem::TakeOver(StorageError::NoAnswer);
@@ -285,7 +286,7 @@ fn a_reader_takes_over_and_reads_again() {
     desk.type_in("後から", 1000);
     desk.work.handle(Event::Asked, ms(1100));
     desk.finish(1200);
-    reader.take_over();
+    reader.take_over(ms(0));
     assert_eq!(reader.problem(), None);
     assert_eq!(calls.borrow().taken, 2);
     reader.handle(opened(true, Some(&desk.file)), ms(2));
@@ -310,23 +311,206 @@ fn text_on_screen_survives_a_storage_that_stops_or_loses_the_file() {
     desk.type_in("手元", 1000);
     desk.work.handle(Event::Asked, ms(1100));
     desk.finish(1200);
-    desk.work.take_over();
+    desk.work.take_over(ms(0));
     desk.work.handle(opened(true, None), ms(1300));
     let problem = Problem::Stopped(StorageError::Gone);
     assert_eq!(desk.work.problem(), Some(&problem));
     assert_eq!(desk.shown(), "手元");
+    assert!(!desk.work.is_saved(), "もう画面にしか無い");
 }
 
 #[test]
 fn a_broken_file_is_reported_and_left_alone() {
     let fake = Fake::default();
     let calls = fake.0.clone();
-    let mut work = Work::new(fake, 1);
+    let mut work = Work::new(fake, 1, ms(0));
     work.handle(opened(true, Some(b"broken")), ms(0));
     let error = StorageError::Data(sync::Error::Malformed);
     assert_eq!(work.problem(), Some(&Problem::Stopped(error)));
     assert!(work.view().is_none());
-    work.save_now();
+    work.save_now(ms(0));
     let calls = calls.borrow();
-    assert_eq!((calls.saves.len(), calls.released), (0, 1));
+    assert_eq!((calls.saves.len(), calls.closed), (0, 1));
+    assert!(!work.is_saved());
+}
+
+/// 隠れたタブは次の時刻に起きられないことがあるので、書き終えてすぐに続ける。
+#[test]
+fn a_save_asked_for_during_a_save_follows_at_once() {
+    let mut desk = Desk::new();
+    desk.type_in("前", 1000);
+    desk.work.tick(ms(1500));
+    desk.type_in("後", 1600);
+    desk.work.save_now(ms(1610));
+    desk.type_in("末", 1620);
+    assert_eq!(desk.started(), 1, "2つを同時に始めない");
+    desk.finish(1700);
+    assert_eq!(desk.started(), 1);
+    desk.finish(1710);
+    assert_eq!(desk.on_disk(), "前後末");
+    assert!(desk.work.is_saved());
+
+    // 頼みは1回で使いきる
+    desk.type_in("次", 2000);
+    desk.work.tick(ms(2500));
+    desk.type_in("々", 2510);
+    desk.finish(2520);
+    assert_eq!(desk.started(), 0);
+    assert_eq!(desk.work.wake_at(), Some(ms(3010)));
+}
+
+#[test]
+fn an_answer_that_does_not_come_is_reported_until_it_comes() {
+    // 開く
+    let fake = Fake::default();
+    let mut work = Work::new(fake, 1, ms(5000));
+    assert_eq!(work.wake_at(), Some(ms(5000) + ANSWER));
+    work.tick(ms(4999) + ANSWER);
+    assert_eq!(work.problem(), None);
+    work.tick(ms(5000) + ANSWER);
+    assert_eq!(work.problem(), Some(&Problem::NoAnswer));
+    assert_eq!(work.wake_at(), None);
+    work.handle(opened(true, None), ms(30_000));
+    assert_eq!(work.problem(), None);
+    assert_eq!(work.access(), Access::Writing);
+
+    // 保存する。待つ間も書ける
+    let mut desk = Desk::new();
+    desk.type_in("一", 1000);
+    desk.work.tick(ms(1500));
+    desk.type_in("二", 1600);
+    desk.work.tick(ms(1500) + ANSWER);
+    assert_eq!(desk.work.problem(), Some(&Problem::NoAnswer));
+    desk.type_in("三", 20_000);
+    assert!(!desk.work.is_saved());
+    desk.finish(30_000);
+    assert_eq!(desk.work.problem(), None);
+    desk.finish(30_010);
+    assert_eq!(desk.on_disk(), "一二三");
+    assert!(desk.work.is_saved());
+
+    // 編集を移してもらう
+    desk.work.handle(Event::Asked, ms(30_020));
+    desk.work.take_over(ms(40_000));
+    let by = ms(40_000) + TAKE_OVER + ANSWER;
+    assert_eq!(desk.work.wake_at(), Some(by));
+    desk.work.tick(by);
+    assert_eq!(desk.work.problem(), Some(&Problem::NoAnswer));
+    desk.work.handle(opened(true, Some(&desk.file)), by);
+    assert_eq!(desk.work.problem(), None);
+    assert_eq!(desk.work.access(), Access::Writing);
+}
+
+/// 保存の答えが来ないまま、書けなくなったタブだけが残らないようにする。
+#[test]
+fn editing_comes_back_when_the_last_save_gets_no_answer() {
+    let mut desk = Desk::new();
+    desk.type_in("一", 1000);
+    desk.work.handle(Event::Asked, ms(1100));
+    desk.work.tick(ms(1100) + ANSWER);
+    assert_eq!(desk.calls.borrow().refused, 1);
+    assert_eq!(desk.work.access(), Access::Writing);
+    desk.type_in("二", 12_000);
+    desk.finish(13_000);
+    desk.finish(13_010);
+    assert_eq!(desk.calls.borrow().released, 0);
+    assert_eq!(desk.on_disk(), "一二");
+}
+
+/// 手放した権利を誰も受け取らなければ、元の所が書き続ける。
+#[test]
+fn editing_comes_back_when_nobody_takes_it() {
+    let mut desk = Desk::new();
+    desk.type_in("一", 1000);
+    desk.work.handle(Event::Asked, ms(1100));
+    desk.finish(1200);
+    assert_eq!(desk.work.access(), Access::ReadOnly);
+    desk.work.handle(opened(true, Some(&desk.file)), ms(1300));
+    desk.type_in("二", 1400);
+    desk.work.tick(ms(1900));
+    desk.finish(1910);
+    assert_eq!(desk.on_disk(), "一二");
+}
+
+/// 止まったときに「保存済み」と言えるのは、端末に残ったと分かっているときだけ。
+#[test]
+fn saved_is_claimed_after_a_stop_only_when_known() {
+    let stopped = |event: Event| {
+        let mut desk = Desk::new();
+        desk.type_in("手元", 1000);
+        desk.work.handle(Event::Asked, ms(1100));
+        desk.finish(1200);
+        desk.work.take_over(ms(1300));
+        desk.work.handle(event, ms(1400));
+        assert_eq!(desk.work.access(), Access::Stopped);
+        assert_eq!(desk.calls.borrow().closed, 1);
+        // 遅れて届いたものでは動かない
+        desk.work.handle(opened(true, Some(&desk.file)), ms(1500));
+        assert_eq!(desk.work.access(), Access::Stopped);
+        assert_eq!(desk.shown(), "手元");
+        desk.work.is_saved()
+    };
+    let damaged = || StorageError::Data(sync::Error::Malformed);
+    assert!(!stopped(opened(true, None)), "無くなっている");
+    assert!(!stopped(opened(true, Some(b"broken"))), "壊れている");
+    assert!(!stopped(Event::Stopped(damaged())), "壊れている");
+    let other = StorageError::Other("止まった".to_owned());
+    assert!(stopped(Event::Stopped(other.clone())), "残ったと聞いている");
+
+    // 一度も開けていない
+    let mut work = Work::new(Fake::default(), 1, ms(0));
+    work.handle(Event::Stopped(other), ms(1));
+    assert!(!work.is_saved());
+}
+
+/// でたらめな順で出来事が起きても、保存済みと言ったもの・手放したものは端末に残っている。
+#[test]
+fn random_events_never_lose_text() {
+    for seed in 1..=300u64 {
+        let mut random = seed * 7919 + 1;
+        let mut below = |limit: u64| {
+            random ^= random << 13;
+            random ^= random >> 7;
+            random ^= random << 17;
+            (random >> 11) % limit
+        };
+        let mut desk = Desk::new();
+        let (mut now, mut released) = (10, 0);
+        for step in 0..400 {
+            now += if below(40) == 0 { 11_000 } else { below(900) };
+            let busy = desk.started() > 0;
+            match below(9) {
+                0 | 1 => {
+                    let written = desk.try_type("字", now);
+                    let writing = desk.work.access() == Access::Writing;
+                    assert_eq!(written.is_ok(), writing);
+                }
+                2 | 3 => desk.work.tick(ms(now)),
+                4 if busy => desk.finish(now),
+                5 if busy => desk.fail(now),
+                6 => desk.work.handle(Event::Asked, ms(now)),
+                7 => desk.work.save_now(ms(now)),
+                8 if desk.work.access() == Access::ReadOnly => {
+                    desk.work.take_over(ms(now));
+                    desk.work.handle(opened(true, Some(&desk.file)), ms(now));
+                }
+                _ => {}
+            }
+            let place = format!("{seed}の{step}回目");
+            let (access, busy) = (desk.work.access(), desk.started() > 0);
+            let now_released = desk.calls.borrow().released;
+            if desk.work.is_saved() || now_released > released {
+                assert_eq!(desk.on_disk(), desk.shown(), "{place}");
+            }
+            released = now_released;
+            assert!(desk.started() <= 1, "{place}：2つを同時に保存している");
+            if access == Access::Writing && !busy && !desk.work.is_saved() {
+                assert!(desk.work.wake_at().is_some(), "{place}：保存を忘れている");
+            }
+            assert!(
+                access != Access::HandingOver || busy,
+                "{place}：移し終わらない"
+            );
+        }
+    }
 }

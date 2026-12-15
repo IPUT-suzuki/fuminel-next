@@ -3,7 +3,7 @@ use std::time::Duration;
 use model::{Content, DeviceId, Home, Op, OpId, ParaId, State};
 use sync::{Pos, Replica};
 
-use crate::{Event, Storage, StorageError, schedule::Schedule};
+use crate::{ANSWER, Event, Storage, StorageError, TAKE_OVER, schedule::Schedule};
 
 /// 開いている1つの作品。
 ///
@@ -17,7 +17,11 @@ pub struct Work<S> {
     access: Access,
     schedule: Schedule,
     saving: bool,
-    /// 保存したものを読んだか、保存したことがある
+    /// 書いている間に、すぐ保存するよう頼まれた
+    hurry: bool,
+    /// 窓口の答えを待つ期限。過ぎたら知らせるだけで、答えは待ち続ける
+    answer_by: Option<Duration>,
+    /// 保存したものを読んだか、保存したことがある。無くなったか壊れたと分かったら偽に戻す
     on_disk: bool,
     problem: Option<Problem>,
 }
@@ -44,6 +48,8 @@ pub enum Problem {
     Save(StorageError),
     /// 編集を移せなかった
     TakeOver(StorageError),
+    /// 開く・保存する・移す頼みに、窓口が答えない。答えが届いたら消える
+    NoAnswer,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -55,7 +61,7 @@ pub enum WriteError {
 
 impl<S: Storage> Work<S> {
     /// `storage` は開き始めていて、結果が [`Event::Opened`] か [`Event::Stopped`] で届く。
-    pub fn new(storage: S, device: DeviceId) -> Self {
+    pub fn new(storage: S, device: DeviceId, now: Duration) -> Self {
         Self {
             storage,
             device,
@@ -63,6 +69,8 @@ impl<S: Storage> Work<S> {
             access: Access::Opening,
             schedule: Schedule::default(),
             saving: false,
+            hurry: false,
+            answer_by: Some(now + ANSWER),
             on_disk: false,
             problem: None,
         }
@@ -83,11 +91,15 @@ impl<S: Storage> Work<S> {
         self.problem.as_ref()
     }
 
-    /// ここで書いたものが、すべて端末に残っているか。
+    /// ここで書いたものが、すべて端末に残っているか。残っていると言えないときは偽。
     pub fn is_saved(&self) -> bool {
-        // 読むだけの新しい作品は、まだファイルが無いだけで、失うものは無い
-        let reading = matches!(self.access, Access::ReadOnly | Access::TakingOver);
-        reading || !self.saving && !self.has_unsaved()
+        let written = !self.saving && !self.has_unsaved();
+        match self.access {
+            // 読むだけの新しい作品は、まだファイルが無いだけで、失うものは無い
+            Access::ReadOnly | Access::TakingOver => true,
+            Access::Stopped => self.on_disk && written,
+            Access::Opening | Access::Writing | Access::HandingOver => written,
+        }
     }
 
     fn has_unsaved(&self) -> bool {
@@ -142,32 +154,51 @@ impl<S: Storage> Work<S> {
 
     /// 次に [`Self::tick`] を呼ぶ時刻。
     pub fn wake_at(&self) -> Option<Duration> {
+        self.save_at().into_iter().chain(self.answer_by).min()
+    }
+
+    fn save_at(&self) -> Option<Duration> {
         let waiting = self.access == Access::Writing && !self.saving;
         self.schedule.due().filter(|_| waiting)
     }
 
     pub fn tick(&mut self, now: Duration) {
-        if self.wake_at().is_some_and(|due| due <= now) {
-            self.save();
+        if self.answer_by.is_some_and(|by| by <= now) {
+            self.answer_by = None;
+            self.problem = Some(Problem::NoAnswer);
+            // 頼んだ所はもう諦めている。書けないまま待たせない
+            if self.access == Access::HandingOver {
+                self.storage.refuse();
+                self.access = Access::Writing;
+            }
+        }
+        if self.save_at().is_some_and(|due| due <= now) {
+            self.save(now);
         }
     }
 
     /// 時刻を待たずに保存する。画面が隠れるときや、閉じるときに呼ぶ。
-    pub fn save_now(&mut self) {
+    ///
+    /// 書いている途中なら、書き終えてすぐに続きを保存する。隠れたタブでは、次の時刻に
+    /// 起きられるとは限らない。
+    pub fn save_now(&mut self, now: Duration) {
         if self.access == Access::Writing {
-            self.save();
+            self.hurry = self.saving;
+            self.save(now);
         }
     }
 
-    fn save(&mut self) {
+    fn save(&mut self, now: Duration) {
         // 書いている間に打った分の時刻を、消さずに残す
         if self.saving {
             return;
         }
         let save = self.replica.as_mut().and_then(Replica::to_save);
         self.schedule.started();
+        self.hurry = false;
         if let Some(save) = save {
             self.saving = true;
+            self.answer_by = Some(now + ANSWER);
             self.storage.save(save);
         }
     }
@@ -175,18 +206,20 @@ impl<S: Storage> Work<S> {
     // --- 別の所と、編集を移す ---
 
     /// 読むだけで開いているとき、ここで書けるようにする。
-    pub fn take_over(&mut self) {
+    pub fn take_over(&mut self, now: Duration) {
         if self.access == Access::ReadOnly {
             self.access = Access::TakingOver;
             self.problem = None;
+            // 相手を待つ時間に、開く時間を足す
+            self.answer_by = Some(now + TAKE_OVER + ANSWER);
             self.storage.take_over();
         }
     }
 
     /// 残りをすべて保存してから手放す。
-    fn hand_over(&mut self) {
+    fn hand_over(&mut self, now: Duration) {
         if self.saving || self.has_unsaved() {
-            self.save();
+            self.save(now);
         } else {
             self.storage.release();
             self.access = Access::ReadOnly;
@@ -197,6 +230,9 @@ impl<S: Storage> Work<S> {
 
     /// [`Event::Asked`] を渡すと、すぐに書けなくなる。変換の途中なら、画面は確定してから渡す。
     pub fn handle(&mut self, event: Event, now: Duration) {
+        if self.access == Access::Stopped {
+            return;
+        }
         match event {
             Event::Opened {
                 writable,
@@ -207,13 +243,16 @@ impl<S: Storage> Work<S> {
                 if !std::mem::take(&mut self.saving) {
                     return;
                 }
+                self.answer_by = None;
                 self.on_disk = true;
                 if let Some(replica) = &mut self.replica {
                     replica.saved();
                 }
                 self.problem = None;
                 if self.access == Access::HandingOver {
-                    self.hand_over();
+                    self.hand_over(now);
+                } else if self.hurry {
+                    self.save(now);
                 } else {
                     self.tick(now);
                 }
@@ -232,11 +271,12 @@ impl<S: Storage> Work<S> {
             Event::Asked => {
                 if self.access == Access::Writing {
                     self.access = Access::HandingOver;
-                    self.hand_over();
+                    self.hand_over(now);
                 }
             }
             Event::TakeOverFailed(error) => {
                 if self.access == Access::TakingOver {
+                    self.answer_by = None;
                     self.access = Access::ReadOnly;
                     self.problem = Some(Problem::TakeOver(error));
                 }
@@ -259,6 +299,7 @@ impl<S: Storage> Work<S> {
         };
         match replica {
             Ok(replica) => {
+                self.answer_by = None;
                 self.on_disk |= !replica.has_unsaved();
                 self.replica = Some(replica);
                 self.problem = None;
@@ -272,17 +313,15 @@ impl<S: Storage> Work<S> {
                     self.schedule.edited(now);
                 }
             }
-            Err(error) => {
-                if writable {
-                    self.storage.release();
-                }
-                self.stop(error);
-            }
+            Err(error) => self.stop(error),
         }
     }
 
     fn save_failed(&mut self) -> bool {
         let saving = std::mem::take(&mut self.saving);
+        if saving {
+            self.answer_by = None;
+        }
         if let Some(replica) = self.replica.as_mut().filter(|_| saving) {
             replica.save_failed();
         }
@@ -290,7 +329,12 @@ impl<S: Storage> Work<S> {
     }
 
     fn stop(&mut self, error: StorageError) {
+        self.storage.close();
         self.access = Access::Stopped;
+        self.answer_by = None;
+        if matches!(error, StorageError::Gone | StorageError::Data(_)) {
+            self.on_disk = false;
+        }
         self.problem = Some(Problem::Stopped(error));
     }
 }

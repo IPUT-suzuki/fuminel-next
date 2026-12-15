@@ -144,10 +144,10 @@ pub fn fill(letters: usize, step: usize) {
 
 #[wasm_bindgen]
 pub fn save_now() {
-    with(|session| session.update(|work, _| work.save_now()));
+    with(|session| session.update(|work, now| work.save_now(now)));
 }
 
 #[wasm_bindgen]
 pub fn take_over() {
-    with(|session| session.update(|work, _| work.take_over()));
+    with(|session| session.update(|work, now| work.take_over(now)));
 }

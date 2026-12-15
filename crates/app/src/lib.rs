@@ -6,6 +6,6 @@ mod schedule;
 mod storage;
 mod work;
 
-pub use schedule::{IDLE, LONGEST, RETRY};
+pub use schedule::{ANSWER, IDLE, LONGEST, RETRY, TAKE_OVER};
 pub use storage::{Event, Storage, StorageError};
 pub use work::{Access, Problem, Work, WriteError};

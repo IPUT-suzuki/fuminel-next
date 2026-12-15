@@ -193,18 +193,53 @@ await check('書いていたタブが閉じたら、残りのタブが引き継�
   assert.equal(await text(reader), '閉じる前')
 })
 
-await check('前のタブが答えなければ、奪わずに知らせる', async (work) => {
-  const writer = await open(context, url, { work })
-  const reader = await open(context, url, { work })
-  // 画面の処理が止まったままのタブ
-  const stuck = writer.evaluate(() => {
+// 画面の処理を、ms の間だけ止める
+const freeze = (page, ms) =>
+  page.evaluate((ms) => {
     const start = performance.now()
-    while (performance.now() - start < 14_000);
-  })
+    while (performance.now() - start < ms);
+  }, ms)
+
+await check('前のタブが答えなければ、奪わずに知らせ、前のタブは書き続けられる', async (work) => {
+  const writer = await open(context, url, { work })
+  await type(writer, '前')
+  const reader = await open(context, url, { work })
+  const stuck = freeze(writer, 12_000)
   await takeOver(reader)
-  await reader.waitForFunction(() => window.app.state()[0] === 'read-only')
+  await until(reader, 'read-only')
   assert.equal((await state(reader)).problem, 'TakeOver(NoAnswer)')
   await stuck
+  // 止まっている間に溜まった古い頼みでは、手放さない
+  for (let count = 0; count < 20; count++) {
+    assert.ok(await type(writer, '後'), '前のタブが書けなくなった')
+    await writer.waitForTimeout(50)
+  }
+  await saved(writer)
+  assert.equal((await state(reader)).access, 'read-only')
+})
+
+await check('頼んだタブがすぐに閉じても、前のタブは書き続けられる', async (work) => {
+  const writer = await open(context, url, { work })
+  await saved(writer)
+  let returned = 0
+  let whole = ''
+  for (let round = 0; round < 40; round++) {
+    await type(writer, '字')
+    whole += '字'
+    const reader = await open(context, url, { work })
+    await writer.evaluate(() => {
+      window.lost = 0
+      window.changed = () => window.app.state()[0] !== 'writing' && (window.lost = 1)
+    })
+    await takeOver(reader)
+    await reader.waitForTimeout(Math.random() * 40)
+    await reader.close()
+    await until(writer, 'writing')
+    returned += await writer.evaluate(() => window.lost)
+    assert.equal(await text(writer), whole)
+  }
+  assert.ok(returned > 5, `手放していない：${returned}`)
+  return `40回のうち、手放してから戻ったもの ${returned}回`
 })
 
 await check('前のタブが保存できなければ、移さずに知らせ、書き続けられる', async (work) => {
@@ -327,6 +362,42 @@ await check('裏の処理を読めない、または途中で止まったら知�
   const next = await open(context, url, { work })
   assert.equal((await state(next)).access, 'writing')
   return problem
+})
+
+await check('裏の処理が答えなければ知らせ、答えが届いたら元に戻る', async (work) => {
+  const page = await context.newPage()
+  await page.goto(`${url}/?${new URLSearchParams({ work, worker: './faulty-worker.js?wait=12000' })}`)
+  await page.waitForFunction(() => window.app?.state()[2])
+  assert.deepEqual(await state(page), { access: 'opening', saved: true, problem: 'NoAnswer' })
+  await until(page, 'writing')
+  assert.equal((await state(page)).problem, undefined)
+  await saved(page)
+
+  await page.evaluate(() => new BroadcastChannel('faults').postMessage({ stuck: 12_000 }))
+  await page.waitForTimeout(100)
+  await type(page, '待つ間')
+  await page.waitForFunction(() => window.app.state()[2])
+  assert.deepEqual(await state(page), { access: 'writing', saved: false, problem: 'NoAnswer' })
+  assert.ok(await type(page, 'も書ける'))
+  await saved(page)
+  assert.equal((await state(page)).problem, undefined)
+  await page.reload()
+  await ready(page)
+  assert.equal(await text(page), '待つ間も書ける')
+})
+
+await check('開いた中身を読めずに止まっても、鍵を持ち続けない', async (work) => {
+  const page = await open(context, url, { work })
+  await type(page, '無事な文')
+  await saved(page)
+  await page.close()
+  const broken = await open(context, url, { work, worker: './faulty-worker.js?garbage' })
+  const { access, saved: kept, problem } = await state(broken)
+  assert.deepEqual([access, kept], ['stopped', false])
+  assert.match(problem, /^Stopped\(Data\(/)
+  const next = await open(context, url, { work })
+  assert.equal((await state(next)).access, 'writing')
+  assert.equal(await text(next), '無事な文')
 })
 
 await check('壊れたファイルは、上書きせずに知らせる', async (work) => {

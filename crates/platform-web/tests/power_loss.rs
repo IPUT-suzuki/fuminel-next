@@ -39,7 +39,7 @@ impl Change {
     }
 }
 
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Machine {
     /// 電源が落ちても残るもの
     kept: [Vec<u8>; 2],
@@ -170,9 +170,16 @@ impl Storage for Direct {
     fn release(&mut self) {}
     fn refuse(&mut self) {}
     fn take_over(&mut self) {}
+    fn close(&mut self) {}
 }
 
 const NOW: Duration = Duration::ZERO;
+
+fn title(body: Option<Vec<u8>>) -> usize {
+    let Some(body) = body else { return 0 };
+    let (replica, _) = Replica::open(unpack(&body).unwrap(), 0).expect("開ける");
+    replica.view().work.title.parse().unwrap_or(0)
+}
 
 /// 題名を 1, 2, 3… と変えながら保存し、でたらめな所で落とす。開き直すと、
 /// 保存済みと知らせた数か、それより後に書いた数になる。
@@ -181,42 +188,49 @@ fn crash_many_times(seed: u64, power: bool) {
     let machine = Rc::new(RefCell::new(Machine::default()));
     let (mut written, mut saved) = (0, 0);
     for round in 0..300 {
+        // 落ちたあとは、必ず開ける。続きの操作を変えないよう、写しで見る
+        let copy = Rc::new(RefCell::new(machine.borrow().clone()));
+        let opened = Slots::open(files(&copy));
+        let (_, body) = opened.unwrap_or_else(|error| panic!("{round}回目：開けない：{error:?}"));
+        let found = title(body);
+        assert!(
+            (saved..=written).contains(&found),
+            "{round}回目：{saved} まで保存済み、{written} まで書いて、{found} が残った"
+        );
+
         machine.borrow_mut().left = Some(random.below(25));
         if random.below(2) == 0 {
             machine.borrow_mut().fail_after = Some(random.below(15));
         }
-        if let Ok((slots, body)) = Slots::open(files(&machine)) {
-            let answer = Rc::new(RefCell::new(None));
-            let mut work = Work::new(
-                Direct {
+        match Slots::open(files(&machine)) {
+            Ok((slots, body)) => {
+                let answer = Rc::new(RefCell::new(None));
+                let storage = Direct {
                     slots,
                     answer: answer.clone(),
-                },
-                1,
-            );
-            let opened = Event::Opened {
-                writable: true,
-                stored: body.map(|body| unpack(&body).unwrap()),
-                at: 0,
-            };
-            work.handle(opened, NOW);
-            let title = &work.view().expect("開ける").work.title;
-            let found = title.parse().unwrap_or(0);
-            assert!(
-                (saved..=written).contains(&found),
-                "{round}回目：{saved} まで保存済み、{written} まで書いて、{found} が残った"
-            );
-            while machine.borrow().left != Some(0) {
-                written += 1;
-                let title = WorkField::Title(written.to_string());
-                work.push(Op::Work(title), NOW).unwrap();
-                work.save_now();
-                let event = answer.borrow_mut().take().unwrap();
-                work.handle(event, NOW);
-                if work.is_saved() {
-                    saved = written;
+                };
+                let mut work = Work::new(storage, 1, NOW);
+                let opened = Event::Opened {
+                    writable: true,
+                    stored: body.map(|body| unpack(&body).unwrap()),
+                    at: 0,
+                };
+                work.handle(opened, NOW);
+                while machine.borrow().left != Some(0) {
+                    written += 1;
+                    let title = WorkField::Title(written.to_string());
+                    work.push(Op::Work(title), NOW).unwrap();
+                    work.save_now(NOW);
+                    let event = answer.borrow_mut().take().unwrap();
+                    work.handle(event, NOW);
+                    if work.is_saved() {
+                        saved = written;
+                    }
                 }
             }
+            // 開いている途中で落ちたか、わざと失敗させた
+            Err(StorageError::Gone | StorageError::Full) => {}
+            Err(error) => panic!("{round}回目：開けない：{error:?}"),
         }
         let mut machine = machine.borrow_mut();
         machine.fail_after = None;
@@ -266,6 +280,101 @@ fn parts_come_back_with_their_names() {
     let (_, body) = Slots::open(files(&machine)).unwrap();
     let stored = unpack(&body.unwrap()).unwrap();
     assert_eq!((stored.file, stored.parts), (file, parts));
+}
+
+fn open(machine: &Rc<RefCell<Machine>>) -> (Slots<File>, Option<Vec<u8>>) {
+    Slots::open(files(machine)).unwrap()
+}
+
+/// 今のファイルの中身。
+fn bytes(machine: &Rc<RefCell<Machine>>, index: usize) -> Vec<u8> {
+    File(machine.clone(), index).read().unwrap()
+}
+
+/// 題名を変える変更を、1回ぶんの保存にしたもの。
+fn appended(replica: &mut Replica, title: &str) -> Vec<u8> {
+    let title = WorkField::Title(title.to_owned());
+    replica.push(Op::Work(title)).unwrap();
+    let Some(Save::Append(bytes)) = replica.to_save() else {
+        panic!("続きは後ろに足す");
+    };
+    replica.saved();
+    bytes
+}
+
+/// 切れた長い末尾に短い分を足しても、末尾の残りと混ざらない。
+#[test]
+fn a_torn_tail_is_gone_after_a_shorter_append() {
+    let mut replica = Replica::new(1, 0);
+    let body = pack(&journal(&mut replica), &[]);
+    let machine = Rc::new(RefCell::new(Machine::default()));
+    open(&machine).0.rewrite(&body).unwrap();
+    let whole = bytes(&machine, 0);
+    let long = appended(&mut replica.clone(), &"9".repeat(500));
+    let short = appended(&mut replica, "7");
+    for size in [1, 9, 10, short.len(), long.len() - 1] {
+        let machine = Rc::new(RefCell::new(Machine::default()));
+        machine.borrow_mut().kept[0] = [&whole, &long[..size]].concat();
+        let (mut slots, found) = open(&machine);
+        assert_eq!(
+            found.as_ref(),
+            Some(&body),
+            "{size}バイトで切れた分は捨てる"
+        );
+        slots.append(&short).unwrap();
+        assert_eq!(title(open(&machine).1), 7);
+        assert_eq!(bytes(&machine, 0), [&whole[..], &short].concat());
+    }
+}
+
+/// 空にできずに古い中身が残ったファイルへ作り直しても、古い記録が続きとして読まれない。
+#[test]
+fn rewriting_over_leftovers_does_not_bring_them_back() {
+    let mut replica = Replica::new(1, 0);
+    let short = pack(&journal(&mut replica), &[]);
+    let machine = Rc::new(RefCell::new(Machine::default()));
+    let (mut slots, _) = open(&machine);
+    slots.rewrite(&short).unwrap();
+    for _ in 0..3 {
+        slots.append(&appended(&mut replica, "8")).unwrap();
+    }
+    let old = bytes(&machine, 0);
+
+    // 作り直しの操作は、空にする・中身・flush・印・flush・古いほうを空にする、の6つ
+    machine.borrow_mut().fail_after = Some(5);
+    slots.rewrite(&short).unwrap();
+    assert_eq!(bytes(&machine, 0), old, "古いほうを空にできなかった");
+    assert_eq!(
+        title(read([&old, &bytes(&machine, 1)]).unwrap()),
+        0,
+        "新しいほうを開く"
+    );
+
+    slots.rewrite(&short).unwrap();
+    assert_eq!(open(&machine).1, Some(short));
+}
+
+/// 使い終わった中身は残さない。消した文章が残り、場所もふさぐため。
+#[test]
+fn the_other_file_is_left_empty() {
+    let body = pack(&journal(&mut Replica::new(1, 0)), &[]);
+    let machine = Rc::new(RefCell::new(Machine::default()));
+    let (mut slots, _) = open(&machine);
+    slots.rewrite(&body).unwrap();
+    slots.rewrite(&body).unwrap();
+    assert!(bytes(&machine, 0).is_empty(), "作り直したあとの、古いほう");
+
+    // 中身を書いたあとの flush で失敗する
+    machine.borrow_mut().fail_after = Some(2);
+    assert_eq!(slots.rewrite(&body), Err(StorageError::Full));
+    assert!(bytes(&machine, 0).is_empty(), "失敗した書きかけ");
+    assert_eq!(slots.rewrite(&body), Ok(()), "空いたら作り直せる");
+
+    // 切り替える前に落ちて、書きかけが残っている
+    machine.borrow_mut().killed();
+    machine.borrow_mut().kept[1] = [vec![0; 16], body.clone()].concat();
+    assert_eq!(open(&machine).1, Some(body));
+    assert!(bytes(&machine, 1).is_empty(), "開いたあとの、書きかけ");
 }
 
 /// どのビットが壊れても、古いものや空の作品を黙って開かない。
