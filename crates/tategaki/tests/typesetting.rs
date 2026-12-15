@@ -444,6 +444,54 @@ fn 傍点はルビのかかる所だけ外側に出る() {
     }
 }
 
+// --- 字詰め（#52） ---
+
+#[test]
+fn 横書きでも和文の字の間はそろう() {
+    for text in [
+        "え。ア、アートヨタ、ァーん",
+        "ルビ（い）「う」ー・ッタ。",
+        "漢字とかなとカナ",
+    ] {
+        let cells = |vertical| {
+            let layout = typeset(text, vertical);
+            let letters = text.char_indices();
+            letters.map(|(at, _)| cell(&layout, at)).collect::<Vec<_>>()
+        };
+        assert_eq!(cells(false), cells(true), "{text}");
+    }
+    // ルビの字も詰めない
+    let layout = typeset("｜漢字漢字《アーヨタ》", false);
+    let ruby: Vec<_> = layout.glyphs()[4..].iter().map(|g| g.inline).collect();
+    assert!(
+        ruby.windows(2)
+            .all(|pair| (pair[1] - pair[0] - (ruby[1] - ruby[0])).abs() < 0.1)
+    );
+}
+
+#[test]
+fn 横書きの欧文は字詰めをする() {
+    let width = |text: &str| {
+        let layout = typeset(text, false);
+        let spans = layout.selection(0..text.len());
+        spans[0].end - spans[0].start
+    };
+    for (pair, letters) in [("AV", ["A", "V"]), ("To", ["T", "o"])] {
+        assert!(
+            width(pair) < letters.map(width).iter().sum::<f32>() - 0.5,
+            "{pair}"
+        );
+    }
+    let alone = typeset("AVATo", false);
+    let mixed = typeset("日AVATo日", false);
+    for at in 0..5 {
+        near(
+            cell(&mixed, at + 3).0 - cell(&mixed, 3).0,
+            cell(&alone, at).0,
+        );
+    }
+}
+
 // --- 縦書きの字の向き（#56） ---
 
 #[test]

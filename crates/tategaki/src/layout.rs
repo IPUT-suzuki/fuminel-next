@@ -266,6 +266,10 @@ impl Typesetter {
                 .with_feature(feature("ccmp", 0)?);
             document.span(range.clone(), style)?;
         }
+        for range in &plan.western {
+            let style = SpanStyle::new().with_feature(feature("kern", 1)?);
+            document.span(range.clone(), style)?;
+        }
         for (range, construct) in &plan.constructs {
             match construct {
                 Construct::Ruby(reading) => document.group_ruby(range.clone(), reading)?,
@@ -478,6 +482,8 @@ fn options(metrics: Metrics) -> Result<LayoutOptions, LayoutError> {
         })
         // jlreq は約物の後ろの空きを別に足すので、約物そのものは半角の幅で受け取る
         .with_feature(feature(if metrics.vertical { "vhal" } else { "halt" }, 1)?)
+        // 和文は字の間をそろえて組む。横書きの欧文だけ、`compose` で字詰めを戻す
+        .with_feature(feature("kern", u32::from(metrics.vertical))?)
         .with_line_gap(metrics.line_pitch - metrics.font_size)
 }
 
@@ -499,6 +505,8 @@ struct Plan {
     constructs: Vec<(Range<usize>, Construct)>,
     /// 続いているダッシュ
     dashes: Vec<Range<usize>>,
+    /// 横書きの、続いている欧文
+    western: Vec<Range<usize>>,
     /// 傍点を付ける範囲。
     ///
     /// jlreq の傍点は使わない。添え字の付いた文字（JLREQ の文字クラス21）として扱うので、仮名や漢字との
@@ -524,6 +532,7 @@ impl Plan {
         let numbers = if vertical {
             tate_chu_yoko(&plan.text)
         } else {
+            plan.western = western(&plan.text);
             Vec::new()
         };
         let mut marks = content.marks.iter();
@@ -619,6 +628,22 @@ impl Plan {
 fn takes_dot(ch: char) -> bool {
     !ch.is_whitespace()
         && !"、。，．,.「」『』（）()〈〉《》【】〔〕［］[]｛｝{}〘〙〖〗“”‘’〝〟".contains(ch)
+}
+
+/// 2文字以上続く欧文。空白と、欧文の引用符やハイフンも含む。
+fn western(text: &str) -> Vec<Range<usize>> {
+    let mut out: Vec<Range<usize>> = Vec::new();
+    for (at, ch) in text.char_indices() {
+        if matches!(ch, '\0'..'\u{2000}' | '\u{2010}'..='\u{2013}' | '\u{2018}'..='\u{201f}') {
+            let end = at + ch.len_utf8();
+            match out.last_mut() {
+                Some(last) if last.end == at => last.end = end,
+                _ => out.push(at..end),
+            }
+        }
+    }
+    out.retain(|range| text[range.clone()].chars().nth(1).is_some());
+    out
 }
 
 /// 縦中横にする範囲：2桁までの半角の数字と、2つ続く `!`・`?`。
