@@ -52,7 +52,12 @@ pub fn tools_button(id: &'static str, label: &'static str, window: &Window, cx: 
 
 /// 下に短い間だけ出す知らせ。
 pub fn toast(text: impl Into<SharedString>, cx: &App) -> Div {
-    floating(cx).px(px(16.)).py(px(10.)).child(text.into())
+    // 狭い画面では、縮めて折り返す
+    floating(cx)
+        .min_w_0()
+        .px(px(16.))
+        .py(px(10.))
+        .child(text.into())
 }
 
 /// ボタンから開く、選ぶものを並べた面。

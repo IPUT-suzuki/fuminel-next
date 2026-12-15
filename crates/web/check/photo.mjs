@@ -2,7 +2,7 @@
 // 使い方：../build.sh && pnpm run photo <写真を置くフォルダ> [名前の一部]
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { launch, Screen, serve } from './browser.mjs'
+import { faulty, killable, launch, Screen, serve, tell } from './browser.mjs'
 
 const [folder, only = ''] = process.argv.slice(2)
 if (!folder) throw new Error('写真を置くフォルダを渡す')
@@ -35,6 +35,7 @@ for (const width of [900, 390]) {
         await screen.settle()
         if (name.includes(only)) await screen.page.screenshot({ path: join(folder, `${name}.png`) })
       }
+      await faulty(context, killable)
       const screen = await Screen.open(context, url)
       await shot(screen, '0-empty')
       await screen.paste(story)
@@ -52,6 +53,12 @@ for (const width of [900, 390]) {
       for (let i = 0; i < 4; i++) await screen.press(back)
       for (let i = 0; i < 2; i++) await screen.press(`Shift+${back}`)
       await shot(screen, '2-select')
+      const { toolsX, toolsY } = await screen.probe()
+      await screen.page.mouse.click(toolsX + 30, toolsY + 20)
+      await screen.settle()
+      await screen.commit('よみ')
+      await shot(screen, '2-reading')
+      await screen.press('Escape')
       await screen.press('Escape', forward)
 
       const { width: wide } = screen.page.viewportSize()
@@ -74,9 +81,18 @@ for (const width of [900, 390]) {
       await screen.until((now) => now.toast)
       await shot(screen, '5-copy')
 
-      await screen.page.evaluate(() => setTimeout(() => window.fuminel.crash()))
-      await screen.page.waitForSelector('#stopped:not([hidden])')
-      await screen.page.screenshot({ path: join(folder, `${width}-${theme}-${direction}-6-stopped.png`) })
+      await screen.commit('まだの文')
+      await tell(screen, 'die')
+      await screen.until((now) => now.dialog)
+      await shot(screen, '7-rescue')
+      await screen.press('Tab', 'Tab', 'Enter')
+      await shot(screen, '7-confirm')
+      await screen.page.close()
+
+      const last = await Screen.open(context, url)
+      await last.page.evaluate(() => setTimeout(() => window.fuminel.crash()))
+      await last.page.waitForSelector('#stopped:not([hidden])')
+      await last.page.screenshot({ path: join(folder, `${width}-${theme}-${direction}-6-stopped.png`) })
       await close()
     }
   }

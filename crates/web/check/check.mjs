@@ -1,8 +1,7 @@
 // dist/ を Chromium で開き、書く画面を確かめる。
 // 使い方：../build.sh && pnpm install && pnpm run check [試験の名前の一部]
 import assert from 'node:assert/strict'
-import { readFile } from 'node:fs/promises'
-import { launch, Screen, serve } from './browser.mjs'
+import { channel, faulty, killable, launch, Screen, serve, tell } from './browser.mjs'
 
 const server = await serve()
 const { port } = server.address()
@@ -527,21 +526,6 @@ await check('内部のエラーで止まっても「開き直す」で続けら�
   return `失った分：${notes.join('、')}`
 })
 
-// 裏の処理を、壊れたまねをするものに替える
-const faulty = async (context, code) => {
-  const worker = await readFile(new URL('../../platform-web/web/worker.js', import.meta.url), 'utf8')
-  await context.route('**/worker.js', (route) =>
-    route.fulfill({ contentType: 'text/javascript', body: `${worker.replace('try {', `${code}\ntry {`)}` }),
-  )
-}
-const channel = `const channel = new BroadcastChannel('faults')`
-const tell = (screen, message) =>
-  screen.page.evaluate((message) => {
-    const channel = new BroadcastChannel('faults')
-    channel.postMessage(message)
-    channel.close()
-  }, message)
-
 await check('容量が足りないときに知らせ、空いたら自動で保存する', async ({ context, open }) => {
   await faulty(
     context,
@@ -567,9 +551,6 @@ await check('容量が足りないときに知らせ、空いたら自動で保�
   assert.equal(good.status === '保存できていません', false)
   assert.equal(await screen.text(), '満杯でも書ける')
 })
-
-const killable = `${channel}
-  channel.onmessage = () => { throw new Error('試験のために止める') }`
 
 await check('保存の処理が止まったら、書いた文をコピーしてから開き直せる', async ({ context, open }) => {
   await faulty(context, killable)

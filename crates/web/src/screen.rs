@@ -438,7 +438,7 @@ impl Screen {
             .h(px(48.))
             .flex()
             .items_center()
-            .gap(px(4.))
+            .when(wide, |this| this.gap(px(4.)))
             .pl(px(8.))
             .pr(px(12.))
             .border_b_1()
@@ -450,12 +450,15 @@ impl Screen {
                     .flex_none()
                     .flex()
                     .gap(px(12.))
-                    .mx(px(10.))
+                    .mx(px(if wide { 10. } else { 4. }))
                     .text_color(colors.muted)
                     .when(wide, |this| this.child(count))
                     .when_some(status, |this, (text, bad)| {
                         this.child(
+                            // 保存のたびに題名と字数が動かないよう、「保存しています」の幅を空けておく
                             div()
+                                .min_w(ui::TEXT * 7.)
+                                .when(!wide, |this| this.text_right())
                                 .when(bad, |this| this.text_color(colors.danger))
                                 .child(text),
                         )

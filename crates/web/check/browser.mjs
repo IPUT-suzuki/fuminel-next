@@ -144,3 +144,22 @@ export class Screen {
     return keys.reduce((before, key) => before.then(() => this.page.keyboard.press(key)), Promise.resolve())
   }
 }
+
+// 裏の処理を、壊れたまねをするものに替える
+export const faulty = async (context, code) => {
+  const worker = await readFile(new URL('../../platform-web/web/worker.js', import.meta.url), 'utf8')
+  await context.route('**/worker.js', (route) =>
+    route.fulfill({ contentType: 'text/javascript', body: `${worker.replace('try {', `${code}\ntry {`)}` }),
+  )
+}
+export const channel = `const channel = new BroadcastChannel('faults')`
+export const tell = (screen, message) =>
+  screen.page.evaluate((message) => {
+    const channel = new BroadcastChannel('faults')
+    channel.postMessage(message)
+    channel.close()
+  }, message)
+
+/** `tell` で何か伝えると、裏の処理が止まる。 */
+export const killable = `${channel}
+  channel.onmessage = () => { throw new Error('試験のために止める') }`

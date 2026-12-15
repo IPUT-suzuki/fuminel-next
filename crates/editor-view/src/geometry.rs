@@ -94,7 +94,7 @@ impl Page {
         (-self.before, self.block_extent() - self.before)
     }
 
-    pub fn to_screen(&self, block: f32, inline: f32) -> Point<Pixels> {
+    pub fn to_screen(self, block: f32, inline: f32) -> Point<Pixels> {
         let bounds = self.bounds;
         let (block, inline) = (px(self.before + block), px(self.head + inline));
         if self.vertical {
@@ -105,7 +105,7 @@ impl Page {
     }
 
     /// 画面の位置を、本文の block と inline にする。行の間は、近い方の行に含める。
-    pub fn to_text(&self, position: Point<Pixels>) -> (f32, f32) {
+    pub fn to_text(self, position: Point<Pixels>) -> (f32, f32) {
         let (block, inline) = if self.vertical {
             (
                 self.bounds.right() - position.x,
