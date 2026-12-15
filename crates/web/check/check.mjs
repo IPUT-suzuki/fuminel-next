@@ -516,6 +516,42 @@ await check('ルビと傍点を付け、直し、外せる。元に戻せて、�
   assert.deepEqual(screen.errors, [])
 })
 
+await check('段落をまたいで選ぶと、ルビをまとめて外せて、1回で元に戻る。ルビが無ければ押せない', async ({ open }) => {
+  const screen = await open()
+  await sample(screen)
+  const [first] = SAMPLE.split('\n')
+  const spell = async (at, reading) => {
+    await go(screen, at)
+    await screen.press('Shift+ArrowDown', 'Shift+ArrowDown')
+    await tool(screen, 0)
+    await screen.commit(reading)
+    await screen.press('Enter')
+  }
+  await spell(1, 'わがはい')
+  await spell(first.length + 2, 'なに')
+  const both = (await screen.probe()).marks
+  assert.equal(both, '吾輩《わがはい》、どこ《なに》')
+  // 1つ目のルビの途中から、2つ目のルビの途中まで
+  await go(screen, 2)
+  await screen.press(...Array(first.length + 1).fill('Shift+ArrowDown'))
+  const { start, end } = await screen.probe()
+  const off = await tool(screen, 0)
+  assert.equal(off.marks, '')
+  assert.deepEqual([off.start, off.end], [start, end], '選択が変わった')
+  assert.equal(await screen.text(), SAMPLE)
+  // もうルビが無いので、押しても何も起きない
+  await tool(screen, 0)
+  await screen.press('Control+z')
+  assert.equal((await screen.probe()).marks, both)
+  await screen.press('Control+y')
+  assert.equal((await screen.probe()).marks, '')
+  // 帯の先頭は押せない「ルビ」に戻り、読みの欄も開かない
+  await tool(screen, 0)
+  await screen.page.keyboard.type('a')
+  assert.equal(await screen.text(), SAMPLE.slice(0, start) + 'a' + SAMPLE.slice(end))
+  assert.deepEqual(screen.errors, [])
+})
+
 await check('見えない所の飾りを元に戻すと、そこを見せる', async ({ open }) => {
   const screen = await open()
   await screen.paste(Array(20).fill(SAMPLE).join('\n'))

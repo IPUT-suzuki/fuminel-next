@@ -618,6 +618,23 @@ fn 段落をまたぐ選択には傍点だけが付く() {
 }
 
 #[test]
+fn 段落をまたぐ選択のルビは一度に外れて一度に戻る() {
+    let mut page = page("｜あい《x》う\n｜え《y》｜お《z》\n\nか｜き《v》｜く《w》");
+    let before = written(&page);
+    // はじめのルビの途中から、3つめの段落のはじめのルビまで。最後のルビは選ばない
+    choose(&mut page, (0, 3), (3, 6));
+    let found = page.decorations().unwrap();
+    assert_eq!(found.rubies, ["x", "y", "z", "v"]);
+    assert!(!found.takes_ruby);
+    assert!(page.read_as(""));
+    assert_eq!(written(&page), "あいう\nえお\n\nかき｜く《w》");
+    assert!(page.decorations().unwrap().rubies.is_empty());
+    assert!(page.undo_once());
+    assert_eq!(written(&page), before);
+    assert!(!page.undo_once());
+}
+
+#[test]
 fn 飾りは字のまとまりの境目まで広げる() {
     // 「か」と濁点で1つの字、「1」と囲みで1つの字
     let mut page = page("か\u{3099}い1\u{20e3}う");

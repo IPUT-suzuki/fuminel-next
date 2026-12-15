@@ -161,11 +161,22 @@ impl EditorView {
         let colors = ui::palette(cx);
         let on = colors.float_hover;
         if self.can_type() {
-            let ruby = ui::tools_button("ruby", "ルビ", window, cx)
-                .disabled(!now.takes_ruby)
-                .when(!now.rubies.is_empty(), |this| this.bg(on))
-                .on_click(cx.listener(|view, _, window, cx| view.open_reading(window, cx)));
-            bar.add(ruby, button_width("ルビ"));
+            if !now.takes_ruby && !now.rubies.is_empty() {
+                // 段落をまたいで付けることはできないが、まとめて外すことはできる
+                let remove = ui::tools_button("ruby-remove", "ルビを外す", window, cx).on_click(
+                    cx.listener(|view, _, window, cx| {
+                        view.ruby(String::new(), window, cx);
+                        view.focus(window, cx);
+                    }),
+                );
+                bar.add(remove, button_width("ルビを外す"));
+            } else {
+                let ruby = ui::tools_button("ruby", "ルビ", window, cx)
+                    .disabled(!now.takes_ruby)
+                    .when(!now.rubies.is_empty(), |this| this.bg(on))
+                    .on_click(cx.listener(|view, _, window, cx| view.open_reading(window, cx)));
+                bar.add(ruby, button_width("ルビ"));
+            }
             let emphasis = now.emphasis;
             let emphasize = ui::tools_button("emphasis", "傍点", window, cx)
                 .when(emphasis, |this| this.bg(on))
