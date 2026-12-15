@@ -33,6 +33,7 @@ impl EditorView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
+        self.probe.tools = None;
         if !self.shows_tools() {
             return None;
         }
@@ -71,6 +72,7 @@ impl EditorView {
             size(width + frame, height + frame)
         };
         let at = beside(&page, first, last, tools);
+        self.probe.tools = Some(page.bounds.origin + at);
         let bar = ui::tools(cx).absolute().left(at.x).top(at.y);
         let bar = if page.vertical { bar.flex_col() } else { bar };
         Some(bar.children(buttons))

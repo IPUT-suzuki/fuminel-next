@@ -72,16 +72,24 @@ impl EditorView {
         if self.editor.document().utf16_len() == 0 && self.can_type() {
             self.paint_empty(window, cx);
         }
-        if self.focus.is_focused(window) && self.can_type() {
+        self.probe.caret = None;
+        let choosing = self.editor.selection();
+        let choosing = choosing.start != choosing.end;
+        if self.focus.is_focused(window) && self.can_type() && !choosing {
             let head = self.editor.head();
             let index = self.editor.document().locate(head).0;
             let shown = self.visible();
             let start = shown.iter().find(|(shown, _)| *shown == index);
             if let (Some(&(_, start)), Some(span)) = (start, report(self.editor.caret())) {
-                window.paint_quad(fill(page.caret(start, span), colors.accent));
+                let caret = page.caret(start, span);
+                self.probe.caret = Some(caret.center());
+                window.paint_quad(fill(caret, colors.accent));
             }
         }
 
+        let marked = self.editor.marked();
+        let marked = marked.and_then(|marked| self.range_bounds(marked.start..marked.start));
+        self.probe.marked = marked.map(|bounds| bounds.center());
         self.probe.glyphs = glyphs;
         self.probe.paints += 1;
         self.probe.paint = milliseconds(started);

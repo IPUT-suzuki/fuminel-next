@@ -7,7 +7,7 @@ use gpui::{
 use tategaki::{Affinity, Edit, Editor, Movement, Pos, Typesetter};
 use web_time::Instant;
 
-use crate::{geometry::Page, tools::Tools};
+use crate::{geometry::Page, tools::Tools, words};
 
 /// 本文の持ち主。
 pub trait Manuscript: 'static {
@@ -58,6 +58,10 @@ pub struct Probe {
     pub paint: f64,
     pub paints: u32,
     pub glyphs: usize,
+    /// 描いたときの位置。カーソル、変換中の文字のはじめ、道具の帯の左上
+    pub(crate) caret: Option<Point<Pixels>>,
+    pub(crate) marked: Option<Point<Pixels>>,
+    pub(crate) tools: Option<Point<Pixels>>,
 }
 
 pub struct EditorView {
@@ -444,6 +448,13 @@ impl EditorView {
         }
     }
 
+    fn select_word(&mut self) {
+        let document = self.editor.document();
+        let index = document.locate(self.editor.head()).0;
+        let boundaries = words::boundaries(document.paragraphs()[index].text());
+        report(self.editor.select_word(boundaries.as_deref()));
+    }
+
     pub(crate) fn on_mouse_down(
         &mut self,
         event: &MouseDownEvent,
@@ -455,7 +466,7 @@ impl EditorView {
         match event.click_count {
             2 => {
                 self.click(event.position, false);
-                report(self.editor.select_word());
+                self.select_word();
             }
             3 => {
                 self.click(event.position, false);
@@ -485,7 +496,7 @@ impl EditorView {
                 window.focus(&self.focus, cx);
                 self.confirm(window, cx);
                 self.click(event.start_position, false);
-                report(self.editor.select_word());
+                self.select_word();
                 self.moved(window, cx);
             }
             gpui::TouchPhase::Moved => {
@@ -679,5 +690,28 @@ impl EditorView {
             }
         }
         spans
+    }
+}
+
+/// 自動の試験のための口。
+impl EditorView {
+    /// カーソル、変換中の文字、選択の位置と数を渡す。描いたときの面で答える。
+    pub fn probe_positions(&self, set: &mut dyn FnMut(&str, f64)) {
+        let document = self.editor.document();
+        let selection = self.editor.selection();
+        set("length", document.utf16_len() as f64);
+        set("head", document.pos_to_utf16(self.editor.head()) as f64);
+        set("start", document.pos_to_utf16(selection.start) as f64);
+        set("end", document.pos_to_utf16(selection.end) as f64);
+        set("marked", self.editor.marked().is_some().into());
+        let mut place = |key: &str, at: Option<Point<Pixels>>| {
+            if let Some(at) = at {
+                set(&format!("{key}X"), f32::from(at.x).into());
+                set(&format!("{key}Y"), f32::from(at.y).into());
+            }
+        };
+        place("caret", self.probe.caret);
+        place("marked", self.probe.marked);
+        place("tools", self.probe.tools);
     }
 }

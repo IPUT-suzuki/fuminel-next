@@ -1,0 +1,25 @@
+<!doctype html>
+<html lang="ja">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>Fuminel</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="./app.css" />
+    <script src="./boot.js"></script>
+    <script type="module" src="./main.js"></script>
+  </head>
+  <body>
+    <div id="loading">
+      <p id="status" role="status">読み込んでいます</p>
+      <button id="retry" hidden>開き直す</button>
+    </div>
+    <div id="stopped" hidden>
+      <div class="card" role="alertdialog" aria-modal="true" aria-labelledby="stopped-title" aria-describedby="stopped-text">
+        <h2 id="stopped-title">画面が止まりました</h2>
+        <p id="stopped-text">文章はこの端末に保存してあります。開き直すと、最後に保存した所から続けられます。</p>
+        <button id="reopen">開き直す</button>
+      </div>
+    </div>
+  </body>
+</html>

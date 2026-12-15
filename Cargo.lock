@@ -1144,10 +1144,12 @@ name = "editor-view"
 version = "0.1.0"
 dependencies = [
  "gpui",
+ "js-sys",
  "log",
  "model",
  "tategaki",
  "ui",
+ "wasm-bindgen",
  "web-time",
 ]
 
@@ -5765,6 +5767,23 @@ dependencies = [
  "log",
  "once_cell",
  "pkg-config",
+]
+
+[[package]]
+name = "web"
+version = "0.1.0"
+dependencies = [
+ "app",
+ "editor-view",
+ "gpui",
+ "gpui_platform",
+ "js-sys",
+ "model",
+ "platform-web",
+ "sync",
+ "ui",
+ "wasm-bindgen",
+ "web-sys",
 ]
 
 [[package]]

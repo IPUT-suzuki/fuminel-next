@@ -8,6 +8,7 @@ mod keys;
 mod paint;
 mod tools;
 mod view;
+mod words;
 
 pub use keys::key_bindings;
 pub use view::{EditorEvent, EditorView, Manuscript, Mode, Probe, Style};

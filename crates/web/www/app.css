@@ -1,0 +1,18 @@
+/* 読み込み中の画面と、止まったときの窓。ほかは Rust の側（crates/ui）で描く。色は crates/ui/src/theme.rs に合わせる */
+:root { --background: #fff; --text: #1c1c1f; --muted: #62646c; --accent: #2952cc; --popup: #fff; }
+:root[data-theme='dark'] { --background: #1c1c1e; --text: #f2f2f4; --muted: #a4a5ad; --accent: #7d9cf5; --popup: #2a2a2d; color-scheme: dark; }
+html, body { margin: 0; height: 100%; overflow: hidden; background: var(--background); color: var(--text); }
+body { font: 13px/1.6 'Noto Sans JP', system-ui, 'Hiragino Sans', 'Yu Gothic UI', sans-serif; }
+canvas { display: block; width: 100%; height: 100%; outline: none; touch-action: none; }
+[hidden] { display: none !important; }
+#loading, #stopped { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; gap: 12px; }
+#loading { background: var(--background); z-index: 1; }
+#status { margin: 0 24px; color: var(--muted); }
+#stopped { z-index: 2; padding: 16px; background: rgb(0 0 0 / 28%); }
+.card { box-sizing: border-box; width: min(400px, 100vw - 32px); padding: 22px 22px 18px; border-radius: 16px; background: var(--popup); box-shadow: 0 16px 50px rgb(0 0 0 / 28%); }
+.card h2 { margin: 0 0 6px; font-size: 15px; }
+.card p { margin: 0 0 16px; color: var(--muted); }
+button { font: inherit; min-height: 34px; padding: 0 16px; border: 0; border-radius: 8px; background: var(--text); color: var(--background); cursor: pointer; }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+.card button { display: block; margin-left: auto; }
+@media (max-width: 620px) { button { min-height: 40px; } }
