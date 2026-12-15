@@ -8,14 +8,14 @@
 
 | 目的 | コマンド |
 |---|---|
+| まとめて確かめる（CI と同じ） | `./scripts/check.sh` |
 | 中核の試験 | `cargo test -p tategaki` |
-| lint | `cargo clippy -p tategaki --all-targets -- -D warnings` と `cargo clippy -p tategaki-web --target wasm32-unknown-unknown -- -D warnings` |
 | 整形 | `cargo fmt` |
 | 組版の時間 | `cargo run --release -p tategaki --example time` |
 | 試作の Web 版を作る | `./spikes/tategaki-web/build.sh`（`dist/` に出る） |
 | 試作をブラウザで確かめる | `cd spikes/tategaki-web && pnpm install && pnpm run check`（先に `build.sh`） |
 
-要るもの：Rust（stable、`wasm32-unknown-unknown`）、`wasm-bindgen-cli`（`Cargo.lock` の `wasm-bindgen` と同じ版）。
+要るもの：Rust（版は `rust-toolchain.toml`）、`wasm-bindgen-cli`（`Cargo.lock` の `wasm-bindgen` と同じ版）。
 
 ## 構成
 
