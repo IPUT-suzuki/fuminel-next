@@ -792,12 +792,16 @@ impl Replica {
                 return Err(Error::IdentityReused);
             }
         }
-        // 元にした段落が、同じ id で違う中身になっていないか
+        // 元にした段落が、同じ id で違う中身になっていないか。目印は版を変えずに付くので、
+        // まだ届いていない分が違ってよい
         let records = self.waiting.iter().map(|waiting| &waiting.record);
         let ops = records.chain(&self.draft).flat_map(|r| &r.batch.ops);
         for (para, version) in ops.flat_map(Op::needs) {
-            let there = state.content(para, version);
-            let here = self.view.content(para, version);
+            let there = state.content(para, version).map(|c| c.without_anchors());
+            let here = self
+                .view
+                .content(para, version)
+                .map(|c| c.without_anchors());
             if there.is_some() && here.is_some() && there != here {
                 return Err(Error::IdentityReused);
             }

@@ -1,11 +1,12 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    ops::Range,
     sync::Arc,
 };
 
 use crate::{
-    Batch, Content, DeviceId, Home, Kind, Last, NodeId, Op, OpId, Order, ParaId, Part, Place,
-    Version, WorkField,
+    Batch, Content, DeviceId, Home, Kind, Last, MarkKind, NodeId, Op, OpId, Order, ParaId, Part,
+    Place, Version, WorkField,
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -142,6 +143,21 @@ impl State {
     pub fn paragraph(&self, para: ParaId) -> Option<&Paragraph> {
         let body = self.bodies.get(self.homes.get(&para)?)?;
         body.iter().find(|p| p.id == para).map(|p| &**p)
+    }
+
+    /// 目印が指す場所。本文の順に並べる。空なら、指していた文が本文にもう無い。
+    ///
+    /// 段落を分けると2つ以上になる。ゴミ箱にある節の中も答えるので、要れば [`Self::is_trashed`] で見る。
+    pub fn anchored(&self, anchor: OpId) -> Vec<(ParaId, Range<usize>)> {
+        let shown = self.bodies.values().flat_map(|body| body.iter());
+        let shown = shown.filter_map(|p| Some((p.id, &p.main.as_ref()?.content)));
+        shown
+            .flat_map(|(para, content)| {
+                let marks = content.marks.iter();
+                let marks = marks.filter(|mark| mark.kind == MarkKind::Anchor(anchor));
+                marks.map(move |mark| (para, mark.range.clone()))
+            })
+            .collect()
     }
 
     /// 節そのものか、上の節がゴミ箱にあるか。
@@ -349,6 +365,28 @@ impl State {
                     return None;
                 }
                 self.write(id, *para, *from, content, at, events)?;
+            }
+            Op::Anchor { places } => {
+                let mut seen = Vec::with_capacity(places.len());
+                for (para, from, range) in places {
+                    let content = self.content(*para, *from)?.clone();
+                    if range.is_empty() || content.text.get(range.clone()).is_none() {
+                        return None;
+                    }
+                    seen.push(content);
+                }
+                for ((para, from, range), seen) in places.iter().zip(seen) {
+                    let Some(paragraph) = self.paragraph_mut(*para) else {
+                        continue;
+                    };
+                    let Paragraph { main, others, .. } = paragraph;
+                    let exact = others.iter_mut().find(|variant| variant.version == *from);
+                    if let Some(variant) = exact.or(main.as_mut()) {
+                        let content = Arc::make_mut(&mut variant.content);
+                        let fits = content.anchor(&seen, range, id);
+                        debug_assert!(fits, "範囲は上で見た");
+                    }
+                }
             }
             Op::Split {
                 para,

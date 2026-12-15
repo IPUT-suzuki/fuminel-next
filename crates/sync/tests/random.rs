@@ -34,6 +34,7 @@ struct Totals {
     held: usize,
     put_in_trash: usize,
     edited_in_trash: usize,
+    anchors: usize,
 }
 
 fn run(world: &mut World, random: &mut Random, steps: usize) {
@@ -143,6 +144,7 @@ fn one(seed: u64, steps: usize) -> Totals {
         held: sum(|d| d.held),
         put_in_trash: sum(|d| d.put_in_trash),
         edited_in_trash: sum(|d| d.edited_in_trash),
+        anchors: sum(|d| d.anchors),
     }
 }
 
@@ -178,7 +180,7 @@ fn devices_agree_and_nothing_is_lost() {
         ($($field:ident)*) => { $(all.$field = totals.iter().map(|t| t.$field).sum();)* };
     }
     add!(runs records kept crashes lost relayed duplicates rejected compacted refused
-         snapshots_sent attached skipped torn overlapped failed_saves rewound stopped conflicts held put_in_trash edited_in_trash);
+         snapshots_sent attached skipped torn overlapped failed_saves rewound stopped conflicts held put_in_trash edited_in_trash anchors);
     println!("{all:#?}");
     // 起こしたい場面が、どれも実際に起きたことを見る
     if runs >= 100 {
@@ -201,6 +203,7 @@ fn devices_agree_and_nothing_is_lost() {
             ("ロックで守った変更", all.held),
             ("ゴミ箱に入れた文章", all.put_in_trash),
             ("ゴミ箱の中の変更", all.edited_in_trash),
+            ("本文の目印", all.anchors),
         ] {
             assert!(count > 0, "{name}が1度も起きていない");
         }

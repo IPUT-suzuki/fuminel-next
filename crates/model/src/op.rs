@@ -1,4 +1,4 @@
-use std::sync::Arc;
+use std::{ops::Range, sync::Arc};
 
 use crate::{Change, Content, DeviceId, NodeId, Order, ParaId, Version};
 
@@ -106,6 +106,12 @@ pub enum Op {
         from: Version,
         changes: Vec<Change>,
     },
+    /// 本文の場所に目印を付ける。目印の id は、この変更の id。
+    ///
+    /// 段落の版は変えない。見ていた版から文字が直されていれば、残った文字の所へ移して付ける
+    Anchor {
+        places: Vec<(ParaId, Version, Range<usize>)>,
+    },
     /// 段落を2つに分ける。後ろの段落の id は、この変更の id
     Split {
         para: ParaId,
@@ -152,27 +158,24 @@ pub enum Op {
 
 impl Op {
     /// 当てるときに中身が要る段落の版。
-    pub fn needs(&self) -> impl Iterator<Item = (ParaId, Version)> {
+    pub fn needs(&self) -> Vec<(ParaId, Version)> {
         match self {
-            Self::Edit { para, from, .. } | Self::Split { para, from, .. } => {
-                [Some((*para, *from)), None]
-            }
+            Self::Edit { para, from, .. } | Self::Split { para, from, .. } => vec![(*para, *from)],
+            Self::Anchor { places } => places.iter().map(|(p, from, _)| (*p, *from)).collect(),
             Self::Join {
                 para,
                 from,
                 next,
                 next_from,
-            } => [Some((*para, *from)), Some((*next, *next_from))],
+            } => vec![(*para, *from), (*next, *next_from)],
             Self::Resolve {
                 para,
                 keep: Some(keep),
                 ..
-            } => [Some((*para, *keep)), None],
-            Self::RestoreText { para, version, .. } => [Some((*para, *version)), None],
-            _ => [None, None],
+            } => vec![(*para, *keep)],
+            Self::RestoreText { para, version, .. } => vec![(*para, *version)],
+            _ => Vec::new(),
         }
-        .into_iter()
-        .flatten()
     }
 }
 

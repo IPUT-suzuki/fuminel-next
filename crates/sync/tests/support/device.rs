@@ -4,7 +4,7 @@ use model::{
     Change, Content, Event, Home, Kind, Mark, MarkKind, NodeId, Op, OpId, Order, ParaId, Paragraph,
     Part, Place, State, WorkField,
 };
-use sync::{Author, Error, Pos, Replica, Save, Stamp, Stored, append_paragraph, replace};
+use sync::{Author, Error, Pos, Replica, Save, Stamp, Stored, anchor, append_paragraph, replace};
 
 use super::{Random, ledger::Ledger};
 
@@ -57,6 +57,7 @@ pub struct Device {
     pub held: usize,
     pub put_in_trash: usize,
     pub edited_in_trash: usize,
+    pub anchors: usize,
 }
 
 /// 書いたものを控えに写しながら書く。
@@ -97,6 +98,7 @@ impl Device {
             held: 0,
             put_in_trash: 0,
             edited_in_trash: 0,
+            anchors: 0,
         }
     }
 
@@ -224,8 +226,9 @@ impl Device {
         let done = match chosen {
             0..45 => self.type_on(random, ledger),
             45..60 => self.replace_range(random, ledger),
-            60..64 => self.decorate(random, ledger),
-            64..72 => self.settle_conflict(random, ledger),
+            60..63 => self.decorate(random, ledger),
+            63..66 => self.point(random, ledger),
+            66..72 => self.settle_conflict(random, ledger),
             72..76 => self.move_paragraph(random, ledger),
             76..80 => self.use_trash(random, ledger),
             _ => self.arrange(random, ledger),
@@ -351,6 +354,34 @@ impl Device {
             changes: vec![change],
         };
         self.pen(ledger).push(op).map(|_| ())
+    }
+
+    /// 本文の一節に目印を付ける。段落をまたぐこともある。
+    fn point(&mut self, random: &mut Random, ledger: &mut Ledger) -> Result<(), Error> {
+        let Some(home) = random.pick(&self.writable()).copied() else {
+            return Ok(());
+        };
+        let shown = shown(self.replica.view(), home);
+        if shown.is_empty() {
+            return Ok(());
+        }
+        let first = random.below(shown.len());
+        let last = (first + random.below(2)).min(shown.len() - 1);
+        let mut start = self.place_in(random, shown[first]);
+        let mut end = self.place_in(random, shown[last]);
+        if first == last && end.byte < start.byte {
+            std::mem::swap(&mut start, &mut end);
+        }
+        match anchor(&mut self.pen(ledger), home, start, end) {
+            Ok(id) => {
+                assert!(!self.replica.view().anchored(id).is_empty());
+                self.anchors += 1;
+                Ok(())
+            }
+            // 文字の無い範囲だった
+            Err(Error::Malformed) => Ok(()),
+            Err(error) => Err(error),
+        }
     }
 
     /// ぶつかった段落を選ぶか、横に残ったほうを書き続ける。

@@ -8,7 +8,7 @@ use model::{Change, Content, Home, NodeId, Op, OpId, ParaId, Paragraph, Part, Wh
 use support::world::World;
 use sync::{
     Author, Error, Head, PartKind, Pos, Record, Replica, Sealed, Snapshot, Stamp, Stored, ToServer,
-    replace, sealed_size,
+    anchor, replace, sealed_size,
 };
 
 fn id(index: u32) -> OpId {
@@ -641,4 +641,220 @@ fn conflicting_split_and_join_do_not_double_the_text() {
             (Some("場面0の段落2"), vec![]),
         ]
     );
+}
+
+// --- 本文の場所の目印 ---
+
+/// 段落の `range` に目印を付ける。
+fn point(world: &mut World, device: usize, para: ParaId, range: std::ops::Range<usize>) -> OpId {
+    let at = |byte| Pos { para, byte };
+    let mut pen = world.devices[device].pen(&mut world.ledger);
+    anchor(&mut pen, body(), at(range.start), at(range.end)).unwrap()
+}
+
+/// 目印が指す文字。
+fn pointed(world: &World, device: usize, id: OpId) -> Vec<String> {
+    let view = world.devices[device].replica.view();
+    let places = view.anchored(id).into_iter();
+    let text = |para| &view.paragraph(para).unwrap().main.as_ref().unwrap().content;
+    places
+        .map(|(para, range)| text(para).text[range].to_owned())
+        .collect()
+}
+
+/// 目印を付けただけで、利用者に選ばせない。どちらが先に届いても同じ。
+#[test]
+fn an_anchor_does_not_conflict_with_an_edit() {
+    for anchor_first in [true, false] {
+        let mut world = world(3);
+        // 「場面0の段落0」の「段落」
+        let id = point(&mut world, 0, para(0), 10..16);
+        type_at(&mut world, 1, para(0), "先に");
+        type_at(&mut world, 1, para(0), "もっと");
+        send(&mut world, usize::from(!anchor_first));
+        world.check();
+        for device in 0..3 {
+            let found = paragraph(&world, device, para(0));
+            assert_eq!(texts(&found), (Some("もっと先に場面0の段落0"), vec![]));
+            assert_eq!(pointed(&world, device, id), ["段落"]);
+        }
+        assert!(world.devices.iter().all(|device| device.conflicts == 0));
+    }
+}
+
+/// 目印と同時に、分ける・つなぐ・消す。
+#[test]
+fn an_anchor_does_not_conflict_with_a_split_a_join_or_a_removal() {
+    for anchor_first in [true, false] {
+        let mut world = world(2);
+        let split = point(&mut world, 0, para(0), 0..16);
+        let joined = point(&mut world, 0, para(1), 0..6);
+        let gone = point(&mut world, 0, para(2), 0..6);
+        let at = |index, byte| Pos {
+            para: para(index),
+            byte,
+        };
+        let mut pen = world.devices[1].pen(&mut world.ledger);
+        replace(&mut pen, body(), at(0, 10), at(0, 10), "\n").unwrap();
+        let end = "場面0の段落1".len();
+        replace(&mut pen, body(), at(1, end), at(2, 0), "").unwrap();
+        replace(&mut pen, body(), at(1, end), at(1, end + 10), "").unwrap();
+        send(&mut world, usize::from(!anchor_first));
+        world.check();
+        assert!(world.devices.iter().all(|device| device.conflicts == 0));
+        for device in 0..2 {
+            // 先に分けられていたら、元の段落に残った分だけを指す
+            let expected = if anchor_first {
+                vec!["場面0の", "段落"]
+            } else {
+                vec!["場面0の"]
+            };
+            assert_eq!(pointed(&world, device, split), expected);
+            assert_eq!(pointed(&world, device, joined), ["場面"]);
+            assert!(pointed(&world, device, gone).is_empty());
+        }
+    }
+}
+
+/// 離れている間に目印が付き、まとめ直されても、戻った端末は止まらない。
+#[test]
+fn an_anchor_does_not_look_like_a_reused_identity() {
+    let mut world = world(3);
+    world.cut(0);
+    type_at(&mut world, 0, para(0), "離れて");
+    world.devices[0].replica.seal();
+    world.flush(0);
+    let id = point(&mut world, 1, para(0), 10..16);
+    send(&mut world, 1);
+    world.compact(1, u64::MAX, false);
+    world.settle_only(&[1, 2]);
+    assert!(world.server.records.is_empty(), "記録はまとめに入った");
+    world.check();
+    assert_eq!(world.devices[0].replica.stopped(), None);
+    let found = paragraph(&world, 0, para(0));
+    assert_eq!(texts(&found), (Some("離れて場面0の段落0"), vec![]));
+    assert_eq!(pointed(&world, 0, id), ["段落"]);
+}
+
+/// 直す元にした段落が、同じ版のまま違う文字になっていたら止まる。目印が違うだけなら止まらない。
+///
+/// ほかの端末とサーバーがどちらも古い状態に戻り、同じ番号で別の文を書いた場合に当たる。
+#[test]
+fn a_base_with_other_text_stops_the_sync() {
+    for text in ["同じ", "別の"] {
+        let mut here = world(2);
+        type_at(&mut here, 1, para(0), "同じ");
+        send(&mut here, 1);
+        here.check();
+        here.cut(0);
+        type_at(&mut here, 0, para(0), "手元");
+
+        let mut there = world(2);
+        there.cut(0);
+        type_at(&mut there, 1, para(0), text);
+        there.devices[1].replica.seal();
+        point(&mut there, 1, para(0), 0..6);
+        there.devices[1].replica.seal();
+        there.settle_only(&[1]);
+        there.compact(1, u64::MAX, false);
+        there.settle_only(&[1]);
+        assert!(there.server.records.is_empty(), "記録はまとめに入った");
+
+        std::mem::swap(&mut here.devices[0], &mut there.devices[0]);
+        there.connect(0);
+        there.up(0);
+        let link = there.server.links.get_mut(&0).unwrap();
+        let replica = &mut there.devices[0].replica;
+        let results = link.down.drain(..).map(|message| replica.receive(message));
+        let result: Result<Vec<_>, _> = results.collect();
+        let expected = match text {
+            "同じ" => None,
+            _ => Some(Error::IdentityReused),
+        };
+        assert_eq!(result.err(), expected);
+        let found = paragraph(&there, 0, para(0));
+        assert!(texts(&found).0.unwrap().starts_with("手元同じ"));
+    }
+}
+
+/// 元にした版が捨てられ、中身を添えて送り直しても、付いていた目印は消えない。
+///
+/// つながったままなら記録は断られ、届いていた目印ごと添える。離れていたら、目印の無い中身を添える。
+#[test]
+fn an_attached_base_does_not_erase_an_anchor() {
+    for away in [false, true] {
+        let mut world = world(3);
+        if away {
+            world.cut(0);
+        }
+        type_at(&mut world, 0, para(0), "手元");
+        world.devices[0].replica.seal();
+        world.flush(0);
+        // サーバーが受け取る前に、もう1台が目印を付け、文字も直して、まとめ直す
+        let id = point(&mut world, 1, para(0), 10..16);
+        type_at(&mut world, 1, para(0), "別に");
+        world.devices[1].replica.seal();
+        world.settle_only(&[1]);
+        world.compact(1, u64::MAX, false);
+        world.settle_only(&[1]);
+        assert!(world.server.records.is_empty(), "記録はまとめに入った");
+        world.check();
+        assert_eq!(world.server.counts.rejected, usize::from(!away));
+        for device in 0..3 {
+            let found = paragraph(&world, device, para(0));
+            let others = vec!["手元場面0の段落0"];
+            assert_eq!(texts(&found), (Some("別に場面0の段落0"), others));
+            assert!(pointed(&world, device, id).contains(&"段落".to_owned()));
+        }
+        let mut archive = world.server.archive.iter();
+        let attached = archive.find_map(|(_, sealed)| {
+            let batch = Record::open(sealed).unwrap().batch;
+            batch.attached.into_iter().next()
+        });
+        let attached = attached.expect("中身を添えた");
+        assert_eq!(attached.content.marks.is_empty(), away);
+    }
+}
+
+/// 目印の記録が古く、見ていた版がもう捨てられていても、違う場所を指さない。
+#[test]
+fn a_late_anchor_finds_its_text_or_nothing() {
+    let start = "場面0の段落0";
+    // （別の端末が直す範囲、置き換える文字、目印が指す文字）
+    for (range, text, expected) in [
+        (0..0, "前に", vec!["段落"]),
+        (start.len()..start.len(), "後に", vec!["段落"]),
+        (13..13, "長い", vec!["段長い落"]),
+        (0..13, "書き直した", vec!["落"]),
+        (0..start.len(), "まったく別の文", vec![]),
+        (10..16, "章", vec![]),
+    ] {
+        let mut world = world(3);
+        world.cut(0);
+        let id = point(&mut world, 0, para(0), 10..16);
+        world.devices[0].replica.seal();
+        world.flush(0);
+        let at = |byte| Pos {
+            para: para(0),
+            byte,
+        };
+        let mut pen = world.devices[1].pen(&mut world.ledger);
+        replace(&mut pen, body(), at(range.start), at(range.end), text).unwrap();
+        send(&mut world, 1);
+        type_at(&mut world, 2, para(1), "続き");
+        world.settle_only(&[1, 2]);
+        world.compact(1, u64::MAX, false);
+        world.settle_only(&[1, 2]);
+        let base = world.devices[1].replica.confirmed();
+        assert!(base.content(para(0), para(0).0).is_none(), "元の版は捨てた");
+        world.check();
+        let mut batches = world.server.archive.iter();
+        assert!(batches.any(|(_, sealed)| {
+            let batch = Record::open(sealed).unwrap().batch;
+            batch.device == 1 && !batch.attached.is_empty()
+        }));
+        for device in 0..3 {
+            assert_eq!(pointed(&world, device, id), expected, "{range:?} {text}");
+        }
+    }
 }

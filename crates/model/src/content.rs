@@ -1,4 +1,6 @@
-use std::ops::Range;
+use std::{borrow::Cow, collections::HashMap, ops::Range};
+
+use crate::OpId;
 
 #[derive(Clone, Debug, PartialEq, Eq, PartialOrd, Ord)]
 pub enum MarkKind {
@@ -7,6 +9,25 @@ pub enum MarkKind {
     Emphasis,
     /// 縦中横
     Upright,
+    /// 本文の場所の目印。中は、付けた変更の id。画面には出ない。
+    ///
+    /// 文字と一緒に動き、指す文字が1つでも残る間は残る。段落を分けると、同じ id のまま両方に分かれる。
+    /// 付けても段落の版は変わらない（[`crate::Op::Anchor`]）ので、同じ版でも、目印があるかは端末で違いうる。
+    Anchor(OpId),
+}
+
+impl MarkKind {
+    /// 同じ文字に重ねて付けられない種類か。目印は、別のものなら重ねられる。
+    fn excludes(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Anchor(a), Self::Anchor(b)) => a == b,
+            _ => std::mem::discriminant(self) == std::mem::discriminant(other),
+        }
+    }
+
+    pub fn is_anchor(&self) -> bool {
+        matches!(self, Self::Anchor(_))
+    }
 }
 
 /// 文字の範囲に付く飾り。範囲は段落の中の UTF-8 のバイト位置。
@@ -32,9 +53,9 @@ pub enum Change {
         delete: usize,
         insert: String,
     },
-    /// 飾りを付ける。重なっている同じ種類の飾りは外す。
+    /// 飾りを付ける。重なっている同じ種類の飾りは外す。目印は、重なるか接する同じ目印とつなぐ。
     Mark(Mark),
-    /// 範囲に重なる飾りをすべて外す。
+    /// 範囲に重なる飾りをすべて外す。目印は残す。
     Unmark(Range<usize>),
 }
 
@@ -57,14 +78,16 @@ impl Content {
             .marks
             .is_sorted_by(|a, b| (a.range.start, &a.kind) <= (b.range.start, &b.kind));
         let mut ends = [0; 3];
+        let mut anchors = HashMap::new();
         inside
             && sorted
             && self.marks.iter().all(|mark| {
-                let end = &mut ends[match mark.kind {
-                    MarkKind::Ruby(_) => 0,
-                    MarkKind::Emphasis => 1,
-                    MarkKind::Upright => 2,
-                }];
+                let end = match mark.kind {
+                    MarkKind::Ruby(_) => &mut ends[0],
+                    MarkKind::Emphasis => &mut ends[1],
+                    MarkKind::Upright => &mut ends[2],
+                    MarkKind::Anchor(id) => anchors.entry(id).or_default(),
+                };
                 let apart = *end <= mark.range.start;
                 *end = mark.range.end;
                 apart
@@ -73,7 +96,9 @@ impl Content {
 
     /// 変更を当てる。範囲が文字に合わなければ `false` を返し、何も変えない。
     ///
-    /// 飾りの扱いは `tategaki` と同じ。内側だけの書き換えでは傍点を伸び縮みさせ、ほかは外す。
+    /// 内側だけの書き換えでは、傍点と目印を伸び縮みさせる。それより外にかかる書き換えでは、目印は
+    /// 残った文字の分に縮め、ほかの飾りは外す。ルビは読みが合わなくなるので、内側だけでも外す。
+    ///
     /// ここを変えると、同じ記録から違う中身ができる。変えるときは記録の形の版を上げる。
     #[must_use]
     pub fn change(&mut self, change: &Change) -> bool {
@@ -96,53 +121,79 @@ impl Content {
                         mark.range = shifted(start)..shifted(stop);
                         return true;
                     }
+                    let anchor = mark.kind.is_anchor();
                     let inside = start < *at && end < stop;
-                    if inside && mark.kind == MarkKind::Emphasis {
+                    if inside && (anchor || mark.kind == MarkKind::Emphasis) {
                         mark.range.end = shifted(stop);
+                        return true;
+                    }
+                    if anchor && start < *at {
+                        mark.range.end = *at;
+                        return true;
+                    }
+                    if anchor && end < stop {
+                        mark.range = *at + insert.len()..shifted(stop);
                         return true;
                     }
                     false
                 });
+                self.sort();
                 true
             }
             Change::Mark(mark) => {
                 if mark.range.is_empty() || self.text.get(mark.range.clone()).is_none() {
                     return false;
                 }
-                let same = |kind: &MarkKind| {
-                    std::mem::discriminant(kind) == std::mem::discriminant(&mark.kind)
-                };
-                self.marks
-                    .retain(|old| !(same(&old.kind) && overlaps(&old.range, &mark.range)));
-                self.marks.push(mark.clone());
-                self.marks
-                    .sort_by(|a, b| (a.range.start, &a.kind).cmp(&(b.range.start, &b.kind)));
+                let mut mark = mark.clone();
+                self.marks.retain(|old| {
+                    let same = old.kind.excludes(&mark.kind);
+                    if same && mark.kind.is_anchor() && touches(&old.range, &mark.range) {
+                        mark.range = hull(&old.range, &mark.range);
+                        return false;
+                    }
+                    !(same && overlaps(&old.range, &mark.range))
+                });
+                self.marks.push(mark);
+                self.sort();
                 true
             }
             Change::Unmark(range) => {
                 if self.text.get(range.clone()).is_none() {
                     return false;
                 }
-                self.marks.retain(|mark| !overlaps(&mark.range, range));
+                self.marks
+                    .retain(|mark| mark.kind.is_anchor() || !overlaps(&mark.range, range));
                 true
             }
         }
     }
 
-    /// 位置で2つに分ける。境目をまたぐ飾りは外す。
+    fn sort(&mut self) {
+        self.marks
+            .sort_by(|a, b| (a.range.start, &a.kind).cmp(&(b.range.start, &b.kind)));
+    }
+
+    /// 位置で2つに分ける。境目をまたぐ飾りは外し、目印は両方に分ける。
     pub fn split(&self, at: usize) -> Option<(Self, Self)> {
         let (head, tail) = self.text.split_at_checked(at)?;
         let (mut head, mut tail) = (Self::plain(head), Self::plain(tail));
         for mark in &self.marks {
-            if mark.range.end <= at {
-                head.marks.push(mark.clone());
-            } else if mark.range.start >= at {
-                tail.marks.push(Mark {
-                    range: mark.range.start - at..mark.range.end - at,
-                    kind: mark.kind.clone(),
-                });
+            let Range { start, end } = mark.range;
+            if start < at && at < end && !mark.kind.is_anchor() {
+                continue;
+            }
+            let part = |range| Mark {
+                range,
+                kind: mark.kind.clone(),
+            };
+            if start < at {
+                head.marks.push(part(start..end.min(at)));
+            }
+            if end > at {
+                tail.marks.push(part(start.max(at) - at..end - at));
             }
         }
+        tail.sort();
         Some((head, tail))
     }
 
@@ -150,16 +201,89 @@ impl Content {
         let mut joined = self.clone();
         let base = joined.text.len();
         joined.text.push_str(&next.text);
-        joined.marks.extend(next.marks.iter().map(|mark| Mark {
-            range: mark.range.start + base..mark.range.end + base,
-            kind: mark.kind.clone(),
-        }));
+        for mark in &next.marks {
+            let range = mark.range.start + base..mark.range.end + base;
+            let halves = |old: &&mut Mark| old.range.end == range.start && old.kind == mark.kind;
+            match joined.marks.iter_mut().find(halves) {
+                // 分けた目印を、つないだときに1つに戻す
+                Some(old) if mark.kind.is_anchor() => old.range.end = range.end,
+                _ => joined.marks.push(Mark {
+                    range,
+                    kind: mark.kind.clone(),
+                }),
+            }
+        }
+        joined.sort();
         joined
     }
+
+    /// 目印を除いた中身。
+    pub fn without_anchors(&self) -> Cow<'_, Self> {
+        if !self.marks.iter().any(|mark| mark.kind.is_anchor()) {
+            return Cow::Borrowed(self);
+        }
+        let marks = self.marks.iter().filter(|mark| !mark.kind.is_anchor());
+        Cow::Owned(Self {
+            text: self.text.clone(),
+            marks: marks.cloned().collect(),
+        })
+    }
+
+    /// `seen` を見て `range` に付けた目印を足す。文字が書き換わっていれば、残った文字の所へ移す。
+    /// 指す文字がもう無ければ、何も足さない。範囲が `seen` の文字に合わなければ `false` を返す。
+    #[must_use]
+    pub(crate) fn anchor(&mut self, seen: &Self, range: &Range<usize>, id: OpId) -> bool {
+        let mut moved = Self::plain(&*seen.text);
+        let mark = Mark {
+            range: range.clone(),
+            kind: MarkKind::Anchor(id),
+        };
+        if !moved.change(&Change::Mark(mark)) {
+            return false;
+        }
+        if let Some((old, new)) = difference(&seen.text, &self.text) {
+            let change = Change::Splice {
+                at: old.start,
+                delete: old.len(),
+                insert: new.to_owned(),
+            };
+            assert!(moved.change(&change), "2つの文字から作った変更は、必ず合う");
+        }
+        for mark in moved.marks {
+            assert!(self.change(&Change::Mark(mark)), "文字は同じ");
+        }
+        true
+    }
+}
+
+/// `old` のどの範囲を何に替えると `new` になるか。始めと終わりの同じ所を除いた1か所で答える。
+pub fn difference<'a>(old: &str, new: &'a str) -> Option<(Range<usize>, &'a str)> {
+    if old == new {
+        return None;
+    }
+    let pairs = old.bytes().zip(new.bytes());
+    let mut start = pairs.take_while(|(a, b)| a == b).count();
+    while !old.is_char_boundary(start) || !new.is_char_boundary(start) {
+        start -= 1;
+    }
+    let pairs = old[start..].bytes().rev().zip(new[start..].bytes().rev());
+    let mut end = pairs.take_while(|(a, b)| a == b).count();
+    while !old.is_char_boundary(old.len() - end) || !new.is_char_boundary(new.len() - end) {
+        end -= 1;
+    }
+    Some((start..old.len() - end, &new[start..new.len() - end]))
 }
 
 fn overlaps(a: &Range<usize>, b: &Range<usize>) -> bool {
     a.start < b.end && b.start < a.end
+}
+
+fn touches(a: &Range<usize>, b: &Range<usize>) -> bool {
+    a.start <= b.end && b.start <= a.end
+}
+
+fn hull(a: &Range<usize>, b: &Range<usize>) -> Range<usize> {
+    a.start.min(b.start)..a.end.max(b.end)
 }
 
 impl Change {
@@ -196,6 +320,13 @@ impl Change {
 mod tests {
     use super::*;
 
+    fn anchor(index: u32) -> OpId {
+        OpId {
+            index,
+            ..OpId::default()
+        }
+    }
+
     fn splice(at: usize, delete: usize, insert: &str) -> Change {
         Change::Splice {
             at,
@@ -219,6 +350,8 @@ mod tests {
                 MarkKind::Emphasis,
                 MarkKind::Ruby("r".into()),
                 MarkKind::Upright,
+                MarkKind::Anchor(anchor(1)),
+                MarkKind::Anchor(anchor(2)),
             ] {
                 let from = next(9);
                 let range = from..from + 1 + next(10 - from);
@@ -299,5 +432,121 @@ mod tests {
         let (head, tail) = content.split(9).unwrap();
         assert_eq!(head.join(&tail), content);
         assert_eq!(content.split(3).unwrap().0.marks, []);
+    }
+
+    /// 目印が指す文字。
+    fn pointed(content: &Content) -> Vec<&str> {
+        let marks = content.marks.iter().filter(|mark| mark.kind.is_anchor());
+        marks
+            .map(|mark| &content.text[mark.range.clone()])
+            .collect()
+    }
+
+    /// 「吾輩は猫である」の「は猫で」に目印を付けたもの。
+    fn pointing() -> Content {
+        let mut content = Content::plain("吾輩は猫である");
+        let (range, kind) = (6..15, MarkKind::Anchor(anchor(1)));
+        assert!(content.change(&Change::Mark(Mark { range, kind })));
+        assert_eq!(pointed(&content), ["は猫で"]);
+        content
+    }
+
+    #[test]
+    fn anchors_follow_a_rewrite() {
+        for (at, delete, insert, expected) in [
+            (0, 6, "私", vec!["は猫で"]),
+            (6, 0, "さん", vec!["は猫で"]),
+            (15, 0, "は", vec!["は猫で"]),
+            (9, 0, "三毛", vec!["は三毛猫で"]),
+            (9, 3, "犬", vec!["は犬で"]),
+            (9, 3, "", vec!["はで"]),
+            (3, 6, "輩が", vec!["猫で"]),
+            (12, 6, "だ", vec!["は猫"]),
+            // 指す文字がすべて無くなれば、目印も無くなる
+            (6, 9, "", vec![]),
+            (6, 9, "は犬で", vec![]),
+            (0, 21, "", vec![]),
+        ] {
+            let mut content = pointing();
+            assert!(content.change(&splice(at, delete, insert)));
+            assert!(content.is_valid());
+            assert_eq!(pointed(&content), expected, "{at} {delete} {insert}");
+        }
+    }
+
+    #[test]
+    fn anchors_survive_a_split_and_a_join() {
+        let content = pointing();
+        for (at, head, tail) in [
+            (3, vec![], vec!["は猫で"]),
+            (6, vec![], vec!["は猫で"]),
+            (9, vec!["は"], vec!["猫で"]),
+            (15, vec!["は猫で"], vec![]),
+        ] {
+            let halves = content.split(at).unwrap();
+            assert_eq!((pointed(&halves.0), pointed(&halves.1)), (head, tail));
+            assert_eq!(halves.0.join(&halves.1), content, "つなぐと元に戻る");
+        }
+    }
+
+    #[test]
+    fn anchors_stay_when_marks_are_removed_or_put_on() {
+        let mut content = pointing();
+        let emphasis = |range| {
+            Change::Mark(Mark {
+                range,
+                kind: MarkKind::Emphasis,
+            })
+        };
+        assert!(content.change(&emphasis(0..12)));
+        assert!(content.change(&emphasis(9..21)));
+        assert!(content.change(&Change::Unmark(0..21)));
+        assert_eq!(content, pointing());
+        assert_eq!(*content.without_anchors(), Content::plain("吾輩は猫である"));
+        // 別の目印は重なってよい
+        let (range, kind) = (9..21, MarkKind::Anchor(anchor(2)));
+        assert!(content.change(&Change::Mark(Mark { range, kind })));
+        assert!(content.is_valid());
+        assert_eq!(pointed(&content), ["は猫で", "猫である"]);
+    }
+
+    /// 古い文字を見て付けた目印が、今の文字のどこに付くか。
+    #[test]
+    fn a_late_anchor_moves_to_the_text_that_is_left() {
+        let seen = Content::plain("吾輩は猫である");
+        for (now, expected) in [
+            ("吾輩は猫である", vec!["猫"]),
+            ("さて、吾輩は猫である", vec!["猫"]),
+            // 違いは1か所とみなすので、前と後ろの両方が直されていると、間の文字も替わったものとする
+            ("さて、吾輩は猫である。", vec![]),
+            ("吾輩は猫", vec!["猫"]),
+            ("吾輩は犬である", vec![]),
+            ("", vec![]),
+        ] {
+            let mut content = Content::plain(now);
+            assert!(content.anchor(&seen, &(9..12), anchor(1)));
+            assert!(content.is_valid());
+            assert_eq!(pointed(&content), expected, "{now}");
+        }
+        for range in [9..9, 9..11, 9..99] {
+            let mut content = seen.clone();
+            assert!(!content.anchor(&seen, &range, anchor(1)));
+            assert_eq!(content, seen);
+        }
+    }
+
+    #[test]
+    fn difference_is_one_span_on_character_boundaries() {
+        for (old, new, expected) in [
+            ("あい", "あい", None),
+            ("あい", "あうい", Some((3..3, "う"))),
+            ("ああ", "あああ", Some((6..6, "あ"))),
+            // 「あ」と「い」は先頭の2バイトが同じ
+            ("あ", "い", Some((0..3, "い"))),
+            ("", "あ", Some((0..0, "あ"))),
+            ("あい", "", Some((0..6, ""))),
+        ] {
+            assert_eq!(difference(old, new), expected, "{old} {new}");
+        }
     }
 }
