@@ -1,8 +1,8 @@
 //! 元に戻す・やり直す。戻すのは自分の変更だけ。
 
-use std::{ops::Range, sync::Arc};
+use std::{collections::BTreeMap, ops::Range, sync::Arc};
 
-use model::{Content, Edit, Mark, MarkKind};
+use model::{Change, Content, Edit, Mark, MarkKind};
 
 use crate::{diff::Hunk, document::Document};
 
@@ -28,9 +28,17 @@ pub(crate) enum Source {
     Redo,
 }
 
-/// 書き換え1つを戻すのに要るもの。
+/// 戻すときの1回分。
 #[derive(Clone, Debug)]
-pub(crate) struct Step {
+pub(crate) enum Step {
+    Write(Write),
+    /// 飾りだけの書き換え。段落ごとに分ける
+    Marks(Vec<Restyled>),
+}
+
+/// 文字の書き換え1つを戻すのに要るもの。
+#[derive(Clone, Debug)]
+pub(crate) struct Write {
     /// 書き換えたあとの文字の範囲。本文の始めからのバイト数で、段落の切れ目を1と数える
     pub range: Range<usize>,
     /// その範囲に入れた文字
@@ -44,7 +52,7 @@ pub(crate) struct Step {
     pub kind: Kind,
 }
 
-impl Step {
+impl Write {
     fn old_text(&self) -> String {
         let last = self.before.len() - 1;
         let lines = self.before.iter().enumerate().map(|(line, content)| {
@@ -92,7 +100,27 @@ impl Step {
         document.text_in(at(self.range.start)..at(self.range.end))
     }
 
-    /// 戻すための書き換え。飾りも、外れたものを付け直す。
+    /// 範囲をまたぐ飾りのうち、この書き換えで外れず、伸び縮みしただけのものか。
+    fn kept(&self, mark: &Mark) -> bool {
+        let [before] = &*self.before else {
+            return false;
+        };
+        let Range { start, end } = mark.range;
+        if self.inserted.contains('\n') || start >= self.from || end <= self.to {
+            return false;
+        }
+        let mut after = (**before).clone();
+        let splice = Change::Splice {
+            at: self.from,
+            delete: self.to - self.from,
+            insert: self.inserted.clone(),
+        };
+        let range = start..end + self.inserted.len() - (self.to - self.from);
+        let kind = mark.kind.clone();
+        after.change(&splice) && after.marks.contains(&Mark { range, kind })
+    }
+
+    /// 戻すための書き換え。飾りも、この書き換えで外れたものを付け直す。
     fn edit(&self, document: &Document) -> Edit {
         let start = document.pos_at_flat(self.range.start);
         let end = document.pos_at_flat(self.range.end);
@@ -114,6 +142,10 @@ impl Step {
                 let Range { start, end } = mark.range;
                 // 空の範囲では、またいでいるものだけが残る。書き換えで外れた分に当たる
                 if start >= to || end <= from {
+                    continue;
+                }
+                // 外していない飾りが今は無いなら、外したのはほかの端末なので、付け直さない
+                if !mark.kind.is_anchor() && self.kept(mark) {
                     continue;
                 }
                 let inside = start.max(from)..end.min(to);
@@ -152,6 +184,114 @@ impl Step {
     }
 }
 
+/// 1つの段落で、付けた飾りと外した飾り。範囲は本文の始めからのバイト数で、段落の切れ目を1と数える。
+#[derive(Clone, Debug)]
+pub(crate) struct Restyled {
+    added: Vec<Mark>,
+    removed: Vec<Mark>,
+}
+
+impl Restyled {
+    /// `start` は、段落の始まり。変わっていなければ `None`。
+    pub fn new(before: &Content, after: &Content, start: usize) -> Option<Self> {
+        let only = |a: &Content, b: &Content| -> Vec<Mark> {
+            let only = differing(a, b).cloned();
+            let only = only.map(|Mark { range, kind }| Mark {
+                range: range.start + start..range.end + start,
+                kind,
+            });
+            only.collect()
+        };
+        let (added, removed) = (only(after, before), only(before, after));
+        (!added.is_empty() || !removed.is_empty()).then_some(Self { added, removed })
+    }
+
+    fn marks(&mut self) -> impl Iterator<Item = &mut Mark> {
+        self.added.iter_mut().chain(&mut self.removed)
+    }
+
+    /// 戻したあとの段落の中身と、段落の番号。
+    ///
+    /// 付けた飾りが今もそのままあり、外した所に別の飾りが付いていないときだけ戻せる。
+    fn undone(&self, document: &Document) -> Option<(usize, Content)> {
+        let first = self.added.iter().chain(&self.removed).next()?.range.start;
+        let (index, byte) = document.locate(document.pos_at_flat(first));
+        let start = first - byte;
+        let local = |mark: &Mark| {
+            Some(Mark {
+                range: mark.range.start.checked_sub(start)?..mark.range.end.checked_sub(start)?,
+                kind: mark.kind.clone(),
+            })
+        };
+        let mut content = (**document.paragraphs()[index].content()).clone();
+        for mark in &self.added {
+            let mark = local(mark)?;
+            let found = content.marks.iter().position(|old| *old == mark)?;
+            content.marks.remove(found);
+        }
+        for mark in &self.removed {
+            let count = content.marks.len();
+            let put = content.change(&Change::Mark(local(mark)?));
+            if !put || content.marks.len() != count + 1 {
+                return None;
+            }
+        }
+        Some((index, content))
+    }
+
+    /// 書き換わった所の外なら、位置を動かして `true` を返す。
+    fn rebase(&mut self, at: usize, delete: usize, insert: usize) -> bool {
+        let start = self.marks().map(|mark| mark.range.start).min();
+        let end = self.marks().map(|mark| mark.range.end).max();
+        if start.is_some_and(|start| at + delete <= start) {
+            for mark in self.marks() {
+                let Range { start, end } = mark.range;
+                mark.range = start - delete + insert..end - delete + insert;
+            }
+            return true;
+        }
+        end.is_some_and(|end| end <= at)
+    }
+}
+
+/// `a` にだけある飾り。目印は、飾りの操作では変わらないので見ない。
+fn differing<'a>(a: &'a Content, b: &Content) -> impl Iterator<Item = &'a Mark> {
+    let shown = a.marks.iter().filter(|mark| !mark.kind.is_anchor());
+    shown.filter(|mark| !b.marks.contains(mark))
+}
+
+/// 段落の飾りを `after` のとおりにする書き換え。`after` は段落の番号と中身で、文字は今と同じ。
+/// 変わる所が無ければ `None`。
+pub(crate) fn restyle(document: &Document, mut after: BTreeMap<usize, Content>) -> Option<Edit> {
+    let paragraphs = document.paragraphs();
+    after.retain(|index, content| content.marks != paragraphs[*index].marks());
+    let (&first, &last) = (after.keys().next()?, after.keys().next_back()?);
+    let changed = |index: usize| {
+        let (old, new) = (&**paragraphs[index].content(), &after[&index]);
+        let changed = differing(old, new).chain(differing(new, old));
+        changed.map(|mark| mark.range.clone())
+    };
+    let start = changed(first).map(|range| range.start).min()?;
+    let end = changed(last).map(|range| range.end).max()?;
+    let mut marks = Vec::new();
+    for (line, index) in (first..=last).enumerate() {
+        let content = after.get(&index).unwrap_or(paragraphs[index].content());
+        let from = if index == first { start } else { 0 };
+        let to = if index == last { end } else { usize::MAX };
+        let inside = content.marks.iter().filter(|mark| {
+            !mark.kind.is_anchor() && mark.range.start < to && from < mark.range.end
+        });
+        marks.extend(inside.map(|mark| (line, mark.clone())));
+    }
+    let (start, end) = (document.at(first, start), document.at(last, end));
+    Some(Edit {
+        start,
+        end,
+        text: document.text_in(start..end),
+        marks: Some(marks),
+    })
+}
+
 #[derive(Debug, Default)]
 pub(crate) struct History {
     undo: Vec<Step>,
@@ -168,11 +308,11 @@ impl History {
     }
 
     pub fn undo(&mut self, document: &Document) -> Option<Edit> {
-        Some(top(&mut self.undo, document)?.edit(document))
+        top(&mut self.undo, document)
     }
 
     pub fn redo(&mut self, document: &Document) -> Option<Edit> {
-        Some(top(&mut self.redo, document)?.edit(document))
+        top(&mut self.redo, document)
     }
 
     /// 書き換えを、戻せるように覚える。
@@ -180,7 +320,10 @@ impl History {
         match source {
             Source::Write(_) => {
                 self.redo.clear();
-                let merged = self.undo.last_mut().is_some_and(|top| top.absorb(&step));
+                let merged = match (self.undo.last_mut(), &step) {
+                    (Some(Step::Write(top)), Step::Write(step)) => top.absorb(step),
+                    _ => false,
+                };
                 if !merged {
                     self.undo.push(step);
                 }
@@ -202,7 +345,7 @@ impl History {
 
     /// ここまでと、次の書き換えをまとめない。
     pub fn seal(&mut self) {
-        if let Some(top) = self.undo.last_mut() {
+        if let Some(Step::Write(top)) = self.undo.last_mut() {
             top.kind = Kind::Other;
         }
     }
@@ -223,19 +366,30 @@ impl History {
     }
 }
 
-/// いちばん上の段。入れた文字が今もその範囲にあるものだけを返し、違えば忘れて次を見る。
-///
-/// 戻すときに消してよいのは、その書き換えが入れた文字だけ。位置の計算が合っていれば忘れることは無い。
-fn top<'a>(stack: &'a mut Vec<Step>, document: &Document) -> Option<&'a Step> {
+/// いちばん上の段を戻す書き換え。戻せない段は忘れて、次を見る。
+fn top(stack: &mut Vec<Step>, document: &Document) -> Option<Edit> {
     while let Some(step) = stack.last() {
-        let found = step.found(document);
-        if found == step.inserted {
-            break;
+        match step {
+            // 戻すときに消してよいのは、その書き換えが入れた文字だけ。位置の計算が合っていれば、
+            // 忘れることは無い
+            Step::Write(write) => {
+                let found = write.found(document);
+                if found == write.inserted {
+                    return Some(write.edit(document));
+                }
+                debug_assert!(false, "{:?} のはずが {found:?}", write.inserted);
+            }
+            Step::Marks(places) => {
+                let undone = places.iter().filter_map(|place| place.undone(document));
+                let edit = restyle(document, undone.collect());
+                if edit.is_some() {
+                    return edit;
+                }
+            }
         }
-        debug_assert!(false, "{:?} のはずが {found:?}", step.inserted);
         forget(stack, stack.len() - 1);
     }
-    stack.last()
+    None
 }
 
 /// `index` の段を忘れる。
@@ -243,11 +397,11 @@ fn top<'a>(stack: &'a mut Vec<Step>, document: &Document) -> Option<&'a Step> {
 /// 下の段の位置は、この段を戻した本文のもの。戻さないことになるので、その分だけ動かす。
 fn forget(stack: &mut Vec<Step>, index: usize) {
     let above = stack.split_off(index + 1);
-    if let Some(step) = stack.pop() {
+    if let Some(Step::Write(write)) = stack.pop() {
         let hunk = Hunk {
-            at: step.range.start,
-            delete: step.old_len(),
-            insert: step.inserted,
+            at: write.range.start,
+            delete: write.old_len(),
+            insert: write.inserted,
         };
         rebase(stack, &hunk);
     }
@@ -259,10 +413,10 @@ fn forget(stack: &mut Vec<Step>, index: usize) {
 /// 戻った文字には、ほかの端末の直しが混ざることがある。行ごとに、前半か後半が残っているかを見る。
 fn forget_returned(stack: &mut Vec<Step>, hunks: &[Hunk]) {
     for index in (0..stack.len()).rev() {
-        let Some(step) = stack.get(index) else {
+        let Some(Step::Write(write)) = stack.get(index) else {
             continue;
         };
-        let old = step.old_text();
+        let old = write.old_text();
         let halves = old.split('\n').flat_map(|line| {
             let (head, tail) = line.split_at(line.floor_char_boundary(line.len() / 2));
             [head, tail]
@@ -278,10 +432,20 @@ fn rebase(stack: &mut Vec<Step>, hunk: &Hunk) {
     let (mut at, mut delete, mut insert) = (hunk.at, hunk.delete, hunk.insert.len());
     // 上の段の位置は今の本文のもの。下の段の位置は、上の段を戻した本文のもの
     for index in (0..stack.len()).rev() {
-        let step = &mut stack[index];
-        let (Range { start, end }, old) = (step.range.clone(), step.old_len());
+        let write = match &mut stack[index] {
+            Step::Write(write) => write,
+            Step::Marks(places) => {
+                // 文字の位置は変わらないので、忘れても下の段には響かない
+                places.retain_mut(|place| place.rebase(at, delete, insert));
+                if places.is_empty() {
+                    stack.remove(index);
+                }
+                continue;
+            }
+        };
+        let (Range { start, end }, old) = (write.range.clone(), write.old_len());
         if at + delete <= start {
-            step.range = start - delete + insert..end - delete + insert;
+            write.range = start - delete + insert..end - delete + insert;
         } else if end <= at {
             at = at - (end - start) + old;
         } else {

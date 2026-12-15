@@ -168,6 +168,85 @@ impl Content {
         }
     }
 
+    /// 範囲の文字すべてに傍点が付いているか。
+    pub fn is_emphasized(&self, range: &Range<usize>) -> bool {
+        let dots = self.marks.iter().filter(|m| m.kind == MarkKind::Emphasis);
+        let reached = dots.fold(range.start, |reached, mark| match mark.range.start {
+            start if start <= reached => reached.max(mark.range.end),
+            _ => reached,
+        });
+        reached >= range.end
+    }
+
+    /// 範囲に傍点を付けるか、外す。範囲が文字に合わなければ `false` を返し、何も変えない。
+    ///
+    /// 付けるときは、重なるか接する傍点とつなぐ。外すときは、範囲の外の傍点を残す。
+    #[must_use]
+    pub fn emphasize(&mut self, range: Range<usize>, on: bool) -> bool {
+        let mut mark = Mark {
+            range,
+            kind: MarkKind::Emphasis,
+        };
+        if on {
+            if self.is_emphasized(&mark.range) {
+                return self.text.get(mark.range).is_some();
+            }
+            for old in self.marks.iter().filter(|old| old.kind == mark.kind) {
+                if touches(&old.range, &mark.range) {
+                    mark.range = hull(&old.range, &mark.range);
+                }
+            }
+            return self.change(&Change::Mark(mark));
+        }
+        let Range { start, end } = mark.range;
+        if self.text.get(start..end).is_none() {
+            return false;
+        }
+        let mut rest = Vec::new();
+        self.marks.retain(|old| {
+            if old.kind != mark.kind || !overlaps(&old.range, &(start..end)) {
+                return true;
+            }
+            rest.extend([old.range.start..start, end..old.range.end]);
+            false
+        });
+        let rest = rest.into_iter().filter(|range| !range.is_empty());
+        self.marks.extend(rest.map(|range| Mark {
+            range,
+            kind: MarkKind::Emphasis,
+        }));
+        self.sort();
+        true
+    }
+
+    /// 範囲にかかるルビの読み。前から順に返す。
+    pub fn rubies(&self, range: &Range<usize>) -> impl Iterator<Item = &str> {
+        self.marks.iter().filter_map(|mark| match &mark.kind {
+            MarkKind::Ruby(reading) if overlaps(&mark.range, range) => Some(&**reading),
+            _ => None,
+        })
+    }
+
+    /// 範囲にルビを付ける。読みが空なら外す。範囲が文字に合わなければ `false` を返し、何も変えない。
+    ///
+    /// ルビの読みは分けられないので、範囲に一部でもかかるルビがあれば、その全体を範囲に含めて、1つの
+    /// ルビにする。外すときも全体を外す。
+    #[must_use]
+    pub fn set_ruby(&mut self, mut range: Range<usize>, reading: &str) -> bool {
+        if range.is_empty() || self.text.get(range.clone()).is_none() {
+            return false;
+        }
+        self.marks.retain(|old| {
+            let found = matches!(old.kind, MarkKind::Ruby(_)) && overlaps(&old.range, &range);
+            if found {
+                range = hull(&old.range, &range);
+            }
+            !found
+        });
+        let kind = MarkKind::Ruby(reading.to_owned());
+        reading.is_empty() || self.change(&Change::Mark(Mark { range, kind }))
+    }
+
     fn sort(&mut self) {
         self.marks
             .sort_by(|a, b| (a.range.start, &a.kind).cmp(&(b.range.start, &b.kind)));

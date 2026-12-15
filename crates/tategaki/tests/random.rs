@@ -55,10 +55,24 @@ impl Counts {
     }
 }
 
-/// 打つ、消す、選ぶ、動く、元に戻すのどれかを行う。
+/// 打つ、消す、選ぶ、動く、飾る、元に戻すのどれかを行う。
 fn edit(page: &mut Page, random: &mut Random, counts: &mut Counts) {
     let composing = page.marked().is_some();
-    match random.below(20) {
+    match random.below(23) {
+        20.. => {
+            if !composing {
+                let range = somewhere(page, random);
+                page.select(range);
+            }
+            let changed = match random.below(5) {
+                0 | 1 => page.dot(true),
+                2 => page.dot(false),
+                3 => page.read_as(""),
+                _ => page.read_as(random.pick(&["よみ", "ルビ"])),
+            };
+            assert!(!(changed && composing));
+            counts.add("飾り", changed);
+        }
         0..4 => page.write(random.pick(&PIECES)),
         4..6 => {
             let range = somewhere(page, random);
@@ -246,10 +260,38 @@ struct Letters {
     doubled: HashSet<char>,
     /// 端末ごとの、今の変換が隠している本文の字
     hidden: [HashSet<char>; 2],
+    /// 端末ごとの、自分の操作で飾りが変わった字。元に戻す・やり直すで飾りが変わってよい
+    restyled: [HashSet<char>; 2],
+    /// まだ使っていないルビの読み
+    reading: usize,
+}
+
+/// 字ごとの、傍点とルビの読み。
+fn decorated(page: &Page) -> HashMap<char, (bool, Option<String>)> {
+    let body = page.replica.view().body(HOME).iter();
+    let contents = body.filter_map(|p| Some(&p.main.as_ref()?.content));
+    let letters = contents.flat_map(|content| {
+        content.text.char_indices().map(|(at, ch)| {
+            let range = at..at + ch.len_utf8();
+            let reading = content.rubies(&range).next().map(str::to_owned);
+            (ch, (content.is_emphasized(&range), reading))
+        })
+    });
+    letters.collect()
 }
 
 fn letters(text: &str) -> HashSet<char> {
     text.chars().filter(|ch| !"\n|".contains(*ch)).collect()
+}
+
+/// 飾りごとの、付いている文字。
+fn marked_texts(page: &Page) -> Vec<String> {
+    let paragraphs = page.document().paragraphs().iter();
+    let texts = paragraphs.flat_map(|paragraph| {
+        let marks = paragraph.marks().iter();
+        marks.map(|mark| paragraph.text()[mark.range.clone()].to_owned())
+    });
+    texts.collect()
 }
 
 /// 本文、ぶつかった段落、ゴミ箱のどこかにある文字。
@@ -284,12 +326,14 @@ impl Letters {
     }
 
     /// `index` 台目で1つ行い、`allowed` のほかの字が消えず、どの字も二重にならないことを見る。
+    /// 飾りの変わった字を返す。
     fn check(
         &mut self,
         index: usize,
         act: impl FnOnce(&mut Pair),
         allowed: impl FnOnce(&Self) -> HashSet<char>,
-    ) {
+    ) -> HashSet<char> {
+        let old_style = decorated(&self.pair.pages[index]);
         let before = self.pair.pages[index].body();
         let all = everything(&self.pair.pages[index]);
         let allowed = allowed(self);
@@ -321,6 +365,60 @@ impl Letters {
         self.own[index].extend(new.difference(&old));
         self.own[index].extend(&lost);
         self.gone.extend(lost);
+        // 2つある字は、どちらの飾りか分からない
+        let style = decorated(page).into_iter();
+        let style = style.filter(|(ch, _)| !self.doubled.contains(ch));
+        let changed = style.filter(|(ch, new)| old_style.get(ch).is_some_and(|old| old != new));
+        let changed: HashSet<_> = changed.map(|(ch, _)| ch).collect();
+        self.restyled[index].extend(&changed);
+        changed
+    }
+
+    /// 選んだ字だけに傍点を付けるか外す。または、選んだ字と、それにかかるルビの字だけのルビを変える。
+    fn decorate(&mut self, index: usize, random: &mut Random) -> bool {
+        let page = &mut self.pair.pages[index];
+        let range = somewhere(page, random);
+        page.select(range);
+        let chosen = letters(&page.document().text_in(page.selection()));
+        let one = page.decorations().unwrap().takes_ruby;
+        let old = decorated(page);
+        let (dots, on) = (random.below(2) == 0, random.below(3) > 0);
+        self.reading += 1;
+        let reading = if on {
+            self.reading.to_string()
+        } else {
+            String::new()
+        };
+        let act = |pair: &mut Pair| {
+            let page = &mut pair.pages[index];
+            let _ = if dots {
+                page.dot(on)
+            } else {
+                page.read_as(&reading)
+            };
+        };
+        let changed = self.check(index, act, |_| HashSet::new());
+        let new = decorated(&self.pair.pages[index]);
+        // 2つある字は、どちらの飾りか分からない
+        if !chosen.is_disjoint(&self.doubled) {
+            return !changed.is_empty();
+        }
+        let touched: HashSet<_> = chosen.iter().filter_map(|ch| old[ch].1.clone()).collect();
+        for (ch, (dot, ruby)) in &new {
+            if self.doubled.contains(ch) {
+                continue;
+            }
+            let (old_dot, old_ruby) = &old[ch];
+            let inside = chosen.contains(ch);
+            assert_eq!(*dot, if dots && inside { on } else { *old_dot });
+            let whole = old_ruby.as_ref().is_some_and(|old| touched.contains(old));
+            if !dots && (one || !on) && (inside || whole) {
+                assert_eq!(*ruby, on.then(|| reading.clone()));
+            } else if !whole {
+                assert_eq!(ruby, old_ruby);
+            }
+        }
+        !changed.is_empty()
     }
 
     fn receive(&mut self, index: usize) -> bool {
@@ -357,7 +455,8 @@ impl Letters {
         let range = somewhere(&self.pair.pages[index], random);
         let inside = self.pair.pages[index].document().text_in(range.clone());
         let inside = move |letters: &Self| &self::letters(&inside) | &letters.hidden[index];
-        match random.below(20) {
+        match random.below(23) {
+            20.. if !composing => counts.add("飾り", self.decorate(index, random)),
             0..5 => {
                 let text = self.fresh(random);
                 let range = match random.below(3) {
@@ -470,7 +569,18 @@ impl Letters {
                             counts.add("やり直す", page.redo_once());
                         }
                     };
-                    self.check(index, turn, |all| all.own[index].clone());
+                    let mine = &self.restyled[index] | &self.own[index];
+                    let marked = marked_texts(&self.pair.pages[index]);
+                    let changed = self.check(index, turn, |all| all.own[index].clone());
+                    // 戻す文字が相手の飾りの中にあれば、打ったり消したりしたときと同じ決まりで外れる
+                    let body = self.pair.pages[index].body();
+                    let cut = marked.iter().filter(|text| {
+                        !body.contains(*text) || !letters(text).is_disjoint(&self.doubled)
+                    });
+                    let cut: HashSet<_> = cut.flat_map(|text| letters(text)).collect();
+                    let others = &(&changed - &mine) - &cut;
+                    assert!(others.is_empty(), "{others:?} の飾りは自分が変えていない");
+                    counts.add("元に戻す・やり直すで飾りが変わる", !changed.is_empty());
                 }
             }
             14..17 => self.pair.send(index),
@@ -487,8 +597,9 @@ impl Letters {
     }
 }
 
-/// 打つ、変換する、消す、段落を分ける・つなぐ・動かす、元に戻す・やり直す、送受信を2台で混ぜる。
-/// どの操作のあとも、自分が消していない文字は消えず、本文の文字は二重にならない。
+/// 打つ、変換する、消す、飾る、段落を分ける・つなぐ・動かす、元に戻す・やり直す、送受信を2台で混ぜる。
+/// どの操作のあとも、自分が消していない文字は消えず、本文の文字は二重にならない。元に戻す・やり直すは、
+/// 自分が変えていない飾りを変えない。
 ///
 /// 回数は `EDIT_RUNS`、始めの種は `EDIT_SEED` で変えられる。
 #[test]
@@ -511,6 +622,8 @@ fn 消していない文字は消えず二重にもならない() {
             rewritten: 0,
             doubled: HashSet::new(),
             hidden: Default::default(),
+            restyled: Default::default(),
+            reading: 0,
         };
         let run = AssertUnwindSafe(|| {
             for _ in 0..200 {
