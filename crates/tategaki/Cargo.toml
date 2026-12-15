@@ -7,3 +7,6 @@ description = "縦書き・横書きの本文を編集する中核。描画に�
 
 [dependencies]
 jlreq = { git = "https://github.com/IPUT-suzuki/fuminel-jlreq", rev = "d225a50ea005d294904ef89cbbf558e87341eb5f" }
+
+[lints]
+workspace = true
