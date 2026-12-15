@@ -61,6 +61,11 @@ for (const width of [900, 390]) {
       await screen.press('Escape')
       await screen.press('Escape', forward)
 
+      await screen.page.mouse.click(direction === 'vertical' ? 300 : 120, 300, { button: 'right' })
+      await screen.page.mouse.move(direction === 'vertical' ? 340 : 160, 354)
+      await shot(screen, '3-menu')
+      await screen.press('Escape')
+
       const { width: wide } = screen.page.viewportSize()
       await screen.page.mouse.click(wide - 40, 24)
       await shot(screen, '3-view')
@@ -113,6 +118,33 @@ for (const width of [900, 390]) {
       await tool(1)
       await marked.press('Control+Home')
       await shot(marked, '8-marks')
+      // 2つの段落にルビを付け、まとめて選ぶ
+      await marked.press('ArrowDown', 'ArrowDown')
+      const along = direction === 'vertical' ? 'ArrowLeft' : 'ArrowDown'
+      await marked.press('Control+Home', along, 'Shift+End')
+      await tool(0)
+      await marked.commit('とうだいもりのてがみ')
+      await marked.press('Enter', 'Control+Home', `Shift+${along}`, 'Shift+End')
+      await shot(marked, '8-remove')
+
+      // スクロールバー：普段、送っている間、つかんでいる間
+      await context.addInitScript(() => localStorage.setItem('fuminel-size', '18'))
+      const long = await Screen.open(context, url)
+      await long.press('Control+a')
+      await long.paste(`${story}\n`.repeat(12))
+      await long.press('Control+Home')
+      await long.saved()
+      await long.page.mouse.move(200, 300)
+      await long.page.mouse.wheel(0, 2400)
+      await shot(long, '9-bar-scrolling')
+      await new Promise((done) => setTimeout(done, 1000))
+      await shot(long, '9-bar-quiet')
+      const { barX, barY } = await long.probe()
+      await long.page.mouse.move(barX, barY)
+      await long.page.mouse.down()
+      await long.page.mouse.move(barX - 80, barY + 80, { steps: 4 })
+      await shot(long, '9-bar-held')
+      await long.page.mouse.up()
       await close()
     }
   }

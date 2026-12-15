@@ -7,7 +7,7 @@ use gpui::{
 use tategaki::{Affinity, Edit, Editor, Movement, Pos, Typesetter};
 use web_time::Instant;
 
-use crate::{geometry::Page, menu::Menu, tools::Tools, words};
+use crate::{bar::Bar, geometry::Page, menu::Menu, tools::Tools, words};
 
 /// 本文の持ち主。
 pub trait Manuscript: 'static {
@@ -73,12 +73,15 @@ pub struct Probe {
     /// 打鍵を受けてから、描き終えるまで
     pub edit: f64,
     pub paint: f64,
+    /// 描く前に、送るのにかかった時間
+    pub scroll: f64,
     pub paints: u32,
     pub glyphs: usize,
     /// 描いたときの位置。カーソル、変換中の文字のはじめ、道具の帯の左上
     pub(crate) caret: Option<Point<Pixels>>,
     pub(crate) marked: Option<Point<Pixels>>,
     pub(crate) tools: Option<Point<Pixels>>,
+    pub(crate) bar: Option<Bounds<Pixels>>,
 }
 
 pub struct EditorView {
@@ -108,6 +111,9 @@ pub struct EditorView {
     rolling: bool,
     pub(crate) tools: Tools,
     pub(crate) menu: Option<Menu>,
+    pub(crate) bar: Bar,
+    /// 前に描いてから、送るのにかかった時間（ミリ秒）
+    pub(crate) scrolling: f64,
     pub(crate) edited_at: Option<Instant>,
     pub(crate) probe: Probe,
 }
@@ -163,6 +169,8 @@ impl EditorView {
             rolling: false,
             tools: Tools::default(),
             menu: None,
+            bar: Bar::default(),
+            scrolling: 0.,
             edited_at: None,
             probe: Probe::default(),
         }
@@ -211,6 +219,7 @@ impl EditorView {
 
     /// 別の本文を開き、先頭から表示する。
     pub fn open(&mut self, cx: &mut Context<Self>) {
+        self.drop_bar();
         let editor = &mut self.editor;
         self.manuscript.read(&mut |body| editor.open(body));
         self.count = count(&self.text());
@@ -220,6 +229,7 @@ impl EditorView {
 
     /// 持ち主の側で変わった本文を取り込む。
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.drop_bar();
         let editor = &mut self.editor;
         self.manuscript.read(&mut |body| editor.refresh(body));
         self.count = count(&self.text());
@@ -415,6 +425,7 @@ impl EditorView {
         }
         self.reveal = true;
         self.tools.close();
+        self.drop_bar();
         window.notify_text_input_changed(&self.focus);
         window.invalidate_character_coordinates();
         cx.emit(EditorEvent::Edited);
@@ -684,6 +695,7 @@ impl EditorView {
         if self.dragging.take().is_some() {
             cx.notify();
         }
+        self.let_go(cx);
     }
 
     fn drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -732,7 +744,10 @@ impl EditorView {
         };
         if block != 0. {
             self.close_menu(window, cx);
+            let started = Instant::now();
             report(self.editor.scroll_by(block));
+            self.scrolling += milliseconds(started);
+            self.keep_busy(cx);
             window.invalidate_character_coordinates();
             cx.notify();
         }
@@ -740,8 +755,9 @@ impl EditorView {
 
     // --- 画面の位置 ---
 
-    /// 今の面で、頼まれていたカーソルへの移動を済ませる。
+    /// 今の面で、頼まれていた送りと、カーソルへの移動を済ませる。
     pub(crate) fn settle(&mut self) {
+        self.follow_bar();
         if let Some(page) = self.page.filter(|_| self.reveal) {
             self.reveal = false;
             report(match self.changed_mark.take() {
@@ -765,6 +781,7 @@ impl EditorView {
             caret.is_some_and(|caret| old.bounds.intersects(&caret))
         });
         self.page = Some(page);
+        self.drop_bar();
         report(self.editor.set_metrics(page.metrics()));
         self.settle();
         true
@@ -894,6 +911,7 @@ impl EditorView {
         place("caret", self.probe.caret);
         place("marked", self.probe.marked);
         place("tools", self.probe.tools);
+        place("bar", self.probe.bar.map(|bar| bar.center()));
         place("menu", self.menu.as_ref().map(|menu| menu.at));
     }
 }

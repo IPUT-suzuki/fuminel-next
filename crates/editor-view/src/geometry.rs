@@ -9,6 +9,11 @@ const PITCH: f32 = 2.;
 const BAND: f32 = 1.4;
 const CARET: f32 = 1.15;
 const CARET_WIDTH: f32 = 2.;
+/// スクロールバーの、面の端からのすき間。両端の側と、本文と反対の側。
+const BAR_END: f32 = 8.;
+const BAR_SIDE: f32 = 3.;
+/// 長い本文でもつかめる、つまみの短さの限り
+const SHORTEST_THUMB: f32 = 36.;
 /// 横書きの1行の長さの上限（字数）。広い画面で行が長くなりすぎないようにする
 const LONGEST_LINE: f32 = 40.;
 
@@ -25,6 +30,13 @@ pub(crate) struct Page {
     foot: f32,
     before: f32,
     after: f32,
+}
+
+/// スクロールバーのつまみ。バーの、はじめの行の側の端から測る。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Thumb {
+    pub start: f32,
+    pub length: f32,
 }
 
 impl Page {
@@ -172,6 +184,74 @@ impl Page {
         line
     }
 
+    /// つまみが動ける長さ。
+    pub fn track(&self) -> f32 {
+        (self.block_extent() - BAR_END * 2.).max(0.)
+    }
+
+    /// 本文の長さ `total` のうち、`position` から見えているときのつまみ。全部が見えるなら `None`。
+    ///
+    /// おわりの行が見えたら端に着ける。その先の余白まで送っても、端に着いたままにする。
+    pub fn thumb(&self, position: f32, total: f32) -> Option<Thumb> {
+        let (view, track) = (self.text_extent(), self.track());
+        let hidden = total - view;
+        if hidden <= 0. {
+            return None;
+        }
+        let length = (track * view / total).max(SHORTEST_THUMB).min(track);
+        Some(Thumb {
+            start: (track - length) * (position / hidden).clamp(0., 1.),
+            length,
+        })
+    }
+
+    pub fn thumb_bounds(&self, thumb: Thumb, thickness: f32) -> Bounds<Pixels> {
+        let area = self.bounds;
+        let (start, length) = (px(BAR_END + thumb.start), px(thumb.length));
+        let (side, thickness) = (px(BAR_SIDE), px(thickness));
+        if self.vertical {
+            Bounds::new(
+                point(
+                    area.right() - start - length,
+                    area.bottom() - side - thickness,
+                ),
+                size(length, thickness),
+            )
+        } else {
+            Bounds::new(
+                point(area.right() - side - thickness, area.top() + start),
+                size(thickness, length),
+            )
+        }
+    }
+
+    /// バーをつかめる所。本文の字のある所より外に収める。
+    pub fn bar_area(&self, narrow: bool) -> Bounds<Pixels> {
+        let area = self.bounds;
+        let depth = px(if narrow { 24. } else { 16. });
+        if self.vertical {
+            Bounds::new(
+                point(area.left(), area.bottom() - depth),
+                size(area.size.width, depth),
+            )
+        } else {
+            Bounds::new(
+                point(area.right() - depth, area.top()),
+                size(depth, area.size.height),
+            )
+        }
+    }
+
+    /// 画面の位置を、バーの端から測った長さにする。
+    pub fn along_bar(&self, position: Point<Pixels>) -> f32 {
+        let along = if self.vertical {
+            self.bounds.right() - position.x
+        } else {
+            position.y - self.bounds.top()
+        };
+        f32::from(along) - BAR_END
+    }
+
     /// 位置が面の外にはみ出した分を、行の進む向きで返す。前にはみ出すと負。
     pub fn outside(&self, position: Point<Pixels>) -> f32 {
         let gap = self.font_size * (PITCH - 1.) / 2.;
@@ -250,6 +330,48 @@ mod tests {
     #[test]
     fn a_wide_page_keeps_horizontal_lines_at_forty_characters() {
         assert_eq!(page(false).metrics().line_extent, 720.);
+    }
+
+    #[test]
+    fn the_thumb_runs_from_the_first_line_to_the_last() {
+        for vertical in [true, false] {
+            let page = page(vertical);
+            let view = page.text_extent();
+            assert_eq!(page.thumb(0., view), None);
+            let total = view * 4.;
+            let first = page.thumb(0., total).unwrap();
+            assert_eq!(first.start, 0.);
+            assert_eq!(first.length, page.track() / 4.);
+            for position in [total - view, total] {
+                let last = page.thumb(position, total).unwrap();
+                assert_eq!(last.start + last.length, page.track());
+            }
+            assert_eq!(page.thumb(0., view * 500.).unwrap().length, SHORTEST_THUMB);
+        }
+    }
+
+    #[test]
+    fn the_bar_stays_off_the_text() {
+        for (vertical, narrow) in [(true, false), (true, true), (false, false), (false, true)] {
+            let wide = if narrow { 390. } else { 900. };
+            for tall in 500..540 {
+                let bounds = Bounds::new(point(px(0.), px(48.)), size(px(wide), px(tall as f32)));
+                for font_size in [15., 18., 21.] {
+                    let page = Page::new(bounds, vertical, font_size, narrow);
+                    let end = page.metrics().line_extent;
+                    let last = page.text_box(0., span(0, end - font_size, end));
+                    let area = page.bar_area(narrow);
+                    assert!(!area.intersects(&last), "{vertical} {narrow} {tall}");
+                    let thumb = page.thumb(0., 9999.).unwrap();
+                    let drawn = page.thumb_bounds(thumb, 8.);
+                    assert!(area.contains(&drawn.center()));
+                    assert!(!drawn.intersects(&last));
+                    // はじめのつまみは、はじめの行の側にある
+                    let first = page.text_box(0., span(0, 0., 1.)).center();
+                    assert!(page.along_bar(first) < 99.);
+                }
+            }
+        }
     }
 
     #[test]

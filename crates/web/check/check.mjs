@@ -1141,6 +1141,28 @@ await check('スマホ：押して書く所を決め、長押しで単語を選�
   assert.deepEqual(screen.errors, [])
 }, { viewport: { width: 390, height: 720 }, hasTouch: true, isMobile: true })
 
+await check('スマホ：スクロールバーを指でつかんで動かせる', async ({ open }) => {
+  const screen = await open()
+  await screen.paste(Array(60).fill(SAMPLE).join('\n'))
+  await screen.press('Control+Home')
+  const touch = (type, ...points) =>
+    screen.cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y]) => ({ x, y })) })
+  const { barX } = await screen.probe()
+  assert.ok(barX > 340, `${barX}`)
+  await touch('touchStart', [barX, 708])
+  for (let x = barX; x >= 195; x -= 5) {
+    await touch('touchMove', [x, 708])
+    const now = await screen.probe()
+    if (x < barX - 20) assert.ok(Math.abs(now.barX - x) < 1, `バーが指から離れた：${now.barX} と ${x}`)
+  }
+  await touch('touchEnd')
+  await touch('touchStart', [300, 300])
+  await touch('touchEnd')
+  const { head, length } = await screen.probe()
+  assert.ok(head / length > 0.4 && head / length < 0.6, `${head / length}`)
+  assert.deepEqual(screen.errors, [])
+}, { viewport: { width: 390, height: 720 }, hasTouch: true, isMobile: true })
+
 const summary = (values) => {
   const sorted = [...values].sort((a, b) => a - b)
   const at = (rate) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * rate))]
@@ -1157,12 +1179,109 @@ await check('何もしていないときに描かない', async ({ open }) => {
   assert.equal((await screen.probe()).paints, before)
 })
 
-await check('20万字：打鍵とスクロールが速く、開き直しても残る', async ({ open }) => {
-  const screen = await open()
-  // 段落ごとに違う文にして、欠けや入れ替わりに気づけるようにする
+/** 段落ごとに違う文にして、欠けや入れ替わりに気づけるようにした、20万字の文章。 */
+const longText = () => {
   const lines = SAMPLE.split('\n')
   let long = ''
   for (let i = 0; long.length < 200_000; i++) long += `${lines[i % lines.length]}${i}\n`
+  return long
+}
+
+for (const [name, init] of [['縦書き'], ['横書き', horizontal]]) {
+  await check(`20万字・${name}：スクロールバーをつかんで、先頭・中ほど・末尾へ動ける`, async ({ open }) => {
+    const screen = await open(init)
+    await screen.until((now) => now.status === '保存済み')
+    assert.equal((await screen.probe()).barX, undefined, '収まる文章で、バーが出た')
+    await screen.paste(longText())
+    await screen.saved()
+    await screen.press('Control+Home')
+    const { mouse } = screen.page
+    const bar = async () => {
+      const now = await screen.probe()
+      return init ? { ...now, along: now.barY - 48, whole: 640 - 48 } : { ...now, along: 900 - now.barX, whole: 900 }
+    }
+    const go = (along) => (init ? mouse.move(892, 48 + along) : mouse.move(900 - along, 632))
+    // 見えている所のはじめの行を押し、そこが全体のどこかを返す
+    const shown = async () => {
+      await (init ? mouse.click(200, 48 + 36 + 20) : mouse.click(834, 200))
+      const now = await screen.probe()
+      return now.head / now.length
+    }
+    const start = await bar()
+    assert.ok(start.along < 40, `先頭なのに、バーが端に無い：${start.along}`)
+
+    const hold = 5 // つまみの真ん中から外れた所をつかむ
+    await go(start.along + hold)
+    await mouse.down()
+    const held = await bar()
+    assert.ok(Math.abs(held.along - start.along) < 0.5, 'つかんだだけで動いた')
+    const costs = []
+    const drag = async (from, to, steps) => {
+      for (let i = 1; i <= steps; i++) {
+        const along = from + ((to - from) * i) / steps
+        await go(along + hold)
+        const now = await bar()
+        assert.ok(Math.abs(now.along - along) < 1, `バーが指から離れた：${now.along} と ${along}`)
+        costs.push(now.scrollMs + now.paintMs)
+      }
+    }
+    const { whole } = start
+    await drag(start.along, whole / 2, 60)
+    await mouse.up()
+    const released = await bar()
+    assert.ok(Math.abs(released.along - whole / 2) < whole * 0.03, `離したらバーが動いた：${released.along}`)
+    const middle = await shown()
+    assert.ok(middle > 0.45 && middle < 0.55, `中ほどに居ない：${middle}`)
+
+    // 端の外まで動かしても、末尾で止まる
+    const again = await bar()
+    await go(again.along + hold)
+    await mouse.down()
+    await drag(again.along, whole - start.along, 60)
+    await go(whole + 200)
+    const pushed = await bar()
+    assert.ok(Math.abs(pushed.along - (whole - start.along)) < 1, `${pushed.along}`)
+    await mouse.up()
+    const last = await bar()
+    assert.ok(Math.abs(last.along - (whole - start.along)) < 1, '末尾なのに、バーが端に無い')
+    assert.ok((await shown()) > 0.99)
+    await (init ? mouse.click(700, 640 - 36 - 18) : mouse.click(48 + 18, 600))
+    const end = await screen.probe()
+    assert.equal(end.head, end.length, '末尾の行が、面のおわりに無い')
+
+    // つまみの外を押すと、そこへ動く
+    await go(start.along)
+    await mouse.down()
+    await mouse.up()
+    assert.ok((await shown()) < 0.02)
+    await go(whole / 4)
+    await mouse.down()
+    await mouse.up()
+    const quarter = await shown()
+    assert.ok(quarter > 0.2 && quarter < 0.3, `${quarter}`)
+    // 動かしている間も、文字はそのまま打てる
+    const { length } = await screen.probe()
+    await screen.page.keyboard.type('a')
+    assert.equal((await screen.probe()).length, length + 1)
+
+    await mouse.move(400, 300)
+    await mouse.wheel(0, 300)
+    await screen.until((now) => now.status === '保存済み')
+    await wait(1200)
+    const { paints } = await screen.probe()
+    await wait(2000)
+    assert.equal((await screen.probe()).paints, paints, '動かし終えたあとも描いている')
+    const cost = summary(costs)
+    // 1回動かすたびに、まだ組んでいない画面を丸ごと組む。1コマ（16.7ms）に収まればよい
+    assert.ok(cost.middle <= 8 && cost.high <= 16, cost.text)
+    assert.deepEqual(screen.errors, [])
+    return `つかんで動かす1コマ ${cost.text}`
+  })
+}
+
+await check('20万字：打鍵とスクロールが速く、開き直しても残る', async ({ open }) => {
+  const screen = await open()
+  const long = longText()
   let start = Date.now()
   await screen.paste(long)
   const pasted = Date.now() - start
@@ -1179,7 +1298,8 @@ await check('20万字：打鍵とスクロールが速く、開き直しても�
   await screen.page.mouse.move(400, 400)
   for (let i = 0; i < 150; i++) {
     await screen.page.mouse.wheel(0, 120)
-    scrolls.push((await screen.probe()).paintMs)
+    const now = await screen.probe()
+    scrolls.push(now.scrollMs + now.paintMs)
   }
   await screen.press('Control+End')
   await screen.commit('終')

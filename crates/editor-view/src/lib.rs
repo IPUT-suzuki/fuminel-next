@@ -2,6 +2,7 @@
 //!
 //! 本文の持ち主は [`Manuscript`] で、ここは写しを描くだけ。使う前に [`key_bindings`] を登録する。
 
+mod bar;
 mod geometry;
 mod input;
 mod keys;

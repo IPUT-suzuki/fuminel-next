@@ -785,6 +785,7 @@ impl Screen {
         set("handleMs", probe.handle.into());
         set("editMs", probe.edit.into());
         set("paintMs", probe.paint.into());
+        set("scrollMs", probe.scroll.into());
         set("paints", probe.paints.into());
         set("glyphs", (probe.glyphs as f64).into());
         editor.probe_positions(&mut |key, value| set(key, value.into()));

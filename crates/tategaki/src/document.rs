@@ -21,21 +21,28 @@ pub(crate) fn shown(body: &[Arc<model::Paragraph>]) -> Vec<Shown<'_>> {
     shown
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Paragraph {
     id: ParaId,
     content: Arc<Content>,
     utf16_len: usize,
+    /// 字の幅の合計。全角を1とする
+    width: f32,
 }
 
 impl Paragraph {
     pub(crate) fn new(id: ParaId, content: Arc<Content>) -> Self {
         debug_assert!(!content.text.contains('\n'));
-        let utf16_len = content.text.encode_utf16().count();
+        let (mut utf16_len, mut width) = (0, 0.);
+        for ch in content.text.chars() {
+            utf16_len += ch.len_utf16();
+            width += if ch.is_ascii() { 0.5 } else { 1. };
+        }
         Self {
             id,
             content,
             utf16_len,
+            width,
         }
     }
 
@@ -55,6 +62,11 @@ impl Paragraph {
         &self.content.marks
     }
 
+    /// 組まずに見積もった行の数。`letters` は、1行に入る全角の字の数。
+    pub(crate) fn estimated_lines(&self, letters: f32) -> f32 {
+        (self.width / letters).ceil().max(1.)
+    }
+
     pub(crate) fn is(&self, (id, content): &Shown) -> bool {
         self.id == *id && self.content == **content
     }
@@ -70,7 +82,7 @@ impl Paragraph {
 }
 
 /// 段落の並び。必ず1段落以上ある。
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Document {
     paragraphs: Vec<Paragraph>,
 }
