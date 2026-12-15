@@ -1,6 +1,8 @@
 use std::time::Duration;
 
-use model::{Content, DeviceId, Home, Op, OpId, ParaId, State};
+use model::{
+    Content, DeviceId, Edit, Home, Kind, NodeId, Op, OpId, Order, ParaId, Part, Place, State,
+};
 use sync::{Pos, Replica};
 
 use crate::{ANSWER, Event, Storage, StorageError, TAKE_OVER, schedule::Schedule};
@@ -59,6 +61,13 @@ pub enum WriteError {
     Edit(sync::Error),
 }
 
+fn body(node: NodeId) -> Home {
+    Home {
+        node,
+        part: Part::Body,
+    }
+}
+
 impl<S: Storage> Work<S> {
     /// `storage` は開き始めていて、結果が [`Event::Opened`] か [`Event::Stopped`] で届く。
     pub fn new(storage: S, device: DeviceId, now: Duration) -> Self {
@@ -81,6 +90,14 @@ impl<S: Storage> Work<S> {
     /// 画面に出す状態。開くまでは `None`。
     pub fn view(&self) -> Option<&State> {
         self.replica.as_ref().map(Replica::view)
+    }
+
+    /// はじめの場面の本文。場面が無ければ `None`。
+    pub fn scene(&self) -> Option<Home> {
+        let nodes = self.view()?.nodes.iter();
+        let scenes = nodes.filter(|(_, node)| node.kind == Kind::Scene && node.trashed.is_none());
+        let first = scenes.min_by_key(|(id, node)| (&node.order, **id));
+        first.map(|(id, _)| body(*id))
     }
 
     pub fn access(&self) -> Access {
@@ -107,6 +124,25 @@ impl<S: Storage> Work<S> {
     }
 
     // --- 書く ---
+
+    /// 場面を1つ作る。
+    pub fn create_scene(&mut self, now: Duration) -> Result<Home, WriteError> {
+        let place = Place {
+            parent: None,
+            order: Order::between(None, None, self.device),
+        };
+        let create = Op::CreateNode {
+            kind: Kind::Scene,
+            place,
+            title: String::new(),
+        };
+        Ok(body(NodeId(self.push(create, now)?)))
+    }
+
+    /// 本文のエディタが作った置き換えを書く。終わりの位置を返す。
+    pub fn edit(&mut self, home: Home, edit: &Edit, now: Duration) -> Result<Pos, WriteError> {
+        self.write(now, |replica| sync::edit(replica, home, edit))
+    }
 
     /// 本文の範囲を置き換える。終わりの位置を返す。
     pub fn replace(

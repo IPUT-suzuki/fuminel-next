@@ -1,0 +1,17 @@
+[package]
+name = "editor-view"
+version.workspace = true
+edition.workspace = true
+publish.workspace = true
+description = "縦書き・横書きの本文を gpui で描き、打鍵を受ける部品"
+
+[dependencies]
+gpui.workspace = true
+log = "0.4"
+model = { path = "../model" }
+tategaki = { path = "../tategaki" }
+ui = { path = "../ui" }
+web-time = "1.1"
+
+[lints]
+workspace = true

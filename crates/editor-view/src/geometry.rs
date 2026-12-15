@@ -1,0 +1,276 @@
+//! 本文の位置と、画面の位置の行き来。
+
+use gpui::{Bounds, Pixels, Point, point, px, size};
+use tategaki::{Metrics, Span};
+
+/// 行から行への間隔。文字の大きさの何倍か。
+const PITCH: f32 = 2.;
+/// 選択の帯の太さ。行の間を少し残す。
+const BAND: f32 = 1.4;
+const CARET: f32 = 1.15;
+const CARET_WIDTH: f32 = 2.;
+/// 横書きの1行の長さの上限（字数）。広い画面で行が長くなりすぎないようにする
+const LONGEST_LINE: f32 = 40.;
+
+/// 本文を置く面。
+///
+/// 行に沿う軸を inline、行から行へ進む軸を block と呼ぶ（`tategaki` と同じ）。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Page {
+    pub bounds: Bounds<Pixels>,
+    pub vertical: bool,
+    pub font_size: f32,
+    /// 余白。行頭、行末、はじめの行の前、おわりの行の後ろ
+    head: f32,
+    foot: f32,
+    before: f32,
+    after: f32,
+}
+
+impl Page {
+    pub fn new(bounds: Bounds<Pixels>, vertical: bool, font_size: f32, narrow: bool) -> Self {
+        let width = f32::from(bounds.size.width);
+        let (head, foot, before, after) = match (vertical, narrow) {
+            (true, false) => (36., 30., 48., 48.),
+            (true, true) => (24., 24., 20., 20.),
+            (false, _) => {
+                let side = (width / 2. - LONGEST_LINE / 2. * font_size).max(24.);
+                (side, side, 36., 36.)
+            }
+        };
+        // 行の幅の真ん中に文字を置く
+        let gap = font_size * (PITCH - 1.) / 2.;
+        Self {
+            bounds,
+            vertical,
+            font_size,
+            head,
+            foot,
+            before: before + gap,
+            after: after + gap,
+        }
+    }
+
+    pub fn pitch(&self) -> f32 {
+        self.font_size * PITCH
+    }
+
+    fn inline_extent(&self) -> f32 {
+        let size = self.bounds.size;
+        f32::from(if self.vertical {
+            size.height
+        } else {
+            size.width
+        })
+    }
+
+    pub fn block_extent(&self) -> f32 {
+        let size = self.bounds.size;
+        f32::from(if self.vertical {
+            size.width
+        } else {
+            size.height
+        })
+    }
+
+    pub fn metrics(&self) -> Metrics {
+        let extent = self.inline_extent() - self.head - self.foot;
+        Metrics {
+            font_size: self.font_size,
+            line_pitch: self.pitch(),
+            // 1行に入る字数をそろえる。割り算の誤差で1字減らさない
+            line_extent: (extent / self.font_size + 0.001).floor().max(4.) * self.font_size,
+            vertical: self.vertical,
+        }
+    }
+
+    /// カーソルのある行を収める範囲。
+    pub fn text_extent(&self) -> f32 {
+        (self.block_extent() - self.before - self.after).max(self.font_size)
+    }
+
+    /// 面の端まで見えている、本文の範囲。表示の先頭より前は負になる。
+    pub fn visible(&self) -> (f32, f32) {
+        (-self.before, self.block_extent() - self.before)
+    }
+
+    pub fn to_screen(&self, block: f32, inline: f32) -> Point<Pixels> {
+        let bounds = self.bounds;
+        let (block, inline) = (px(self.before + block), px(self.head + inline));
+        if self.vertical {
+            point(bounds.right() - block, bounds.top() + inline)
+        } else {
+            point(bounds.left() + inline, bounds.top() + block)
+        }
+    }
+
+    /// 画面の位置を、本文の block と inline にする。行の間は、近い方の行に含める。
+    pub fn to_text(&self, position: Point<Pixels>) -> (f32, f32) {
+        let (block, inline) = if self.vertical {
+            (
+                self.bounds.right() - position.x,
+                position.y - self.bounds.top(),
+            )
+        } else {
+            (
+                position.y - self.bounds.top(),
+                position.x - self.bounds.left(),
+            )
+        };
+        let gap = self.font_size * (PITCH - 1.) / 2.;
+        (
+            f32::from(block) - self.before + gap,
+            f32::from(inline) - self.head,
+        )
+    }
+
+    /// `block` の行の、`start` から `length` の区間を覆う、太さ `thickness` の四角。文字の幅の中心に合わせる。
+    fn strip(&self, block: f32, start: f32, length: f32, thickness: f32) -> Bounds<Pixels> {
+        let middle = block + self.font_size / 2.;
+        let near = self.to_screen(middle - thickness / 2., start);
+        if self.vertical {
+            Bounds::new(
+                point(near.x - px(thickness), near.y),
+                size(px(thickness), px(length)),
+            )
+        } else {
+            Bounds::new(near, size(px(length), px(thickness)))
+        }
+    }
+
+    /// 段落の始まり `start` から数えた行の区間を、文字の幅の四角にする。
+    pub fn text_box(&self, start: f32, span: Span) -> Bounds<Pixels> {
+        let block = start + span.line as f32 * self.pitch();
+        let length = (span.end - span.start).max(1.);
+        self.strip(block, span.start, length, self.font_size)
+    }
+
+    /// 選択の帯。
+    pub fn band(&self, start: f32, span: Span) -> Bounds<Pixels> {
+        let block = start + span.line as f32 * self.pitch();
+        let length = span.end - span.start;
+        self.strip(block, span.start, length, self.font_size * BAND)
+    }
+
+    /// カーソル。行頭で欠けないよう、区間の始まりをまたいで置く。
+    pub fn caret(&self, start: f32, span: Span) -> Bounds<Pixels> {
+        let block = start + span.line as f32 * self.pitch();
+        let at = span.start - CARET_WIDTH / 2.;
+        self.strip(block, at, CARET_WIDTH, self.font_size * CARET)
+    }
+
+    /// 変換中の文字に引く線。縦書きでは右、横書きでは下に引く。
+    pub fn underline(&self, start: f32, span: Span) -> Bounds<Pixels> {
+        let mut line = self.text_box(start, span);
+        if self.vertical {
+            line.origin.x += line.size.width + px(1.);
+            line.size.width = px(1.5);
+        } else {
+            line.origin.y += line.size.height + px(1.);
+            line.size.height = px(1.5);
+        }
+        line
+    }
+
+    /// 位置が面の外にはみ出した分を、行の進む向きで返す。前にはみ出すと負。
+    pub fn outside(&self, position: Point<Pixels>) -> f32 {
+        let gap = self.font_size * (PITCH - 1.) / 2.;
+        let block = self.to_text(position).0 - gap + self.before;
+        block.min(0.) + (block - self.block_extent()).max(0.)
+    }
+}
+
+/// 選んだ文字のそばに、道具の帯を置く位置。面の左上から測る。
+///
+/// `first` と `last` は、見えている選択の、はじめとおわりの行の四角。
+pub(crate) fn beside(
+    page: &Page,
+    first: Bounds<Pixels>,
+    last: Bounds<Pixels>,
+    tools: gpui::Size<Pixels>,
+) -> Point<Pixels> {
+    let (edge, gap) = (px(8.), px(10.));
+    let area = page.bounds;
+    let at = if page.vertical {
+        let right = first.right() + gap;
+        let left = last.left() - gap - tools.width;
+        let fits = right + tools.width <= area.right() - edge;
+        point(if fits { right } else { left }, first.top())
+    } else {
+        let above = first.top() - edge - tools.height;
+        let fits = above >= area.top() + edge;
+        let below = last.bottom() + edge;
+        point(first.left(), if fits { above } else { below })
+    };
+    let (x, y) = (at.x - area.left(), at.y - area.top());
+    let room = |whole: Pixels, own: Pixels| (whole - own - edge).max(edge);
+    point(
+        x.max(edge).min(room(area.size.width, tools.width)),
+        y.max(edge).min(room(area.size.height, tools.height)),
+    )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn page(vertical: bool) -> Page {
+        let bounds = Bounds::new(point(px(0.), px(48.)), size(px(900.), px(552.)));
+        Page::new(bounds, vertical, 18., false)
+    }
+
+    fn span(line: usize, start: f32, end: f32) -> Span {
+        Span { line, start, end }
+    }
+
+    #[test]
+    fn a_point_goes_back_to_the_line_it_was_drawn_on() {
+        for vertical in [true, false] {
+            let page = page(vertical);
+            for line in 0..5 {
+                let drawn = page.text_box(0., span(line, 36., 54.));
+                let (block, inline) = page.to_text(drawn.center());
+                assert_eq!((block / page.pitch()).floor() as usize, line);
+                assert_eq!(inline, 45.);
+            }
+        }
+    }
+
+    #[test]
+    fn lines_advance_to_the_left_or_down() {
+        let next = |vertical| {
+            let page = page(vertical);
+            let first = page.text_box(0., span(0, 0., 18.)).origin;
+            page.text_box(0., span(1, 0., 18.)).origin - first
+        };
+        assert_eq!(next(true), point(px(-36.), px(0.)));
+        assert_eq!(next(false), point(px(0.), px(36.)));
+    }
+
+    #[test]
+    fn a_wide_page_keeps_horizontal_lines_at_forty_characters() {
+        assert_eq!(page(false).metrics().line_extent, 720.);
+    }
+
+    #[test]
+    fn tools_sit_beside_the_selection_without_covering_it() {
+        for vertical in [true, false] {
+            let page = page(vertical);
+            let tools = if vertical {
+                size(px(80.), px(144.))
+            } else {
+                size(px(240.), px(42.))
+            };
+            for line in [0, 3, 8] {
+                let drawn = page.band(0., span(line, 36., 90.));
+                let at = beside(&page, drawn, drawn, tools) + page.bounds.origin;
+                let placed = Bounds::new(at, tools);
+                assert!(!placed.intersects(&drawn), "{vertical} {line}: {placed:?}");
+                assert!(placed.left() >= page.bounds.left() + px(8.));
+                assert!(placed.top() >= page.bounds.top() + px(8.));
+                assert!(placed.right() <= page.bounds.right() - px(8.));
+                assert!(placed.bottom() <= page.bounds.bottom() - px(8.));
+            }
+        }
+    }
+}

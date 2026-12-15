@@ -15,6 +15,9 @@ extern "C" {
     #[wasm_bindgen(catch, js_namespace = ["navigator", "storage"], js_name = getDirectory)]
     fn get_directory() -> Result<Promise, JsValue>;
 
+    #[wasm_bindgen(catch, js_namespace = ["navigator", "storage"])]
+    fn persist() -> Result<Promise, JsValue>;
+
     #[wasm_bindgen(catch, js_namespace = ["navigator", "locks"], js_name = request)]
     fn request_lock(name: &str, options: &JsValue, run: &Function) -> Result<Promise, JsValue>;
 
@@ -27,6 +30,17 @@ extern "C" {
 
     #[wasm_bindgen(js_namespace = performance)]
     fn now() -> f64;
+}
+
+/// 空きが足りなくなっても、端末に保存したものを勝手に消さないよう、ブラウザに頼む。
+///
+/// Firefox は利用者に許可を求めるので、何かを書いて保存したあとに呼ぶ。断られても、保存は続けられる。
+pub fn keep_data() {
+    if let Ok(promise) = persist() {
+        spawn_local(async move {
+            let _ = JsFuture::from(promise).await;
+        });
+    }
 }
 
 /// 戻らない時計の時刻。

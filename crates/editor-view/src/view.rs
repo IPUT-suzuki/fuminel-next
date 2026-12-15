@@ -1,0 +1,683 @@
+use std::{collections::VecDeque, ops::Range, sync::Arc};
+
+use gpui::{
+    App, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, FontId,
+    MouseDownEvent, Pixels, Point, ScrollEvent, ScrollSource, Task, Window, px,
+};
+use tategaki::{Affinity, Edit, Editor, Movement, Pos, Typesetter};
+use web_time::Instant;
+
+use crate::{geometry::Page, tools::Tools};
+
+/// 本文の持ち主。
+pub trait Manuscript: 'static {
+    /// 書き換えを記録にし、書いた文字の終わりの位置を返す。記録にできなければ `None`。
+    fn write(&self, edit: &Edit) -> Option<Pos>;
+
+    /// 今の本文を渡す。
+    fn read(&self, read: &mut dyn FnMut(&[Arc<model::Paragraph>]));
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Mode {
+    Writable,
+    /// すぐに書けるようになる見込み。打鍵はためておき、書けるようになったら順に入れる
+    Waiting,
+    ReadOnly,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Style {
+    pub vertical: bool,
+    pub font_size: f32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum EditorEvent {
+    Edited,
+    CopyFailed,
+}
+
+/// [`Mode::Waiting`] の間の操作。
+enum Waiting {
+    Insert(Option<Range<Pos>>, String),
+    Compose(Option<Range<Pos>>, String, Option<Range<usize>>),
+    Unmark,
+    Delete(bool),
+    Undo,
+    Redo,
+}
+
+/// 自動の試験と計測が読む値。時間はミリ秒。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Probe {
+    /// 打鍵を受けてから、記録にして組み直すまで
+    pub handle: f64,
+    /// 打鍵を受けてから、描き終えるまで
+    pub edit: f64,
+    pub paint: f64,
+    pub paints: u32,
+    pub glyphs: usize,
+}
+
+pub struct EditorView {
+    manuscript: Box<dyn Manuscript>,
+    pub(crate) editor: Editor,
+    mode: Mode,
+    waiting: VecDeque<Waiting>,
+    /// 改行と空白を除いた字数
+    count: usize,
+    pub(crate) focus: FocusHandle,
+    style: Style,
+    pub(crate) page: Option<Page>,
+    pub(crate) font: Option<FontId>,
+    /// 次に描くとき、カーソルを見える位置へ動かす
+    reveal: bool,
+    /// ドラッグで選んでいる間の、指している位置
+    dragging: Option<Point<Pixels>>,
+    /// ドラッグで端の外に出て、送り続けている
+    rolling: bool,
+    pub(crate) tools: Tools,
+    pub(crate) edited_at: Option<Instant>,
+    pub(crate) probe: Probe,
+}
+
+impl EventEmitter<EditorEvent> for EditorView {}
+
+impl Focusable for EditorView {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus.clone()
+    }
+}
+
+/// 組めないのはフォントが壊れているときだけで、そのときは描かずに続ける。
+pub(crate) fn report<T>(result: Result<T, impl std::fmt::Debug>) -> Option<T> {
+    result
+        .inspect_err(|error| log::error!("組めません：{error:?}"))
+        .ok()
+}
+
+pub(crate) fn milliseconds(since: Instant) -> f64 {
+    since.elapsed().as_secs_f64() * 1000.
+}
+
+fn count(text: &str) -> usize {
+    text.chars().filter(|ch| !ch.is_whitespace()).count()
+}
+
+impl EditorView {
+    /// `font` は本文のフォント。`ui::BODY` の名前で gpui にも登録しておく。
+    pub fn new(
+        font: Vec<u8>,
+        manuscript: impl Manuscript,
+        style: Style,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let page = Page::new(Bounds::default(), style.vertical, style.font_size, false);
+        let typesetter = Typesetter::new(font, page.metrics()).expect("同梱のフォントを読める");
+        Self {
+            manuscript: Box::new(manuscript),
+            editor: Editor::new(&[], typesetter),
+            mode: Mode::ReadOnly,
+            waiting: VecDeque::new(),
+            count: 0,
+            focus: cx.focus_handle(),
+            style,
+            page: None,
+            font: None,
+            reveal: false,
+            dragging: None,
+            rolling: false,
+            tools: Tools::default(),
+            edited_at: None,
+            probe: Probe::default(),
+        }
+    }
+
+    pub fn focus(&self, window: &mut Window, cx: &mut App) {
+        window.focus(&self.focus, cx);
+    }
+
+    /// 改行と空白を除いた字数。変換の途中の文字は数えない。
+    pub fn character_count(&self) -> usize {
+        self.count
+    }
+
+    pub fn can_undo(&self) -> bool {
+        self.mode != Mode::ReadOnly && self.editor.can_undo()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.mode != Mode::ReadOnly && self.editor.can_redo()
+    }
+
+    pub fn mode(&self) -> Mode {
+        self.mode
+    }
+
+    pub fn style(&self) -> Style {
+        self.style
+    }
+
+    pub fn set_style(&mut self, style: Style, cx: &mut Context<Self>) {
+        self.style = style;
+        cx.notify();
+    }
+
+    pub fn probe(&self) -> Probe {
+        self.probe
+    }
+
+    pub fn text(&self) -> String {
+        let document = self.editor.document();
+        document.text_in(document.start()..document.end())
+    }
+
+    // --- 本文の持ち主とのやりとり ---
+
+    /// 別の本文を開き、先頭から表示する。
+    pub fn open(&mut self, cx: &mut Context<Self>) {
+        let editor = &mut self.editor;
+        self.manuscript.read(&mut |body| editor.open(body));
+        self.count = count(&self.text());
+        cx.emit(EditorEvent::Edited);
+        cx.notify();
+    }
+
+    /// 持ち主の側で変わった本文を取り込む。
+    pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        let editor = &mut self.editor;
+        self.manuscript.read(&mut |body| editor.refresh(body));
+        self.count = count(&self.text());
+        cx.emit(EditorEvent::Edited);
+        cx.notify();
+    }
+
+    pub fn set_mode(&mut self, mode: Mode, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode == mode {
+            return;
+        }
+        self.mode = mode;
+        match mode {
+            Mode::Writable => {
+                // 書けない間に変換が確定していたら、その文字を先に入れる
+                for step in std::mem::take(&mut self.waiting) {
+                    self.run(step);
+                }
+                self.changed(window, cx);
+            }
+            Mode::Waiting => {}
+            Mode::ReadOnly => {
+                self.waiting.clear();
+                // 入れられなかった変換の途中の文字は、画面からも消す
+                let _ = self.editor.insert(None, "");
+                self.tools.close();
+            }
+        }
+        window.notify_text_input_changed(&self.focus);
+        cx.notify();
+    }
+
+    /// 変換の途中の文字を、今すぐ本文に入れる。編集をほかへ移す前に呼ぶ。
+    pub fn confirm(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.marked().is_some() {
+            self.act(Waiting::Unmark, window, cx);
+        }
+    }
+
+    /// 書けるならすぐ行い、待っているなら、ためておく。
+    fn act(&mut self, step: Waiting, window: &mut Window, cx: &mut Context<Self>) {
+        match self.mode {
+            Mode::ReadOnly => return,
+            Mode::Waiting => {
+                // 変換の途中の文字は記録にしないので、待たずに見せる
+                let shown = matches!(step, Waiting::Compose(..)) && self.waiting.is_empty();
+                if shown {
+                    self.run(step);
+                } else {
+                    self.waiting.push_back(step);
+                }
+            }
+            Mode::Writable => {
+                self.edited_at = Some(Instant::now());
+                self.run(step);
+            }
+        }
+        self.changed(window, cx);
+    }
+
+    fn run(&mut self, step: Waiting) {
+        let edit = match step {
+            Waiting::Insert(range, text) => self.editor.insert(range, &text),
+            Waiting::Compose(range, text, selected) => self.editor.compose(range, &text, selected),
+            Waiting::Unmark => self.editor.unmark(),
+            Waiting::Delete(forward) => report(self.editor.delete(forward)).flatten(),
+            Waiting::Undo => self.editor.undo(),
+            Waiting::Redo => self.editor.redo(),
+        };
+        self.record(edit);
+    }
+
+    /// エディタの返した書き換えを記録にする。
+    fn record(&mut self, edit: Option<Edit>) {
+        let mut next = edit;
+        while let Some(edit) = next {
+            let removed = self.editor.document().text_in(edit.start..edit.end);
+            next = match self.manuscript.write(&edit) {
+                Some(end) => {
+                    let mut follow = None;
+                    let editor = &mut self.editor;
+                    self.manuscript
+                        .read(&mut |body| follow = editor.done(&edit, end, body));
+                    self.count = (self.count + count(&edit.text)).saturating_sub(count(&removed));
+                    follow
+                }
+                None => {
+                    self.editor.keep(&edit);
+                    None
+                }
+            };
+        }
+    }
+
+    fn changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Some(edited) = self.edited_at {
+            // 組み直す時間も含めて測る。結果は描画でそのまま使う
+            report(self.editor.caret());
+            self.probe.handle = milliseconds(edited);
+        }
+        self.reveal = true;
+        self.tools.reset();
+        window.notify_text_input_changed(&self.focus);
+        window.invalidate_character_coordinates();
+        cx.emit(EditorEvent::Edited);
+        cx.notify();
+    }
+
+    pub(crate) fn moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.reveal = true;
+        self.tools.reset();
+        window.notify_text_selection_changed(&self.focus);
+        window.invalidate_character_coordinates();
+        cx.notify();
+    }
+
+    // --- 操作 ---
+
+    pub(crate) fn insert(
+        &mut self,
+        range: Option<Range<Pos>>,
+        text: &str,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let text = text.replace("\r\n", "\n").replace('\r', "\n");
+        self.act(Waiting::Insert(range, text), window, cx);
+    }
+
+    pub(crate) fn compose(
+        &mut self,
+        range: Option<Range<Pos>>,
+        text: &str,
+        selected: Option<Range<usize>>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let step = Waiting::Compose(range, text.to_owned(), selected);
+        self.act(step, window, cx);
+    }
+
+    pub(crate) fn delete(&mut self, forward: bool, window: &mut Window, cx: &mut Context<Self>) {
+        self.act(Waiting::Delete(forward), window, cx);
+    }
+
+    pub fn undo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.act(Waiting::Undo, window, cx);
+    }
+
+    pub fn redo(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.act(Waiting::Redo, window, cx);
+    }
+
+    pub(crate) fn go(
+        &mut self,
+        movement: Movement,
+        extend: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        report(self.editor.move_by(movement, extend));
+        self.moved(window, cx);
+    }
+
+    pub(crate) fn turn_page(
+        &mut self,
+        forward: bool,
+        extend: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(page) = self.page else {
+            return;
+        };
+        let movement = if forward {
+            Movement::NextLine
+        } else {
+            Movement::PreviousLine
+        };
+        // 前の画面の行を1つ残して、続きを追えるようにする
+        let lines = (page.text_extent() / page.pitch()).floor() as usize;
+        for _ in 1..lines.max(2) {
+            report(self.editor.move_by(movement, extend));
+        }
+        self.moved(window, cx);
+    }
+
+    pub(crate) fn select_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor.select_all();
+        self.moved(window, cx);
+        self.reveal = false;
+    }
+
+    pub(crate) fn unselect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let head = self.editor.head();
+        self.editor.select(head..head);
+        self.moved(window, cx);
+    }
+
+    fn selected_text(&self) -> Option<String> {
+        let text = self.editor.document().text_in(self.editor.selection());
+        (!text.is_empty()).then_some(text)
+    }
+
+    /// クリップボードへ書けたかは、あとで分かる（https でなかったり、ブラウザが断ったりする）。
+    fn write_clipboard(text: String, cx: &mut Context<Self>) -> Task<bool> {
+        let written = cx.write_to_clipboard_async(ClipboardItem::new_string(text));
+        cx.spawn(async move |view, cx| {
+            let result = written.await;
+            if let Err(error) = &result {
+                log::warn!("コピーできません：{error:#}");
+                view.update(cx, |_, cx| cx.emit(EditorEvent::CopyFailed))
+                    .ok();
+            }
+            result.is_ok()
+        })
+    }
+
+    pub(crate) fn copy(&mut self, cx: &mut Context<Self>) {
+        if let Some(text) = self.selected_text() {
+            Self::write_clipboard(text, cx).detach();
+        }
+    }
+
+    /// コピーできたと分かってから消す。できなかったり、待つ間に選択や本文が変わったりしたら消さない。
+    pub(crate) fn cut(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.mode == Mode::ReadOnly {
+            return self.copy(cx);
+        }
+        let Some(text) = self.selected_text() else {
+            return;
+        };
+        let selection = self.editor.selection();
+        let written = Self::write_clipboard(text.clone(), cx);
+        cx.spawn_in(window, async move |view, cx| {
+            if !written.await {
+                return;
+            }
+            view.update_in(cx, |view, window, cx| {
+                let same = view.editor.selection() == selection;
+                if same && view.selected_text().as_ref() == Some(&text) {
+                    view.delete(false, window, cx);
+                }
+            })
+            .ok();
+        })
+        .detach();
+    }
+
+    // --- 指す・送る ---
+
+    fn click(&mut self, position: Point<Pixels>, extend: bool) {
+        if let Some(page) = self.page {
+            let (block, inline) = page.to_text(position);
+            report(self.editor.click(block, inline, extend));
+        }
+    }
+
+    pub(crate) fn on_mouse_down(
+        &mut self,
+        event: &MouseDownEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        window.focus(&self.focus, cx);
+        self.confirm(window, cx);
+        match event.click_count {
+            2 => {
+                self.click(event.position, false);
+                report(self.editor.select_word());
+            }
+            3 => {
+                self.click(event.position, false);
+                let document = self.editor.document();
+                let index = document.locate(self.editor.head()).0;
+                let paragraph = document.at(index, 0)..document.at(index, usize::MAX);
+                self.editor.select(paragraph);
+            }
+            _ => {
+                self.click(event.position, event.modifiers.shift);
+                self.dragging = Some(event.position);
+            }
+        }
+        self.moved(window, cx);
+    }
+
+    /// 指を長く置いたら、その単語を選ぶ。動かすと選ぶ範囲が伸びる。
+    pub(crate) fn on_long_press(
+        &mut self,
+        event: &gpui::LongPressEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event.phase {
+            gpui::TouchPhase::Started => {
+                window.prevent_default();
+                window.focus(&self.focus, cx);
+                self.confirm(window, cx);
+                self.click(event.start_position, false);
+                report(self.editor.select_word());
+                self.moved(window, cx);
+            }
+            gpui::TouchPhase::Moved => {
+                self.dragging = Some(event.position);
+                self.drag(window, cx);
+            }
+            gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled => self.release(cx),
+        }
+    }
+
+    pub(crate) fn is_dragging(&self) -> bool {
+        self.dragging.is_some()
+    }
+
+    pub(crate) fn drag_to(
+        &mut self,
+        position: Point<Pixels>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.dragging = Some(position);
+        self.drag(window, cx);
+    }
+
+    pub(crate) fn release(&mut self, cx: &mut Context<Self>) {
+        if self.dragging.take().is_some() {
+            cx.notify();
+        }
+    }
+
+    fn drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let (Some(position), Some(page)) = (self.dragging, self.page) else {
+            return;
+        };
+        let outside = page.outside(position);
+        if outside != 0. {
+            // 離れるほど速く送る
+            let step = (outside * 0.25).clamp(-page.pitch(), page.pitch());
+            report(self.editor.scroll_by(step));
+            if !self.rolling {
+                self.rolling = true;
+                cx.on_next_frame(window, |view, window, cx| {
+                    view.rolling = false;
+                    view.drag(window, cx);
+                });
+            }
+        }
+        let inside = Point {
+            x: position.x.clamp(page.bounds.left(), page.bounds.right()),
+            y: position.y.clamp(page.bounds.top(), page.bounds.bottom()),
+        };
+        self.click(inside, true);
+        self.moved(window, cx);
+        // 端の行は、はみ出している間は自分で送る
+        self.reveal = outside == 0.;
+    }
+
+    pub(crate) fn on_scroll(
+        &mut self,
+        event: &ScrollEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(page) = self.page else {
+            return;
+        };
+        let delta = event.delta.pixel_delta(px(page.pitch()));
+        let (x, y) = (f32::from(delta.x), f32::from(delta.y));
+        let block = match (page.vertical, event.source) {
+            (false, _) => -y,
+            (true, ScrollSource::Touch) => x,
+            // 縦書きでは、縦のホイールも行の進む向き（左）に送る
+            (true, ScrollSource::Pointer) => x - y,
+        };
+        if block != 0. {
+            report(self.editor.scroll_by(block));
+            window.invalidate_character_coordinates();
+            cx.notify();
+        }
+    }
+
+    // --- 画面の位置 ---
+
+    /// 今の面で、頼まれていたカーソルへの移動を済ませる。
+    pub(crate) fn settle(&mut self) {
+        if let Some(page) = self.page.filter(|_| self.reveal) {
+            self.reveal = false;
+            report(self.editor.reveal_caret(page.text_extent()));
+        }
+    }
+
+    /// 面の大きさや組み方が変わったら組み直す。カーソルが見えていたら、見えたままにする。
+    ///
+    /// 変わったかを返す。
+    pub(crate) fn fit(&mut self, bounds: Bounds<Pixels>, narrow: bool) -> bool {
+        let page = Page::new(bounds, self.style.vertical, self.style.font_size, narrow);
+        if self.page == Some(page) {
+            return false;
+        }
+        let head = self.editor.head();
+        self.reveal |= self.page.is_none_or(|old| {
+            let caret = self.range_bounds(head..head);
+            caret.is_some_and(|caret| old.bounds.intersects(&caret))
+        });
+        self.page = Some(page);
+        report(self.editor.set_metrics(page.metrics()));
+        self.settle();
+        true
+    }
+
+    /// 見えている段落の番号と、表示の先頭からのずれ。余白にかかる前の段落も入れる。
+    pub(crate) fn visible(&mut self) -> Vec<(usize, f32)> {
+        let Some(page) = self.page else {
+            return Vec::new();
+        };
+        let (from, to) = page.visible();
+        let mut visible = report(self.editor.visible(to)).unwrap_or_default();
+        let Some(&(mut index, mut start)) = visible.first() else {
+            return visible;
+        };
+        let mut before = Vec::new();
+        while start > from && index > 0 {
+            index -= 1;
+            let Some(layout) = report(self.editor.layout(index)) else {
+                break;
+            };
+            start -= layout.line_count() as f32 * page.pitch();
+            before.push((index, start));
+        }
+        before.reverse();
+        before.append(&mut visible);
+        before
+    }
+
+    /// 変換の候補を出す位置に使う、範囲のはじめの行の四角。
+    pub(crate) fn range_bounds(&mut self, range: Range<Pos>) -> Option<Bounds<Pixels>> {
+        let page = self.page?;
+        let visible = self.visible();
+        let document = self.editor.document();
+        let (index, from) = document.locate(range.start);
+        let (last, to) = document.locate(range.end);
+        let length = document.paragraphs()[index].text().len();
+        let start = visible.iter().find(|(shown, _)| *shown == index)?.1;
+        let span = if range.start == range.end && range.end == self.editor.head() {
+            report(self.editor.caret())?
+        } else {
+            let layout = report(self.editor.layout(index))?;
+            if range.start == range.end {
+                layout.caret(from, Affinity::Downstream)
+            } else {
+                let to = if last == index { to } else { length };
+                *layout.selection(from..to).first()?
+            }
+        };
+        Some(page.text_box(start, span))
+    }
+
+    /// `range` のうち、見えている段落にかかる区間。段落のずれと一緒に返す。
+    pub(crate) fn spans(&mut self, range: Range<Pos>) -> Vec<(f32, tategaki::Span)> {
+        if range.start == range.end {
+            return Vec::new();
+        }
+        let visible = self.visible();
+        let document = self.editor.document();
+        let (first, from) = document.locate(range.start);
+        let (last, to) = document.locate(range.end);
+        let blank = self.style.font_size / 2.;
+        let mut spans = Vec::new();
+        for (index, start) in visible {
+            if !(first..=last).contains(&index) {
+                continue;
+            }
+            let length = self.editor.document().paragraphs()[index].text().len();
+            let from = if index == first { from } else { 0 };
+            let to = if index == last { to } else { length };
+            let Some(layout) = report(self.editor.layout(index)) else {
+                continue;
+            };
+            if length == 0 && index < last {
+                // 空の行も、選んでいることが分かるようにする
+                let mut span = layout.caret(0, Affinity::Downstream);
+                span.end = span.start + blank;
+                spans.push((start, span));
+            } else {
+                spans.extend(
+                    layout
+                        .selection(from..to)
+                        .into_iter()
+                        .map(|span| (start, span)),
+                );
+            }
+        }
+        spans
+    }
+}

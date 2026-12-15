@@ -1,0 +1,13 @@
+//! 本文を gpui で描き、打鍵・変換・選択・スクロールを受ける部品。
+//!
+//! 本文の持ち主は [`Manuscript`] で、ここは写しを描くだけ。使う前に [`key_bindings`] を登録する。
+
+mod geometry;
+mod input;
+mod keys;
+mod paint;
+mod tools;
+mod view;
+
+pub use keys::key_bindings;
+pub use view::{EditorEvent, EditorView, Manuscript, Mode, Probe, Style};

@@ -509,6 +509,14 @@ impl Editor {
         Ok(self.replace(Some(range), "", kind))
     }
 
+    pub fn can_undo(&self) -> bool {
+        self.history.can_undo()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.history.can_redo()
+    }
+
     /// 自分の最後の書き換えを戻す。
     #[must_use = "記録にしないと、本文に入らない"]
     pub fn undo(&mut self) -> Option<Edit> {
@@ -911,13 +919,19 @@ impl Editor {
         Ok(())
     }
 
+    /// 表示の先頭より前の `block`（負の値）なら、前の行を探す。
     pub fn hit(&mut self, block: f32, inline: f32) -> Result<(Pos, Affinity), LayoutError> {
         let pitch = self.metrics().line_pitch;
-        let (paragraph, start) = self
-            .visible(block.max(0.) + 1.)?
-            .into_iter()
-            .rfind(|(_, start)| *start <= block.max(0.))
-            .unwrap_or((self.top.0, -self.top.1));
+        let (mut paragraph, offset) = self.top;
+        let mut start = -offset;
+        while block < start && paragraph > 0 {
+            paragraph -= 1;
+            start -= self.extent(paragraph)?;
+        }
+        while paragraph + 1 < self.layouts.len() && start + self.extent(paragraph)? <= block {
+            start += self.extent(paragraph)?;
+            paragraph += 1;
+        }
         let line = ((block - start) / pitch).floor().max(0.) as usize;
         let (byte, affinity) = self.layout(paragraph)?.hit(line, inline);
         Ok((self.document.at(paragraph, byte), affinity))
