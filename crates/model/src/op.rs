@@ -119,7 +119,9 @@ pub enum Op {
         at: usize,
         order: Order,
     },
-    /// `next` を `para` の後ろにつなぎ、`next` を消す
+    /// `next` を `para` の後ろにつなぎ、`next` を消す。
+    ///
+    /// どちらかが見ていた版から変わっていたら、つながずに両方をそのまま残す
     Join {
         para: ParaId,
         from: Version,

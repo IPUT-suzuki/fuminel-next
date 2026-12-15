@@ -4,7 +4,7 @@ mod support;
 
 use std::sync::Arc;
 
-use model::{Change, Content, Home, NodeId, Op, OpId, ParaId, Paragraph, Part, Why};
+use model::{Change, Content, Event, Home, NodeId, Op, OpId, ParaId, Paragraph, Part, State, Why};
 use support::world::World;
 use sync::{
     Author, Error, Head, PartKind, Pos, Record, Replica, Sealed, Snapshot, Stamp, Stored, ToServer,
@@ -612,7 +612,7 @@ fn a_stamp_is_never_used_for_two_contents() {
     world.check();
 }
 
-/// 段落を分けた・つないだ所がぶつかっても、同じ文が本文に二重に出ない。
+/// 段落を分けた・つないだ所がぶつかっても、同じ文が本文に二重に出ない。直された段落はつながない。
 #[test]
 fn conflicting_split_and_join_do_not_double_the_text() {
     let mut world = world(2);
@@ -637,10 +637,137 @@ fn conflicting_split_and_join_do_not_double_the_text() {
         [
             (Some("甲場面0の段落0"), vec!["場面0の"]),
             (None, vec!["段落0"]),
-            (Some("乙場面0の段落1"), vec!["場面0の段落1場面0の段落2"]),
+            (Some("乙場面0の段落1"), vec![]),
             (Some("場面0の段落2"), vec![]),
         ]
     );
+}
+
+/// 段落をつなぐのと同時に、次の段落を分ける・直す・別の段落とつなぐ。どちらが先に確定しても、
+/// 本文に出る文字は減りも増えもしない。
+#[test]
+fn a_join_does_not_double_the_next_paragraph() {
+    let text = "場面0の段落0場面0の段落1場面0の段落2";
+    let at = |index, byte| Pos {
+        para: para(index),
+        byte,
+    };
+    let end = "場面0の段落1".len();
+    for join_first in [true, false] {
+        for (start, stop, typed) in [
+            (at(1, 10), at(1, 10), "\n"),
+            (at(1, 10), at(1, 10), "直"),
+            (at(1, end), at(2, 0), ""),
+        ] {
+            let mut world = world(2);
+            let mut pen = world.devices[0].pen(&mut world.ledger);
+            let joined = replace(&mut pen, body(), at(0, end), at(1, 0), "").unwrap();
+            replace(&mut pen, body(), joined, joined, "続き").unwrap();
+            let mut pen = world.devices[1].pen(&mut world.ledger);
+            replace(&mut pen, body(), start, stop, typed).unwrap();
+            send(&mut world, usize::from(!join_first));
+            world.settle();
+            world.check();
+            let view = world.devices[1].replica.view();
+            let shown = view.body(body()).iter().filter_map(|p| texts(p).0);
+            let shown = shown.collect::<String>().replace("続き", "");
+            assert_eq!(shown.replace('直', ""), text, "{join_first} {typed:?}");
+            let mut all = view.body(body()).iter().flat_map(|p| p.variants());
+            assert!(all.any(|v| v.content.text.contains("続き")));
+        }
+    }
+}
+
+/// 消えた段落につないだ変更は当てないが、それに続けて打った文字は、古い控えを捨てたあとでも残る。
+#[test]
+fn typing_after_a_join_to_a_removed_paragraph_is_kept() {
+    let world = world(1);
+    let mut state = world.devices[0].replica.view().clone();
+    let (first, next) = (para(0), para(1));
+    let version = |state: &State, para| {
+        state
+            .paragraph(para)
+            .unwrap()
+            .main
+            .as_ref()
+            .unwrap()
+            .version
+    };
+    let (from, next_from) = (version(&state, first), version(&state, next));
+    let op = |seq| OpId {
+        device: 2,
+        seq,
+        index: 0,
+    };
+    let mut events = Vec::new();
+    let remove = Op::Remove { para: first, from };
+    state.apply_op(op(1), &remove, 100, &mut events);
+    let join = Op::Join {
+        para: first,
+        from,
+        next,
+        next_from,
+    };
+    state.apply_op(op(2), &join, 110, &mut events);
+    state.prune(105);
+    let changes = vec![Change::Splice {
+        at: 0,
+        delete: 0,
+        insert: "続き".into(),
+    }];
+    let edit = Op::Edit {
+        para: first,
+        from: op(2),
+        changes,
+    };
+    state.apply_op(op(3), &edit, 120, &mut events);
+    assert_eq!(events, [Event::Conflict(first)]);
+    let found = texts(state.paragraph(first).unwrap());
+    assert_eq!(found, (None, vec!["続き場面0の段落0場面0の段落1"]));
+    let next = texts(state.paragraph(next).unwrap());
+    assert_eq!(next, (Some("場面0の段落1"), vec![]));
+}
+
+/// 同じ鍵の段落が並んでいても、分けた段落は、すぐ後ろに入る。
+#[test]
+fn a_split_lands_right_after_the_paragraph() {
+    let mut world = world(1);
+    let order = paragraph(&world, 0, para(0)).order;
+    for index in 1..3 {
+        let order = order.clone();
+        let (para, home) = (para(index), body());
+        push(&mut world, 0, Op::MovePara { para, home, order });
+    }
+    let at = Pos {
+        para: para(0),
+        byte: "場面0の".len(),
+    };
+    let mut pen = world.devices[0].pen(&mut world.ledger);
+    replace(&mut pen, body(), at, at, "一\n二\n三").unwrap();
+    let view = world.devices[0].replica.view().body(body()).iter();
+    let shown: Vec<_> = view.filter_map(|p| texts(p).0).collect();
+    let expected = ["場面0の一", "二", "三段落0", "場面0の段落1", "場面0の段落2"];
+    assert_eq!(shown, expected);
+    world.settle();
+    world.check();
+}
+
+/// 消した段落と同じ所に段落を作っても、同じ鍵にはならない。
+#[test]
+fn a_new_paragraph_does_not_take_the_key_of_a_removed_one() {
+    let mut world = world(1);
+    let at = |index, byte| Pos {
+        para: para(index),
+        byte,
+    };
+    let mut orders = std::collections::BTreeSet::new();
+    for _ in 0..40 {
+        let mut pen = world.devices[0].pen(&mut world.ledger);
+        let end = replace(&mut pen, body(), at(0, 10), at(0, 10), "\n").unwrap();
+        assert!(orders.insert(paragraph(&world, 0, end.para).order));
+        let mut pen = world.devices[0].pen(&mut world.ledger);
+        replace(&mut pen, body(), at(0, 10), end, "").unwrap();
+    }
 }
 
 // --- 本文の場所の目印 ---
