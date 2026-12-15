@@ -1,0 +1,707 @@
+use std::{collections::HashSet, sync::Arc};
+
+use model::{Attached, Batch, DeviceId, Event, Op, OpId, State};
+
+use crate::{
+    Error, PartId, Parts, Record, Snapshot, ToDevice, ToServer, Upload,
+    codec::{Reader, Writer},
+    file::{Entry, Start, frame, frames, read_entries, read_start, write_entries, write_start},
+};
+
+/// まだ確定していない記録。
+struct Waiting {
+    record: Arc<Record>,
+    /// サーバーが付けた仮の番号
+    number: Option<u64>,
+    sent: bool,
+}
+
+/// 端末に保存するもの。
+#[derive(Clone, Debug)]
+pub enum Save {
+    /// 今のファイルの後ろに足す
+    Append(Vec<u8>),
+    /// 部分のファイルと新しいファイルを書ききってから、今のファイルと入れ替える
+    Rewrite { file: Vec<u8>, parts: Parts },
+}
+
+/// 端末から読んだもの。
+#[derive(Clone, Debug)]
+pub struct Stored {
+    pub file: Vec<u8>,
+    pub parts: Parts,
+}
+
+/// 1つの作品の、1台の端末での姿。
+///
+/// 確定した記録だけを当てた状態と、その上に仮の記録・送っていない記録・書きかけを
+/// 当てた画面用の状態を持つ。後から番号が変わったら、確定した状態から当て直す。
+pub struct Replica {
+    device: DeviceId,
+    confirmed: State,
+    /// `confirmed` に当てた最後の番号
+    number: u64,
+    /// 1つ前に確定の知らせを受けたときの番号
+    previous: u64,
+    /// これより前を元にした記録は、サーバーが受けない
+    floor: u64,
+    /// `snapshot` のあとに確定した記録
+    log: Vec<(u64, Arc<Record>)>,
+    /// 番号の付いたものが先、付いていないものが後
+    waiting: Vec<Waiting>,
+    draft: Option<Record>,
+    view: State,
+    /// 端末のファイルの土台にしているまとめ
+    snapshot: Option<Snapshot>,
+    /// 送って、返事を待っているまとめ
+    offered: Option<Snapshot>,
+    /// サーバーの今のまとめの番号
+    latest: Option<u64>,
+    online: bool,
+    unsaved: Vec<Entry>,
+    rewrite: bool,
+    stale: bool,
+    events: Vec<Event>,
+}
+
+impl Replica {
+    pub fn new(device: DeviceId) -> Self {
+        Self {
+            device,
+            confirmed: State::default(),
+            number: 0,
+            previous: 0,
+            floor: 0,
+            log: Vec::new(),
+            waiting: Vec::new(),
+            draft: None,
+            view: State::default(),
+            snapshot: None,
+            offered: None,
+            latest: None,
+            online: false,
+            unsaved: Vec::new(),
+            rewrite: true,
+            stale: false,
+            events: Vec::new(),
+        }
+    }
+
+    // --- 見る ---
+
+    pub fn device(&self) -> DeviceId {
+        self.device
+    }
+
+    /// 画面に出す状態。
+    pub fn view(&self) -> &State {
+        &self.view
+    }
+
+    /// 確定した記録だけを当てた状態。
+    pub fn confirmed(&self) -> &State {
+        &self.confirmed
+    }
+
+    pub fn number(&self) -> u64 {
+        self.number
+    }
+
+    pub fn floor(&self) -> u64 {
+        self.floor
+    }
+
+    /// 送っていない変更も、確定を待つ記録も無いか。
+    pub fn is_settled(&self) -> bool {
+        self.waiting.is_empty() && self.draft.is_none()
+    }
+
+    /// 確定した記録を当てたときの知らせを受け取る。
+    pub fn take_events(&mut self) -> Vec<Event> {
+        std::mem::take(&mut self.events)
+    }
+
+    // --- 書く ---
+
+    /// 変更を1つ書く。続けて打った文字は1つの変更にまとめる。
+    pub fn push(&mut self, op: Op) -> Result<OpId, Error> {
+        let (id, _) = self.next_op(&op);
+        let mut events = Vec::new();
+        self.view.apply_op(id, &op, u64::MAX, &mut events);
+        if events.contains(&Event::Broken(id)) {
+            return Err(Error::Malformed);
+        }
+        self.view.seen.insert(id.device, id.seq);
+        self.unsaved.push(Entry::Op(op.clone()));
+        self.add_to_draft(op);
+        Ok(id)
+    }
+
+    /// 次の変更の id と、前の変更にまとめるか。
+    fn next_op(&self, op: &Op) -> (OpId, bool) {
+        let mut id = OpId {
+            device: self.device,
+            seq: self.next_seq(),
+            index: 0,
+        };
+        let Some(draft) = &self.draft else {
+            return (id, false);
+        };
+        id.index = draft.batch.ops.len() as u32;
+        if let (Some(Op::Edit { para: last, .. }), Op::Edit { para, from, .. }) =
+            (draft.batch.ops.last(), op)
+        {
+            let before = OpId {
+                index: id.index - 1,
+                ..id
+            };
+            if last == para && *from == before {
+                return (before, true);
+            }
+        }
+        (id, false)
+    }
+
+    /// 書きかけか、次に作る記録の番号。
+    fn next_seq(&self) -> u32 {
+        match &self.draft {
+            Some(draft) => draft.batch.seq,
+            None => self.last_seq() + 1,
+        }
+    }
+
+    /// 閉じた記録の、最後の番号。
+    fn last_seq(&self) -> u32 {
+        let own = self.waiting.iter().map(|waiting| waiting.record.id());
+        let own = own.filter(|(device, _)| *device == self.device);
+        let confirmed = self.confirmed.seen.get(&self.device).copied();
+        own.map(|(_, seq)| seq).chain(confirmed).max().unwrap_or(0)
+    }
+
+    fn draft_mut(&mut self) -> &mut Record {
+        let (device, seq, base) = (self.device, self.next_seq(), self.number);
+        self.draft.get_or_insert_with(|| Record {
+            base,
+            batch: Batch {
+                device,
+                seq,
+                attached: Vec::new(),
+                ops: Vec::new(),
+            },
+        })
+    }
+
+    fn add_to_draft(&mut self, op: Op) {
+        let (_, joins) = self.next_op(&op);
+        let ops = &mut self.draft_mut().batch.ops;
+        match (ops.last_mut(), op) {
+            (Some(Op::Edit { changes, .. }), Op::Edit { changes: more, .. }) if joins => {
+                for change in more {
+                    if !changes.last_mut().is_some_and(|last| last.absorb(&change)) {
+                        changes.push(change);
+                    }
+                }
+            }
+            (_, op) => ops.push(op),
+        }
+    }
+
+    /// 書きかけを1つの記録として閉じ、送れるようにする。
+    pub fn seal(&mut self) {
+        if self.close_draft() {
+            self.unsaved.push(Entry::Seal);
+        }
+    }
+
+    fn close_draft(&mut self) -> bool {
+        let Some(record) = self.draft.take() else {
+            return false;
+        };
+        self.waiting.push(Waiting {
+            record: Arc::new(record),
+            number: None,
+            sent: false,
+        });
+        true
+    }
+
+    // --- 端末に保存する ---
+
+    /// 保存するもの。書き終えたら [`Self::saved`] を呼ぶ。
+    pub fn to_save(&self) -> Option<Save> {
+        if self.rewrite {
+            let (head, parts) = match &self.snapshot {
+                Some(snapshot) => {
+                    let parts = snapshot.parts().map(|(id, bytes)| (id, bytes.to_vec()));
+                    (Some(snapshot.head().to_vec()), parts.collect())
+                }
+                None => (None, Vec::new()),
+            };
+            let start = Start {
+                device: self.device,
+                head,
+                parts: parts.iter().map(|(id, _)| *id).collect(),
+                entries: self.entries(),
+            };
+            let file = frame(&write_start(&start));
+            return Some(Save::Rewrite { file, parts });
+        }
+        if self.unsaved.is_empty() {
+            return None;
+        }
+        let mut w = Writer::new();
+        write_entries(&mut w, &self.unsaved);
+        Some(Save::Append(frame(&w.bytes)))
+    }
+
+    /// [`Self::to_save`] の中身が、電源が落ちても残る所まで書けた。
+    pub fn saved(&mut self) {
+        self.unsaved.clear();
+        self.rewrite = false;
+    }
+
+    /// `snapshot` から今の状態になるまでの出来事。
+    fn entries(&self) -> Vec<Entry> {
+        let mut entries = Vec::new();
+        for (number, record) in &self.log {
+            let (device, seq) = record.id();
+            entries.push(Entry::Got((**record).clone()));
+            entries.push(Entry::Confirm {
+                number: *number,
+                device,
+                seq,
+            });
+        }
+        let waiting = self.waiting.iter();
+        entries.extend(waiting.map(|waiting| Entry::Got((*waiting.record).clone())));
+        if let Some(draft) = &self.draft {
+            entries.push(Entry::Rebase {
+                base: draft.base,
+                attached: draft.batch.attached.clone(),
+            });
+            entries.extend(draft.batch.ops.iter().cloned().map(Entry::Op));
+        }
+        entries
+    }
+
+    /// ファイルを開くのに要る、まとめの部分。
+    pub fn parts_needed(file: &[u8]) -> Result<Vec<PartId>, Error> {
+        let (frames, _) = frames(file)?;
+        let first = frames.first().ok_or(Error::Malformed)?;
+        Ok(read_start(first)?.parts)
+    }
+
+    /// ファイルから開く。正しく読めた長さも返す。ファイルはその長さに切ってから足す。
+    pub fn open(stored: Stored) -> Result<(Self, usize), Error> {
+        let (frames, size) = frames(&stored.file)?;
+        let (first, rest) = frames.split_first().ok_or(Error::Malformed)?;
+        let start = read_start(first)?;
+        let mut replica = Self::new(start.device);
+        replica.rewrite = false;
+        if let Some(head) = start.head {
+            let snapshot = Snapshot::read(head, stored.parts)?;
+            replica.confirmed = snapshot.state()?;
+            replica.number = snapshot.number;
+            replica.previous = snapshot.number;
+            replica.floor = snapshot.floor;
+            replica.latest = Some(snapshot.number);
+            replica.snapshot = Some(snapshot);
+        }
+        for entry in start.entries {
+            replica.load(entry)?;
+        }
+        for payload in rest {
+            for entry in read_entries(&mut Reader::new(payload))? {
+                replica.load(entry)?;
+            }
+        }
+        replica.events.clear();
+        replica.rebuild();
+        Ok((replica, size))
+    }
+
+    fn load(&mut self, entry: Entry) -> Result<(), Error> {
+        match entry {
+            Entry::Op(op) => self.add_to_draft(op),
+            Entry::Seal => {
+                self.close_draft();
+            }
+            Entry::Rebase { base, attached } => {
+                let draft = self.draft_mut();
+                draft.base = base;
+                draft.batch.attached = attached;
+            }
+            Entry::Got(record) => {
+                let at = self.position(record.id());
+                let record = Arc::new(record);
+                match at {
+                    Some(at) => self.waiting[at].record = record,
+                    None => self.waiting.push(Waiting {
+                        record,
+                        number: None,
+                        sent: false,
+                    }),
+                }
+            }
+            Entry::Confirm {
+                number,
+                device,
+                seq,
+            } => {
+                let at = self.position((device, seq)).ok_or(Error::Malformed)?;
+                let record = self.waiting.remove(at).record;
+                self.settle(number, record);
+            }
+        }
+        Ok(())
+    }
+
+    // --- 同期 ---
+
+    /// つなぐときに送るもの。
+    pub fn connect(&self) -> ToServer {
+        ToServer::Connect {
+            number: self.number,
+        }
+    }
+
+    /// 接続が切れた。仮の番号はすべて無かったことにする。
+    pub fn disconnected(&mut self) {
+        self.online = false;
+        self.offered = None;
+        for waiting in &mut self.waiting {
+            waiting.number = None;
+            waiting.sent = false;
+        }
+    }
+
+    /// 送る記録。保存し終えていないものがあれば、何も送らない。
+    ///
+    /// サーバーが落ちて消えたほかの端末の記録も、番号の順に送り直す。自分の記録は
+    /// その上に書いたものかもしれず、先に届かないと当てられない。
+    pub fn outgoing(&mut self) -> Vec<ToServer> {
+        if !self.online || self.rewrite || !self.unsaved.is_empty() {
+            return Vec::new();
+        }
+        let waiting = self.waiting.iter_mut();
+        waiting
+            .filter(|waiting| waiting.number.is_none() && !waiting.sent)
+            .map(|waiting| {
+                waiting.sent = true;
+                ToServer::Send(waiting.record.seal())
+            })
+            .collect()
+    }
+
+    /// サーバーから届いたものを取り込む。
+    ///
+    /// 失敗したら、この作品の同期を止めて知らせる。手元の変更は残っている。
+    pub fn receive(&mut self, message: ToDevice) -> Result<(), Error> {
+        match message {
+            ToDevice::Welcome {
+                snapshot,
+                latest,
+                floor,
+                records,
+                confirmed,
+            } => {
+                self.latest = latest;
+                if let Some((head, parts)) = snapshot {
+                    self.adopt(Snapshot::read(head, parts)?)?;
+                }
+                self.raise_floor(floor)?;
+                for (number, sealed) in records {
+                    self.arrive(number, Record::open(&sealed)?)?;
+                }
+                self.confirm(confirmed)?;
+                self.online = true;
+            }
+            ToDevice::Record(number, sealed) => self.arrive(number, Record::open(&sealed)?)?,
+            ToDevice::Accepted {
+                number,
+                device,
+                seq,
+            } => {
+                self.expect(number)?;
+                let at = self.position((device, seq)).ok_or(Error::Malformed)?;
+                let mut waiting = self.waiting.remove(at);
+                waiting.number = Some(number);
+                let numbered = self.numbered();
+                self.stale |= at != numbered;
+                self.waiting.insert(numbered, waiting);
+            }
+            ToDevice::Confirmed(upto) => self.confirm(upto)?,
+            ToDevice::Compacted { number, floor, own } => {
+                self.latest = Some(number);
+                self.raise_floor(floor)?;
+                if own && let Some(snapshot) = self.offered.take() {
+                    self.rest_on(snapshot);
+                }
+            }
+            ToDevice::Refused => self.offered = None,
+            ToDevice::Snapshot(head, parts) => {
+                let snapshot = Snapshot::read(head, parts)?;
+                let newer = |old: &Snapshot| old.number < snapshot.number;
+                if snapshot.number <= self.number && self.snapshot.as_ref().is_none_or(newer) {
+                    self.rest_on(snapshot);
+                }
+            }
+        }
+        if self.stale {
+            self.rebuild();
+        }
+        Ok(())
+    }
+
+    fn position(&self, id: (DeviceId, u32)) -> Option<usize> {
+        self.waiting.iter().position(|w| w.record.id() == id)
+    }
+
+    fn numbered(&self) -> usize {
+        let numbered = self.waiting.iter().take_while(|w| w.number.is_some());
+        numbered.count()
+    }
+
+    fn expect(&self, got: u64) -> Result<(), Error> {
+        let last = self.waiting.iter().rev().find_map(|w| w.number);
+        let expected = last.unwrap_or(self.number) + 1;
+        if got == expected {
+            Ok(())
+        } else {
+            Err(Error::Gap { expected, got })
+        }
+    }
+
+    /// 番号の付いた記録が届いた。
+    fn arrive(&mut self, number: u64, record: Record) -> Result<(), Error> {
+        self.expect(number)?;
+        let (device, seq) = record.id();
+        let at = self.position((device, seq));
+        if device == self.device {
+            let known = match at {
+                Some(at) => self.waiting[at].record.batch.ops == record.batch.ops,
+                None => seq == self.last_seq() + 1 && self.draft.is_none(),
+            };
+            if !known {
+                return Err(Error::IdentityReused);
+            }
+        }
+        let numbered = self.numbered();
+        let new = Waiting {
+            record: Arc::new(record),
+            number: Some(number),
+            sent: true,
+        };
+        match at {
+            Some(at) => {
+                // 中身を添え直す前のものが受け取られていることがある。ほかの端末と同じものを使う
+                let old = self.waiting.remove(at);
+                if old.record != new.record {
+                    self.unsaved.push(Entry::Got((*new.record).clone()));
+                }
+                self.stale |= at != numbered || old.record != new.record;
+            }
+            None => {
+                self.unsaved.push(Entry::Got((*new.record).clone()));
+                if self.draft.is_some() || numbered < self.waiting.len() {
+                    self.stale = true;
+                } else if !self.stale {
+                    self.view
+                        .apply(&new.record.batch, u64::MAX, &mut Vec::new());
+                }
+            }
+        }
+        self.waiting.insert(numbered, new);
+        Ok(())
+    }
+
+    /// `upto` までを確定する。
+    fn confirm(&mut self, upto: u64) -> Result<(), Error> {
+        self.previous = self.number;
+        while self.number < upto {
+            let expected = self.number + 1;
+            let next = self.waiting.first().and_then(|w| w.number);
+            if next != Some(expected) {
+                let got = next.unwrap_or(0);
+                return Err(Error::Gap { expected, got });
+            }
+            let record = self.waiting.remove(0).record;
+            let (device, seq) = record.id();
+            self.unsaved.push(Entry::Confirm {
+                number: expected,
+                device,
+                seq,
+            });
+            self.settle(expected, record);
+        }
+        if self.is_settled() && self.previous < self.number {
+            self.view = self.confirmed.clone();
+            self.stale = false;
+        }
+        Ok(())
+    }
+
+    fn settle(&mut self, number: u64, record: Arc<Record>) {
+        self.confirmed
+            .apply(&record.batch, number, &mut self.events);
+        self.number = number;
+        self.log.push((number, record));
+    }
+
+    /// 確定した状態から、画面用の状態を作り直す。
+    fn rebuild(&mut self) {
+        self.view = self.confirmed.clone();
+        let mut events = Vec::new();
+        let waiting = self.waiting.iter().map(|waiting| &*waiting.record);
+        for record in waiting.chain(&self.draft) {
+            self.view.apply(&record.batch, u64::MAX, &mut events);
+        }
+        self.stale = false;
+        let broken = events.into_iter().filter(|e| matches!(e, Event::Broken(_)));
+        self.events.extend(broken);
+    }
+
+    // --- まとめ直し ---
+
+    /// 新しいまとめを作って、送るものを返す。今は作れなければ `None`。
+    ///
+    /// `floor` は、これより前の版を捨てたい番号。届く途中の記録が元にしているものがあれば、
+    /// それより手前にする。`erase` では手前にせず、あきらめる。
+    pub fn compact(&mut self, floor: u64, erase: bool) -> Result<Option<ToServer>, Error> {
+        let base = self.snapshot.as_ref().map(|snapshot| snapshot.number);
+        let free = self.online && self.offered.is_none();
+        if !free || self.latest != base || self.number <= base.unwrap_or(0) {
+            return Ok(None);
+        }
+        let waiting = self.waiting.iter();
+        let bases = waiting.filter(|w| !erase || w.number.is_some());
+        let oldest = bases.map(|w| w.record.base).min().unwrap_or(u64::MAX);
+        let wanted = floor.min(self.number);
+        let floor = wanted.min(oldest).max(self.floor);
+        if erase && floor < wanted {
+            return Ok(None);
+        }
+        let previous = self.snapshot.as_ref();
+        let snapshot = Snapshot::make(&self.confirmed, self.number, floor, previous)?;
+        let parts = snapshot.parts();
+        let (new, kept): (Vec<_>, Vec<_>) = parts.partition(|(id, _)| id.number == self.number);
+        let upload = Upload {
+            previous: base,
+            number: self.number,
+            floor,
+            head: snapshot.head().to_vec(),
+            kept: kept.into_iter().map(|(id, _)| id).collect(),
+            new: new.into_iter().map(|(id, b)| (id, b.to_vec())).collect(),
+            erase,
+        };
+        self.offered = Some(snapshot);
+        Ok(Some(ToServer::Upload(upload)))
+    }
+
+    /// まとめ直しで指定する、ふだんの `floor`。1つ前の確定までに書かれた記録は当てられるようにする。
+    pub fn usual_floor(&self) -> u64 {
+        self.previous
+    }
+
+    /// 端末のファイルの土台を新しいまとめに替え、その前の記録を捨てる。
+    fn rest_on(&mut self, snapshot: Snapshot) {
+        self.log.retain(|(number, _)| *number > snapshot.number);
+        self.latest = self.latest.max(Some(snapshot.number));
+        self.snapshot = Some(snapshot);
+        self.rewrite = true;
+    }
+
+    /// 離れている間に記録が捨てられていた。新しいまとめの上に、送っていない変更を当て直す。
+    fn adopt(&mut self, snapshot: Snapshot) -> Result<(), Error> {
+        let state = snapshot.state()?;
+        let seen = |device: DeviceId| state.seen.get(&device).copied().unwrap_or(0);
+        let last = self.last_seq() + u32::from(self.draft.is_some());
+        let drafted = self.draft.as_ref().map(|draft| draft.batch.seq);
+        let own = seen(self.device);
+        if drafted.is_some_and(|seq| seq <= own) || (own > last && !self.is_settled()) {
+            return Err(Error::IdentityReused);
+        }
+        self.waiting.retain(|waiting| {
+            let (device, seq) = waiting.record.id();
+            seq > seen(device)
+        });
+        self.number = snapshot.number;
+        self.previous = snapshot.number;
+        self.confirmed = state;
+        self.raise_floor(snapshot.floor)?;
+        self.rest_on(snapshot);
+        self.stale = true;
+        self.rebuild();
+        Ok(())
+    }
+
+    /// `floor` までの古い版を捨てる。送っていない記録がそれを元にしていたら、中身を添える。
+    fn raise_floor(&mut self, floor: u64) -> Result<(), Error> {
+        if floor <= self.floor {
+            return Ok(());
+        }
+        let mut earlier = HashSet::new();
+        for waiting in &mut self.waiting {
+            let id = waiting.record.id();
+            if waiting.number.is_none() && waiting.record.base < floor {
+                let record = Arc::make_mut(&mut waiting.record);
+                attach(record, &earlier, &self.confirmed, &self.view, floor)?;
+                self.unsaved.push(Entry::Got(record.clone()));
+            }
+            earlier.insert(id);
+        }
+        if let Some(draft) = self.draft.as_mut().filter(|draft| draft.base < floor) {
+            attach(draft, &earlier, &self.confirmed, &self.view, floor)?;
+            self.unsaved.push(Entry::Rebase {
+                base: draft.base,
+                attached: draft.batch.attached.clone(),
+            });
+        }
+        self.floor = floor;
+        self.confirmed.prune(floor);
+        self.view.prune(floor);
+        Ok(())
+    }
+}
+
+/// 記録が元にした版のうち、`floor` より後の状態に無いものを添える。
+fn attach(
+    record: &mut Record,
+    earlier: &HashSet<(DeviceId, u32)>,
+    confirmed: &State,
+    view: &State,
+    floor: u64,
+) -> Result<(), Error> {
+    let own = record.id();
+    let needs: Vec<_> = record.batch.ops.iter().flat_map(Op::needs).collect();
+    for (para, version) in needs {
+        let made = (version.device, version.seq);
+        let recent = |at: u64| at > floor;
+        let there = made == own
+            || earlier.contains(&made)
+            || confirmed.current(para, version).is_some()
+            || confirmed
+                .history
+                .get(&(para, version))
+                .is_some_and(|(_, at)| recent(*at))
+            || record
+                .batch
+                .attached
+                .iter()
+                .any(|item| (item.para, item.version) == (para, version));
+        if there {
+            continue;
+        }
+        let content = view.content(para, version).ok_or(Error::Malformed)?.clone();
+        let (home, order) = view.place_of(para, version).ok_or(Error::Malformed)?;
+        record.batch.attached.push(Attached {
+            para,
+            version,
+            home,
+            order,
+            content,
+        });
+    }
+    record.base = floor;
+    Ok(())
+}

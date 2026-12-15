@@ -1,0 +1,169 @@
+//! 画面の「範囲を置き換える」を、変更の記録にする。
+
+use model::{Change, Content, Home, Op, OpId, Order, ParaId, State, Version};
+
+use crate::{Error, Replica};
+
+/// 変更を書き込む相手。
+pub trait Author {
+    fn device(&self) -> u16;
+    fn view(&self) -> &State;
+    fn push(&mut self, op: Op) -> Result<OpId, Error>;
+}
+
+impl Author for Replica {
+    fn device(&self) -> u16 {
+        Replica::device(self)
+    }
+
+    fn view(&self) -> &State {
+        Replica::view(self)
+    }
+
+    fn push(&mut self, op: Op) -> Result<OpId, Error> {
+        Replica::push(self, op)
+    }
+}
+
+/// 本文の位置。段落と、その中の UTF-8 のバイト位置。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Pos {
+    pub para: ParaId,
+    pub byte: usize,
+}
+
+/// 本文の範囲を置き換える。`text` の改行で段落を分ける。終わりの位置を返す。
+///
+/// 段落の分割・結合として書くので、後ろに続く長い文字を送り直さない。
+pub fn replace(
+    author: &mut impl Author,
+    home: Home,
+    start: Pos,
+    end: Pos,
+    text: &str,
+) -> Result<Pos, Error> {
+    let mut lines = text.split('\n');
+    let first = lines.next().unwrap_or_default();
+    let rest: Vec<_> = lines.collect();
+
+    if start.para == end.para {
+        let delete = end.byte.checked_sub(start.byte).ok_or(Error::Malformed)?;
+        splice(author, start.para, start.byte, delete, first)?;
+    } else {
+        let (_, size) = main(author, start.para)?;
+        let delete = size.checked_sub(start.byte).ok_or(Error::Malformed)?;
+        splice(author, start.para, start.byte, delete, first)?;
+        for para in between(author, home, start.para, end.para)? {
+            let from = main(author, para)?.0;
+            author.push(Op::Remove { para, from })?;
+        }
+        splice(author, end.para, 0, end.byte, "")?;
+        let join = Op::Join {
+            para: start.para,
+            from: main(author, start.para)?.0,
+            next: end.para,
+            next_from: main(author, end.para)?.0,
+        };
+        author.push(join)?;
+    }
+    let mut at = Pos {
+        para: start.para,
+        byte: start.byte + first.len(),
+    };
+    let Some((last, middle)) = rest.split_last() else {
+        return Ok(at);
+    };
+
+    let body = author.view().body(home);
+    let index = body.iter().position(|p| p.id == at.para);
+    let index = index.ok_or(Error::Malformed)?;
+    let next = body.get(index + 1).map(|p| p.order.clone());
+    let mut order = body[index].order.clone();
+    let mut orders = Vec::with_capacity(rest.len());
+    for _ in &rest {
+        order = Order::between(Some(&order), next.as_ref(), author.device());
+        orders.push(order.clone());
+    }
+    let split = Op::Split {
+        para: at.para,
+        from: main(author, at.para)?.0,
+        at: at.byte,
+        order,
+    };
+    at.para = ParaId(author.push(split)?);
+    for (line, order) in middle.iter().zip(orders) {
+        let content = Content::plain(*line);
+        author.push(Op::Insert {
+            home,
+            order,
+            content,
+        })?;
+    }
+    splice(author, at.para, 0, 0, last)?;
+    at.byte = last.len();
+    Ok(at)
+}
+
+/// 節の終わりに段落を足す。
+pub fn append_paragraph(
+    author: &mut impl Author,
+    home: Home,
+    content: Content,
+) -> Result<ParaId, Error> {
+    let last = author.view().body(home).last().map(|p| p.order.clone());
+    let order = Order::between(last.as_ref(), None, author.device());
+    let op = Op::Insert {
+        home,
+        order,
+        content,
+    };
+    author.push(op).map(ParaId)
+}
+
+/// 本文に出している版と、その長さ。
+fn main(author: &impl Author, para: ParaId) -> Result<(Version, usize), Error> {
+    let paragraph = author.view().paragraph(para).ok_or(Error::Malformed)?;
+    let main = paragraph.main.as_ref().ok_or(Error::Malformed)?;
+    Ok((main.version, main.content.text.len()))
+}
+
+fn splice(
+    author: &mut impl Author,
+    para: ParaId,
+    at: usize,
+    delete: usize,
+    insert: &str,
+) -> Result<(), Error> {
+    if delete == 0 && insert.is_empty() {
+        return Ok(());
+    }
+    let from = main(author, para)?.0;
+    let change = Change::Splice {
+        at,
+        delete,
+        insert: insert.to_owned(),
+    };
+    author.push(Op::Edit {
+        para,
+        from,
+        changes: vec![change],
+    })?;
+    Ok(())
+}
+
+/// 2つの段落の間にある、本文に出している段落。
+fn between(
+    author: &impl Author,
+    home: Home,
+    start: ParaId,
+    end: ParaId,
+) -> Result<Vec<ParaId>, Error> {
+    let body = author.view().body(home);
+    let find = |para| body.iter().position(|p| p.id == para);
+    let (Some(start), Some(end)) = (find(start), find(end)) else {
+        return Err(Error::Malformed);
+    };
+    let inside = body.get(start + 1..end).ok_or(Error::Malformed)?;
+    let shown = inside.iter().filter(|p| p.main.is_some());
+    Ok(shown.map(|p| p.id).collect())
+}
