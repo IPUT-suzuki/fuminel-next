@@ -1,7 +1,7 @@
-use crate::{PartId, Sealed};
+use crate::{Sealed, Stamp};
 
-/// まとめの部分の id と中身。
-pub type Parts = Vec<(PartId, Vec<u8>)>;
+/// まとめの部分1つ。封じた番号を id に使う。
+pub type Blob = (Stamp, Vec<u8>);
 
 /// 端末からサーバーへ。
 #[derive(Clone, Debug)]
@@ -25,9 +25,9 @@ pub struct Upload {
     pub number: u64,
     /// これより前を元にした記録は、もう当てられない
     pub floor: u64,
-    pub head: Vec<u8>,
-    pub kept: Vec<PartId>,
-    pub new: Parts,
+    pub head: Blob,
+    pub kept: Vec<Stamp>,
+    pub new: Vec<Blob>,
     /// 前のまとめと記録も残さない（完全に消すとき）
     pub erase: bool,
 }
@@ -38,12 +38,14 @@ pub enum ToDevice {
     /// つないだ答え。`records` は確定した分と仮の分を、番号の順に並べたもの
     Welcome {
         /// 端末の番号が今のまとめより古いときだけ入る
-        snapshot: Option<(Vec<u8>, Parts)>,
+        snapshot: Option<(Blob, Vec<Blob>)>,
         /// 今のまとめの番号
         latest: Option<u64>,
         floor: u64,
         records: Vec<(u64, Sealed)>,
         confirmed: u64,
+        /// この端末が封じたもののうち、サーバーが知っている最後の番号
+        stamped: u64,
     },
     /// ほかの端末の記録。まだ仮
     Record(u64, Sealed),
@@ -65,5 +67,5 @@ pub enum ToDevice {
     },
     /// 送ったまとめを受け取らなかった
     Refused,
-    Snapshot(Vec<u8>, Parts),
+    Snapshot(Blob, Vec<Blob>),
 }

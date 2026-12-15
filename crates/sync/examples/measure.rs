@@ -11,7 +11,7 @@ use model::{
     State,
 };
 use sync::{
-    Head, Pos, Record, Replica, Save, Snapshot, Stored, ToDevice, append_paragraph, replace,
+    Head, Pos, Record, Replica, Save, Snapshot, Stamp, Stored, ToDevice, append_paragraph, replace,
     sealed_size,
 };
 
@@ -29,6 +29,7 @@ fn main() {
         None => include_str!("../../../docs/design.md").repeat(40),
     };
     let lines = source.lines().filter(|line| !line.trim().is_empty());
+    let lines = lines.flat_map(shorten);
     let mut left = LETTERS;
     let mut paragraphs = Vec::new();
     for (text, marks) in lines.map(parse) {
@@ -189,32 +190,31 @@ fn main() {
     println!("- 状態の複製（仮の記録の当て直しで1回ずつ起きる）：{copy:.3}ms");
 
     println!("\n## まとめ\n");
-    let make = |state: &State, number, previous| {
-        Snapshot::make(state, number, number, previous).expect("開き直して確かめる")
-    };
-    let first = make(&base, before, None);
-    let raw_size = first.head().len() + first.parts().map(|(_, part)| part.len()).sum::<usize>();
+    let first = make(&base, before, before, None);
+    let head = first.head().1.len();
+    let raw_size = head + first.parts().map(|(_, part)| part.len()).sum::<usize>();
     let sealed: usize = first.parts().map(|(_, part)| sealed_size(part.len())).sum();
     println!(
         "- 圧縮して {}（木と題名の部分 {}、ほかに{}部分）、詰め物を入れて {}",
         kb(raw_size),
-        kb(first.head().len()),
+        kb(head),
         first.parts().count(),
-        kb(sealed + sealed_size(first.head().len())),
+        kb(sealed + sealed_size(head)),
     );
-    let time = median(10, || make(&base, before, None));
+    let time = median(10, || make(&base, before, before, None));
     println!("- 始めて作る（圧縮と、開き直しての確かめを含む）：{time:.1}ms");
     let floor = last - 12;
-    let second = Snapshot::make(&whole, last, floor, Some(&first)).unwrap();
-    let new: Vec<_> = second.parts().filter(|(id, _)| id.number == last).collect();
+    let second = make(&whole, last, floor, Some(&first));
+    let old: Vec<_> = first.parts().map(|(id, _)| id).collect();
+    let new: Vec<_> = second.parts().filter(|(id, _)| !old.contains(id)).collect();
     let size: usize = new.iter().map(|(_, part)| part.len()).sum();
     println!(
         "- 1日ぶん書いたあとに作り直して送る：{}部分、{}（木と題名の部分 {} を含む）",
         new.len(),
-        kb(size + second.head().len()),
-        kb(second.head().len()),
+        kb(size + second.head().1.len()),
+        kb(second.head().1.len()),
     );
-    let time = median(10, || Snapshot::make(&whole, last, floor, Some(&first)));
+    let time = median(10, || make(&whole, last, floor, Some(&first)));
     println!("- 作り直す：{time:.1}ms");
     let time = median(10, || {
         let mut state = whole.clone();
@@ -227,7 +227,7 @@ fn main() {
     let parts: BTreeMap<_, _> = first.parts().collect();
     let scene = scenes[SCENES / 2];
     let light = median(50, || {
-        let head = Head::read(first.head()).unwrap();
+        let head = Head::read(&first.head().1).unwrap();
         let needed = head.parts_of(scene);
         let read = needed.iter().map(|id| Head::paragraphs(parts[id]).unwrap());
         let read: Vec<_> = read.flatten().filter(|(h, _)| h.node == scene).collect();
@@ -240,7 +240,7 @@ fn main() {
         .map(|(id, part)| (*id, part.to_vec()))
         .collect();
     let full = median(20, || {
-        let snapshot = Snapshot::read(first.head().to_vec(), packed.clone()).unwrap();
+        let snapshot = Snapshot::read(first.head().clone(), packed.clone()).unwrap();
         snapshot.state().unwrap()
     });
     println!("- まとめの全部：{full:.2}ms");
@@ -249,11 +249,12 @@ fn main() {
     let mut device = Replica::new(2);
     device
         .receive(ToDevice::Welcome {
-            snapshot: Some((first.head().to_vec(), packed)),
+            snapshot: Some((first.head().clone(), packed)),
             latest: Some(before),
             floor: before,
             records: Vec::new(),
             confirmed: before,
+            stamped: 0,
         })
         .unwrap();
     let Some(Save::Rewrite { mut file, parts }) = device.to_save() else {
@@ -278,13 +279,6 @@ fn main() {
     let stored = Stored { file, parts };
     let open = median(10, || Replica::open(stored.clone()).unwrap());
     println!("- 端末のファイルの全部（まとめと1日ぶんの記録）：{open:.2}ms");
-    let before_memory = memory();
-    let (opened, _) = Replica::open(stored.clone()).unwrap();
-    println!(
-        "- 開いて増えたメモリ（目安）：{}",
-        kb(memory().saturating_sub(before_memory))
-    );
-    assert!(opened.confirmed().bodies().count() == SCENES);
 }
 
 /// ふだんと違う書き方の大きさ。
@@ -299,7 +293,9 @@ fn samples(author: &Replica, scenes: &[NodeId]) -> Vec<(&'static str, usize)> {
     let text = shown(author.view(), para).text.clone();
     let middle = text.char_indices().nth(text.chars().count() / 2).unwrap().0;
     let at = Pos { para, byte: middle };
-    let thousand: String = text.chars().cycle().take(1000).collect();
+    let bodies = author.view().bodies().flat_map(|(_, body)| body);
+    let letters = bodies.flat_map(|p| p.main.as_ref().unwrap().content.text.chars());
+    let thousand: String = letters.skip(50_000).take(1000).collect();
     let size = |write: &dyn Fn(&mut Replica)| {
         let mut replica = copy(author);
         write(&mut replica);
@@ -338,19 +334,33 @@ fn samples(author: &Replica, scenes: &[NodeId]) -> Vec<(&'static str, usize)> {
 /// 同じ中身の、つながっている端末を作る。
 fn copy(author: &Replica) -> Replica {
     let number = author.number();
-    let snapshot = Snapshot::make(author.confirmed(), number, number, None).unwrap();
+    let snapshot = make(author.confirmed(), number, number, None);
     let parts = snapshot.parts().map(|(id, part)| (id, part.to_vec()));
     let mut replica = Replica::new(2);
     replica
         .receive(ToDevice::Welcome {
-            snapshot: Some((snapshot.head().to_vec(), parts.collect())),
+            snapshot: Some((snapshot.head().clone(), parts.collect())),
             latest: Some(number),
             floor: number,
             records: Vec::new(),
             confirmed: number,
+            stamped: 0,
         })
         .unwrap();
     replica
+}
+
+fn make(state: &State, number: u64, floor: u64, previous: Option<&Snapshot>) -> Snapshot {
+    // 番号が重ならないよう、まとめの番号から始める
+    let mut last = number << 20;
+    let mut stamp = || {
+        last += 1;
+        Stamp {
+            device: 3,
+            number: last,
+        }
+    };
+    Snapshot::make(state, number, floor, previous, &mut stamp).expect("開き直して確かめる")
 }
 
 fn welcome() -> ToDevice {
@@ -360,6 +370,7 @@ fn welcome() -> ToDevice {
         floor: 0,
         records: Vec::new(),
         confirmed: 0,
+        stamped: 0,
     }
 }
 
@@ -371,6 +382,24 @@ fn shown(state: &State, para: ParaId) -> &Content {
 fn version(state: &State, para: ParaId) -> model::Version {
     let paragraph = state.paragraph(para).unwrap();
     paragraph.main.as_ref().unwrap().version
+}
+
+/// 古い作品は1段落がとても長いので、今の小説に合わせて40字を超えた文の終わりで分ける。
+fn shorten(line: &str) -> Vec<&str> {
+    let mut found = Vec::new();
+    let (mut start, mut letters) = (0, 0);
+    for (at, ch) in line.char_indices() {
+        letters += 1;
+        if ch == '。' && letters >= 40 {
+            let end = at + ch.len_utf8();
+            found.push(&line[start..end]);
+            (start, letters) = (end, 0);
+        }
+    }
+    if start < line.len() {
+        found.push(&line[start..]);
+    }
+    found
 }
 
 /// `漢字《かんじ》` をルビとして読む。`｜` は始まりを示す。
@@ -422,11 +451,4 @@ fn median<T>(times: usize, mut work: impl FnMut() -> T) -> f64 {
 
 fn kb(bytes: usize) -> String {
     format!("{:.1}KB", bytes as f64 / 1024.)
-}
-
-/// 使っているメモリ。Linux でだけ測る。
-fn memory() -> usize {
-    let status = std::fs::read_to_string("/proc/self/statm").unwrap_or_default();
-    let pages = status.split(' ').nth(1).and_then(|n| n.parse().ok());
-    pages.unwrap_or(0usize) * 4096
 }

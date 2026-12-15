@@ -7,7 +7,7 @@ use std::sync::Arc;
 use model::{Change, Content, Home, NodeId, Op, OpId, ParaId, Paragraph, Part, Why};
 use support::world::World;
 use sync::{
-    Author, Error, Head, PartKind, Pos, Record, Replica, Sealed, Snapshot, Stored, ToServer,
+    Author, Error, Head, PartKind, Pos, Record, Replica, Sealed, Snapshot, Stamp, Stored, ToServer,
     replace, sealed_size,
 };
 
@@ -448,18 +448,27 @@ fn a_snapshot_reuses_unchanged_parts() {
     world.settle();
     let number = world.devices[0].replica.number();
     let state = world.devices[0].replica.confirmed();
-    let first = Snapshot::make(state, number, number, None).unwrap();
+    let mut last = 100;
+    let mut stamp = || {
+        last += 1;
+        Stamp {
+            device: 1,
+            number: last,
+        }
+    };
+    let first = Snapshot::make(state, number, number, None, &mut stamp).unwrap();
     assert!(first.parts().count() >= 5);
 
     type_at(&mut world, 0, para(1), "直した");
     world.settle();
     let replica = &world.devices[0].replica;
     let (state, next) = (replica.confirmed(), replica.number());
-    let second = Snapshot::make(state, next, next, Some(&first)).unwrap();
-    let fresh = second.parts().filter(|(id, _)| id.number == next);
+    let second = Snapshot::make(state, next, next, Some(&first), &mut stamp).unwrap();
+    let old: Vec<_> = first.parts().map(|(id, _)| id).collect();
+    let fresh = second.parts().filter(|(id, _)| !old.contains(id));
     assert_eq!(fresh.count(), 1);
 
-    let head = Head::read(second.head()).unwrap();
+    let head = Head::read(&second.head().1).unwrap();
     assert!(
         head.parts()
             .all(|(_, kind)| *kind == PartKind::Paragraphs(None))
@@ -530,7 +539,10 @@ fn malformed_bytes_do_not_panic() {
         }],
         ops: vec![replica.view().purge(scene()), Op::Trash { node: scene() }],
     };
-    let sealed = Record { base: 0, batch }.seal();
+    let sealed = Record { base: 0, batch }.seal(Stamp {
+        device: 1,
+        number: 1,
+    });
     let mut random = support::Random::new(5);
     for _ in 0..50_000 {
         let mut broken: Sealed = sealed.clone();
@@ -545,4 +557,87 @@ fn malformed_bytes_do_not_panic() {
         let _ = Head::read(&broken.body);
         let _ = Head::paragraphs(&broken.body);
     }
+}
+
+fn sent(world: &World, device: usize) -> Vec<Sealed> {
+    let up = world.server.links[&device].up.iter();
+    up.filter_map(|message| match message {
+        ToServer::Send(sealed) => Some(sealed.clone()),
+        _ => None,
+    })
+    .collect()
+}
+
+/// 電源が落ちたあとも同じものをそのまま送り直し、元の中身を添え直すときだけ新しい番号で封じる。
+#[test]
+fn a_stamp_is_never_used_for_two_contents() {
+    let mut world = world(2);
+    type_at(&mut world, 0, para(0), "送り直す");
+    world.devices[0].replica.seal();
+    world.flush(0);
+    let first = sent(&world, 0);
+    assert_eq!(first.len(), 1);
+
+    // 届く前に電源が落ちる。保存していない変更は消える
+    type_at(&mut world, 0, para(1), "消える");
+    world.cut(0);
+    let stored = world.devices[0].disk.stored().unwrap();
+    let (reopened, _) = Replica::open(stored).unwrap();
+    world.devices[0].replica = reopened;
+    world.ledger.lost(1);
+    world.connect(0);
+    world.up(0);
+    world.down(0);
+    world.flush(0);
+    assert_eq!(sent(&world, 0), first);
+
+    // 届かないうちに、元の版が捨てられる
+    world.cut(0);
+    type_at(&mut world, 1, para(0), "別");
+    send(&mut world, 1);
+    world.compact(1, u64::MAX, false);
+    send(&mut world, 1);
+    world.connect(0);
+    world.up(0);
+    world.down(0);
+    world.flush(0);
+    let again = sent(&world, 0);
+    assert_eq!(
+        (again[0].device, again[0].seq),
+        (first[0].device, first[0].seq)
+    );
+    assert!(again[0].stamp.number > first[0].stamp.number);
+    assert_ne!(again[0].body, first[0].body);
+    world.check();
+}
+
+/// 段落を分けた・つないだ所がぶつかっても、同じ文が本文に二重に出ない。
+#[test]
+fn conflicting_split_and_join_do_not_double_the_text() {
+    let mut world = world(2);
+    let at = |index, byte| Pos {
+        para: para(index),
+        byte,
+    };
+    type_at(&mut world, 0, para(0), "甲");
+    type_at(&mut world, 0, para(1), "乙");
+    let mut pen = world.devices[1].pen(&mut world.ledger);
+    let middle = "場面0の".len();
+    // 片方が直した段落を、もう片方は分け、その次の2つはつなぐ
+    replace(&mut pen, body(), at(0, middle), at(0, middle), "\n").unwrap();
+    let end = "場面0の段落1".len();
+    replace(&mut pen, body(), at(1, end), at(2, 0), "").unwrap();
+    send(&mut world, 0);
+    world.check();
+    let view = world.devices[0].replica.view();
+    let shown: Vec<_> = view.body(body()).iter().map(|p| texts(p)).collect();
+    assert_eq!(
+        shown,
+        [
+            (Some("甲場面0の段落0"), vec!["場面0の"]),
+            (None, vec!["段落0"]),
+            (Some("乙場面0の段落1"), vec!["場面0の段落1場面0の段落2"]),
+            (Some("場面0の段落2"), vec![]),
+        ]
+    );
 }

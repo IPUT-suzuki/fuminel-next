@@ -8,7 +8,7 @@ use model::{
 };
 
 use crate::{
-    Error, Parts,
+    Blob, Error, Stamp,
     codec::{FORMAT, Reader, Writer},
     pack::{pack, unpack},
 };
@@ -19,13 +19,6 @@ const TARGET: usize = 64 << 10;
 const LARGEST: usize = 96 << 10;
 /// 隣と合わせてこれより小さければ、1つにする。
 const SMALLEST: usize = 48 << 10;
-
-/// 部分の id。作ったまとめの番号と、その中の番号。中身が同じ間は同じ id を使い回す。
-#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
-pub struct PartId {
-    pub number: u64,
-    pub index: u32,
-}
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum PartKind {
@@ -44,7 +37,8 @@ type Key = (Home, Order, ParaId);
 
 #[derive(Clone, Debug)]
 struct Entry {
-    id: PartId,
+    /// 封じた番号。中身が同じ間は、同じものを使い回す
+    id: Stamp,
     kind: PartKind,
     /// 段落の部分の、最初の段落
     start: Option<Key>,
@@ -62,7 +56,7 @@ struct Part {
 pub struct Snapshot {
     pub number: u64,
     pub floor: u64,
-    head: Vec<u8>,
+    head: Blob,
     parts: Vec<Part>,
 }
 
@@ -99,12 +93,12 @@ impl Head {
         })
     }
 
-    pub fn parts(&self) -> impl Iterator<Item = (PartId, &PartKind)> {
+    pub fn parts(&self) -> impl Iterator<Item = (Stamp, &PartKind)> {
         self.parts.iter().map(|entry| (entry.id, &entry.kind))
     }
 
     /// 節の文章が入っている部分。
-    pub fn parts_of(&self, node: NodeId) -> Vec<PartId> {
+    pub fn parts_of(&self, node: NodeId) -> Vec<Stamp> {
         let mut found = Vec::new();
         for (index, entry) in self.parts.iter().enumerate() {
             let Some((start, ..)) = &entry.start else {
@@ -130,22 +124,23 @@ impl Head {
 impl Snapshot {
     /// まとめを作る。`previous` と同じ中身の部分は使い回す。
     ///
+    /// 新しく封じる部分ごとに、`stamp` から番号を取る。
     /// 作ったものを開き直し、元と同じ中身になることまで確かめる。
     pub fn make(
         state: &State,
         number: u64,
         floor: u64,
         previous: Option<&Self>,
+        stamp: &mut dyn FnMut() -> Stamp,
     ) -> Result<Self, Error> {
         let mut pruned = state.clone();
         pruned.prune(floor);
         let state = &pruned;
         let old = previous.map_or(&[][..], |previous| &previous.parts);
         let mut builder = Builder {
-            number,
             old,
             parts: Vec::new(),
-            fresh: 0,
+            stamp,
         };
 
         let plugin = |node: NodeId| match &state.nodes.get(&node)?.kind {
@@ -186,7 +181,7 @@ impl Snapshot {
             builder.add(PartKind::Recent, None, write_recent(state));
         }
 
-        let parts = builder.parts;
+        let Builder { parts, stamp, .. } = builder;
         let mut w = Writer::new();
         w.byte(FORMAT);
         w.number(number);
@@ -206,7 +201,7 @@ impl Snapshot {
         let snapshot = Self {
             number,
             floor,
-            head: pack(&w.bytes),
+            head: (stamp(), pack(&w.bytes)),
             parts,
         };
         let packed = snapshot.parts().map(|(id, packed)| (id, packed.to_vec()));
@@ -218,8 +213,8 @@ impl Snapshot {
     }
 
     /// 受け取ったまとめを読む。
-    pub fn read(head: Vec<u8>, parts: Parts) -> Result<Self, Error> {
-        let parsed = Head::read(&head)?;
+    pub fn read(head: Blob, parts: Vec<Blob>) -> Result<Self, Error> {
+        let parsed = Head::read(&head.1)?;
         let mut bytes: BTreeMap<_, _> = parts.into_iter().collect();
         let parts = parsed.parts.into_iter().map(|entry| {
             let packed = bytes
@@ -239,11 +234,11 @@ impl Snapshot {
         })
     }
 
-    pub fn head(&self) -> &[u8] {
+    pub fn head(&self) -> &Blob {
         &self.head
     }
 
-    pub fn parts(&self) -> impl Iterator<Item = (PartId, &[u8])> {
+    pub fn parts(&self) -> impl Iterator<Item = (Stamp, &[u8])> {
         self.parts
             .iter()
             .map(|part| (part.entry.id, &part.packed[..]))
@@ -251,7 +246,7 @@ impl Snapshot {
 
     /// 全部を読んで、記録を当てられる形にする。
     pub fn state(&self) -> Result<State, Error> {
-        let head = Head::read(&self.head)?;
+        let head = Head::read(&self.head.1)?;
         let mut state = State::default();
         (state.seen, state.work, state.nodes) = (head.seen, head.work, head.nodes);
         for part in &self.parts {
@@ -286,10 +281,9 @@ impl Snapshot {
 }
 
 struct Builder<'a> {
-    number: u64,
     old: &'a [Part],
     parts: Vec<Part>,
-    fresh: u32,
+    stamp: &'a mut dyn FnMut() -> Stamp,
 }
 
 impl Builder<'_> {
@@ -301,11 +295,7 @@ impl Builder<'_> {
         self.parts.push(match same {
             Some(part) => part.clone(),
             None => {
-                let id = PartId {
-                    number: self.number,
-                    index: self.fresh,
-                };
-                self.fresh += 1;
+                let id = (self.stamp)();
                 Part {
                     entry: Entry { id, kind, start },
                     packed: pack(&raw).into(),
@@ -395,8 +385,7 @@ fn write_entry(w: &mut Writer, entry: &Entry) {
         PartKind::Trash => w.byte(2),
         PartKind::Recent => w.byte(3),
     }
-    w.number(entry.id.number);
-    w.number(u64::from(entry.id.index));
+    w.stamp(entry.id);
     w.option(entry.start.as_ref(), |w, (home, order, id)| {
         w.home(*home);
         w.order(order);
@@ -414,10 +403,7 @@ fn read_entry(r: &mut Reader) -> Result<Entry, Error> {
     };
     Ok(Entry {
         kind,
-        id: PartId {
-            number: r.number()?,
-            index: r.number()?,
-        },
+        id: r.stamp()?,
         start: r.option(|r| Ok((r.home()?, r.order()?, r.para()?)))?,
     })
 }

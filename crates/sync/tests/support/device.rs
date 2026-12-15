@@ -4,7 +4,7 @@ use model::{
     Change, Content, Event, Home, Kind, Mark, MarkKind, NodeId, Op, OpId, Order, ParaId, Paragraph,
     Part, Place, State, WorkField,
 };
-use sync::{Author, Error, PartId, Pos, Replica, Save, Stored, append_paragraph, replace};
+use sync::{Author, Error, Pos, Replica, Save, Stamp, Stored, append_paragraph, replace};
 
 use super::{Random, ledger::Ledger};
 
@@ -12,7 +12,7 @@ use super::{Random, ledger::Ledger};
 #[derive(Default)]
 pub struct Disk {
     pub file: Vec<u8>,
-    pub parts: BTreeMap<PartId, Vec<u8>>,
+    pub parts: BTreeMap<Stamp, Vec<u8>>,
 }
 
 impl Disk {

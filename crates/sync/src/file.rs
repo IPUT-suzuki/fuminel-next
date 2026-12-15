@@ -6,7 +6,7 @@
 use model::{Attached, Op};
 
 use crate::{
-    Error, PartId, Record,
+    Blob, Error, Sealed, Stamp,
     codec::{FORMAT, Reader, Writer},
 };
 
@@ -70,12 +70,14 @@ pub(crate) fn frames(bytes: &[u8]) -> Result<(Vec<&[u8]>, usize), Error> {
 pub(crate) enum Entry {
     /// 書きかけの記録に足した変更
     Op(Op),
-    /// 書きかけの記録を閉じた。ここから先は送ってよい
-    Seal,
+    /// 書きかけの記録を閉じて封じた。送り直すときも、ここに残したものをそのまま送る
+    Seal(Sealed),
+    /// まとめのために、この番号まで封じるのに使った
+    Stamped(u64),
     /// 書きかけの記録に、元の中身を添えた
     Rebase { base: u64, attached: Vec<Attached> },
     /// まだ確定していない記録。同じ id のものがあれば置き換える
-    Got(Record),
+    Got(Sealed),
     /// 番号が確定した
     Confirm { number: u64, device: u16, seq: u32 },
 }
@@ -84,8 +86,10 @@ pub(crate) enum Entry {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct Start {
     pub device: u16,
-    pub head: Option<Vec<u8>>,
-    pub parts: Vec<PartId>,
+    /// 封じるのに使った最後の番号
+    pub stamped: u64,
+    pub head: Option<Blob>,
+    pub parts: Vec<Stamp>,
     pub entries: Vec<Entry>,
 }
 
@@ -93,11 +97,14 @@ pub(crate) fn write_start(start: &Start) -> Vec<u8> {
     let mut w = Writer::new();
     w.byte(FORMAT);
     w.number(u64::from(start.device));
-    w.option(start.head.as_deref(), Writer::blob);
+    w.number(start.stamped);
+    w.option(start.head.as_ref(), |w, (stamp, head)| {
+        w.stamp(*stamp);
+        w.blob(head);
+    });
     w.size(start.parts.len());
     for part in &start.parts {
-        w.number(part.number);
-        w.number(u64::from(part.index));
+        w.stamp(*part);
     }
     write_entries(&mut w, &start.entries);
     w.bytes
@@ -109,15 +116,12 @@ pub(crate) fn read_start(payload: &[u8]) -> Result<Start, Error> {
         return Err(Error::Format);
     }
     let device = r.number()?;
-    let head = r.option(|r| Ok(r.blob()?.to_vec()))?;
-    let parts = r.list(|r| {
-        Ok(PartId {
-            number: r.number()?,
-            index: r.number()?,
-        })
-    })?;
+    let stamped = r.number()?;
+    let head = r.option(|r| Ok((r.stamp()?, r.blob()?.to_vec())))?;
+    let parts = r.list(Reader::stamp)?;
     Ok(Start {
         device,
+        stamped,
         head,
         parts,
         entries: read_entries(&mut r)?,
@@ -132,21 +136,19 @@ pub(crate) fn write_entries(w: &mut Writer, entries: &[Entry]) {
                 w.byte(0);
                 w.op(op);
             }
-            Entry::Seal => w.byte(1),
+            Entry::Seal(sealed) => {
+                w.byte(1);
+                write_sealed(w, sealed);
+            }
             Entry::Rebase { base, attached } => {
                 w.start(0, 0);
                 w.byte(2);
                 w.number(*base);
                 w.attached(attached);
             }
-            Entry::Got(record) => {
-                let (device, seq) = record.id();
-                w.start(device, seq);
+            Entry::Got(sealed) => {
                 w.byte(3);
-                w.number(u64::from(device));
-                w.number(u64::from(seq));
-                w.number(record.base);
-                w.batch(&record.batch);
+                write_sealed(w, sealed);
             }
             Entry::Confirm {
                 number,
@@ -158,8 +160,30 @@ pub(crate) fn write_entries(w: &mut Writer, entries: &[Entry]) {
                 w.number(u64::from(*device));
                 w.number(u64::from(*seq));
             }
+            Entry::Stamped(number) => {
+                w.byte(5);
+                w.number(*number);
+            }
         }
     }
+}
+
+fn write_sealed(w: &mut Writer, sealed: &Sealed) {
+    w.stamp(sealed.stamp);
+    w.number(u64::from(sealed.device));
+    w.number(u64::from(sealed.seq));
+    w.number(sealed.base);
+    w.blob(&sealed.body);
+}
+
+fn read_sealed(r: &mut Reader) -> Result<Sealed, Error> {
+    Ok(Sealed {
+        stamp: r.stamp()?,
+        device: r.number()?,
+        seq: r.number()?,
+        base: r.number()?,
+        body: r.blob()?.to_vec(),
+    })
 }
 
 pub(crate) fn read_entries(r: &mut Reader) -> Result<Vec<Entry>, Error> {
@@ -168,24 +192,18 @@ pub(crate) fn read_entries(r: &mut Reader) -> Result<Vec<Entry>, Error> {
         r.start(0, 0);
         entries.push(match r.byte()? {
             0 => Entry::Op(r.op()?),
-            1 => Entry::Seal,
+            1 => Entry::Seal(read_sealed(r)?),
             2 => Entry::Rebase {
                 base: r.number()?,
                 attached: r.attached()?,
             },
-            3 => {
-                let (device, seq) = (r.number()?, r.number()?);
-                r.start(device, seq);
-                Entry::Got(Record {
-                    base: r.number()?,
-                    batch: r.batch(device, seq)?,
-                })
-            }
+            3 => Entry::Got(read_sealed(r)?),
             4 => Entry::Confirm {
                 number: r.number()?,
                 device: r.number()?,
                 seq: r.number()?,
             },
+            5 => Entry::Stamped(r.number()?),
             _ => return Err(Error::Malformed),
         });
     }

@@ -4,3 +4,6 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 description = "作品・木・本文の形と、変更の記録を当てる処理。何にも依存しない"
+
+[lints]
+workspace = true

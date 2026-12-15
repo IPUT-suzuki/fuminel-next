@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, VecDeque};
 
-use sync::{PartId, Sealed, ToDevice, ToServer, Upload};
+use sync::{Blob, Sealed, Stamp, ToDevice, ToServer, Upload};
 
 /// 1台との接続。切れたら、届いていないものは両方向とも消える。
 #[derive(Default)]
@@ -14,8 +14,8 @@ pub struct Link {
 pub struct Saved {
     pub number: u64,
     pub floor: u64,
-    pub head: Vec<u8>,
-    pub parts: BTreeMap<PartId, Vec<u8>>,
+    pub head: Blob,
+    pub parts: BTreeMap<Stamp, Vec<u8>>,
 }
 
 /// 中身を読まないサーバー。見るのは、端末・記録の番号・元にした番号と、大きさだけ。
@@ -26,6 +26,8 @@ pub struct Server {
     pub snapshot: Option<Saved>,
     pub older: Vec<Saved>,
     seqs: BTreeMap<u16, u32>,
+    /// 端末ごとの、封じた番号の最後
+    stamps: BTreeMap<u16, u64>,
     written: u64,
     /// 試験で照らし合わせるための、すべての記録
     pub archive: Vec<(u64, Sealed)>,
@@ -95,6 +97,7 @@ impl Server {
                         .cloned()
                         .collect(),
                     confirmed: self.written,
+                    stamped: self.stamps.get(&(from as u16 + 1)).copied().unwrap_or(0),
                 };
                 let link = self.links.get_mut(&from).expect("今受け取った接続");
                 link.down.push_back(welcome);
@@ -157,6 +160,8 @@ impl Server {
             return;
         }
         self.counts.compacted += 1;
+        let last = self.stamps.entry(upload.head.0.device).or_default();
+        *last = (*last).max(upload.head.0.number);
         let mut parts: BTreeMap<_, _> = upload.new.into_iter().collect();
         if let Some(old) = &self.snapshot {
             parts.extend(upload.kept.iter().map(|id| (*id, old.parts[id].clone())));
@@ -188,6 +193,10 @@ impl Server {
         self.archive.extend(self.pending.iter().cloned());
         self.records.append(&mut self.pending);
         self.seqs = self.live_seqs.clone();
+        for (_, sealed) in &self.records {
+            let last = self.stamps.entry(sealed.stamp.device).or_default();
+            *last = (*last).max(sealed.stamp.number);
+        }
         if announce {
             self.broadcast(None, &ToDevice::Confirmed(self.written));
         }

@@ -7,7 +7,7 @@ use model::{
     Part, Place, WorkField,
 };
 
-use crate::Error;
+use crate::{Error, Stamp};
 
 /// 記録とまとめの形の版。形か、記録を当てる処理を変えたら上げる。
 pub(crate) const FORMAT: u8 = 1;
@@ -74,6 +74,11 @@ impl Writer {
             self.number(u64::from(id.seq));
         }
         self.number(u64::from(id.index));
+    }
+
+    pub fn stamp(&mut self, stamp: Stamp) {
+        self.number(u64::from(stamp.device));
+        self.number(stamp.number);
     }
 
     pub fn option<T>(&mut self, value: Option<T>, write: impl FnOnce(&mut Self, T)) {
@@ -427,6 +432,13 @@ impl<'a> Reader<'a> {
             device: self.last.0,
             seq: self.last.1,
             index: self.number()?,
+        })
+    }
+
+    pub fn stamp(&mut self) -> Read<Stamp> {
+        Ok(Stamp {
+            device: self.number()?,
+            number: self.number()?,
         })
     }
 

@@ -13,11 +13,11 @@ mod snapshot;
 
 pub use edit::{Author, Pos, append_paragraph, replace};
 pub use file::Damaged;
-pub use message::{Parts, ToDevice, ToServer, Upload};
+pub use message::{Blob, ToDevice, ToServer, Upload};
 pub use pack::{CRYPTO_OVERHEAD, PADDING, sealed_size};
-pub use record::{Record, Sealed};
+pub use record::{Record, Sealed, Stamp};
 pub use replica::{Replica, Save, Stored};
-pub use snapshot::{Head, PartId, PartKind, Snapshot};
+pub use snapshot::{Head, PartKind, Snapshot};
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Error {
@@ -26,7 +26,7 @@ pub enum Error {
     /// 知らない版の形。アプリを新しくする必要がある
     Format,
     /// まとめの部分が足りない
-    MissingPart(PartId),
+    MissingPart(Stamp),
     /// まとめを開き直した中身が、元と違う
     SnapshotDiffers,
     /// 届いた番号が続いていない

@@ -1,5 +1,7 @@
+use std::collections::BTreeMap;
+
 use model::{Content, Home, Kind, NodeId, Op, OpId, Order, Part, Place, State};
-use sync::{Author, Record, Replica, append_paragraph};
+use sync::{Author, Record, Replica, Stamp, ToServer, append_paragraph};
 
 use super::{
     device::{Device, Pen},
@@ -12,6 +14,8 @@ pub struct World {
     pub server: Server,
     pub devices: Vec<Device>,
     pub ledger: Ledger,
+    /// 送ったもの。同じ番号で違う中身を封じていないかを見る
+    sealed: BTreeMap<Stamp, String>,
 }
 
 impl World {
@@ -22,6 +26,7 @@ impl World {
                 .map(|device| Device::new(device as u16))
                 .collect(),
             ledger: Ledger::default(),
+            sealed: BTreeMap::new(),
         };
         world.plant();
         world
@@ -75,7 +80,22 @@ impl World {
             assert!(self.devices[device].replica.outgoing().is_empty());
         }
         self.devices[device].save(&mut self.ledger);
-        link.up.extend(self.devices[device].replica.outgoing());
+        let outgoing = self.devices[device].replica.outgoing();
+        for message in &outgoing {
+            let sent = match message {
+                ToServer::Send(sealed) => vec![(sealed.stamp, format!("{sealed:?}"))],
+                ToServer::Upload(upload) => {
+                    let blobs = upload.new.iter().chain([&upload.head]);
+                    blobs.map(|(id, blob)| (*id, format!("{blob:?}"))).collect()
+                }
+                _ => Vec::new(),
+            };
+            for (stamp, sent) in sent {
+                let first = self.sealed.entry(stamp).or_insert_with(|| sent.clone());
+                assert!(*first == sent, "同じ番号で違う中身を封じた：{stamp:?}");
+            }
+        }
+        link.up.extend(outgoing);
     }
 
     pub fn up(&mut self, device: usize) {
@@ -107,13 +127,11 @@ impl World {
         }
     }
 
+    /// まとめを作る。送るのは、次に保存したあと。
     pub fn compact(&mut self, device: usize, floor: u64, erase: bool) {
-        let upload = self.devices[device].replica.compact(floor, erase);
-        if let Some(upload) = upload.expect("まとめを開き直すと同じ中身になる")
-            && let Some(link) = self.server.links.get_mut(&device)
-        {
-            link.up.push_back(upload);
-        }
+        let replica = &mut self.devices[device].replica;
+        let made = replica.compact(floor, erase);
+        made.expect("まとめを開き直すと同じ中身になる");
     }
 
     /// 全員がつながり直し、送り終えるまで待つ。

@@ -9,3 +9,6 @@ description = "変更の記録とまとめの形、端末への保存、同期"
 crc32fast = "1.5"
 miniz_oxide = "0.8"
 model = { path = "../model" }
+
+[lints]
+workspace = true

@@ -3,14 +3,15 @@ use std::{collections::HashSet, sync::Arc};
 use model::{Attached, Batch, DeviceId, Event, Op, OpId, State};
 
 use crate::{
-    Error, PartId, Parts, Record, Snapshot, ToDevice, ToServer, Upload,
+    Blob, Error, Record, Sealed, Snapshot, Stamp, ToDevice, ToServer, Upload,
     codec::{Reader, Writer},
     file::{Entry, Start, frame, frames, read_entries, read_start, write_entries, write_start},
 };
 
 /// まだ確定していない記録。
 struct Waiting {
-    record: Arc<Record>,
+    record: Record,
+    sealed: Arc<Sealed>,
     /// サーバーが付けた仮の番号
     number: Option<u64>,
     sent: bool,
@@ -22,14 +23,14 @@ pub enum Save {
     /// 今のファイルの後ろに足す
     Append(Vec<u8>),
     /// 部分のファイルと新しいファイルを書ききってから、今のファイルと入れ替える
-    Rewrite { file: Vec<u8>, parts: Parts },
+    Rewrite { file: Vec<u8>, parts: Vec<Blob> },
 }
 
 /// 端末から読んだもの。
 #[derive(Clone, Debug)]
 pub struct Stored {
     pub file: Vec<u8>,
-    pub parts: Parts,
+    pub parts: Vec<Blob>,
 }
 
 /// 1つの作品の、1台の端末での姿。
@@ -46,15 +47,19 @@ pub struct Replica {
     /// これより前を元にした記録は、サーバーが受けない
     floor: u64,
     /// `snapshot` のあとに確定した記録
-    log: Vec<(u64, Arc<Record>)>,
+    log: Vec<(u64, Arc<Sealed>)>,
     /// 番号の付いたものが先、付いていないものが後
     waiting: Vec<Waiting>,
     draft: Option<Record>,
     view: State,
     /// 端末のファイルの土台にしているまとめ
     snapshot: Option<Snapshot>,
-    /// 送って、返事を待っているまとめ
+    /// 送ろうとしているか、送って返事を待っているまとめ
     offered: Option<Snapshot>,
+    /// 番号を保存し終えたら送るまとめ
+    upload: Option<Upload>,
+    /// 封じるのに使った最後の番号。使ったものを送る前に、必ず保存する
+    stamped: u64,
     /// サーバーの今のまとめの番号
     latest: Option<u64>,
     online: bool,
@@ -62,6 +67,17 @@ pub struct Replica {
     rewrite: bool,
     stale: bool,
     events: Vec<Event>,
+}
+
+impl Waiting {
+    fn new(record: Record, sealed: Sealed) -> Self {
+        Self {
+            record,
+            sealed: Arc::new(sealed),
+            number: None,
+            sent: false,
+        }
+    }
 }
 
 impl Replica {
@@ -78,6 +94,8 @@ impl Replica {
             view: State::default(),
             snapshot: None,
             offered: None,
+            upload: None,
+            stamped: 0,
             latest: None,
             online: false,
             unsaved: Vec::new(),
@@ -208,21 +226,19 @@ impl Replica {
 
     /// 書きかけを1つの記録として閉じ、送れるようにする。
     pub fn seal(&mut self) {
-        if self.close_draft() {
-            self.unsaved.push(Entry::Seal);
+        if let Some(record) = self.draft.take() {
+            let sealed = record.seal(self.stamp());
+            self.unsaved.push(Entry::Seal(sealed.clone()));
+            self.waiting.push(Waiting::new(record, sealed));
         }
     }
 
-    fn close_draft(&mut self) -> bool {
-        let Some(record) = self.draft.take() else {
-            return false;
-        };
-        self.waiting.push(Waiting {
-            record: Arc::new(record),
-            number: None,
-            sent: false,
-        });
-        true
+    fn stamp(&mut self) -> Stamp {
+        self.stamped += 1;
+        Stamp {
+            device: self.device,
+            number: self.stamped,
+        }
     }
 
     // --- 端末に保存する ---
@@ -233,12 +249,13 @@ impl Replica {
             let (head, parts) = match &self.snapshot {
                 Some(snapshot) => {
                     let parts = snapshot.parts().map(|(id, bytes)| (id, bytes.to_vec()));
-                    (Some(snapshot.head().to_vec()), parts.collect())
+                    (Some(snapshot.head().clone()), parts.collect())
                 }
                 None => (None, Vec::new()),
             };
             let start = Start {
                 device: self.device,
+                stamped: self.stamped,
                 head,
                 parts: parts.iter().map(|(id, _)| *id).collect(),
                 entries: self.entries(),
@@ -263,17 +280,16 @@ impl Replica {
     /// `snapshot` から今の状態になるまでの出来事。
     fn entries(&self) -> Vec<Entry> {
         let mut entries = Vec::new();
-        for (number, record) in &self.log {
-            let (device, seq) = record.id();
-            entries.push(Entry::Got((**record).clone()));
+        for (number, sealed) in &self.log {
+            entries.push(Entry::Got((**sealed).clone()));
             entries.push(Entry::Confirm {
                 number: *number,
-                device,
-                seq,
+                device: sealed.device,
+                seq: sealed.seq,
             });
         }
         let waiting = self.waiting.iter();
-        entries.extend(waiting.map(|waiting| Entry::Got((*waiting.record).clone())));
+        entries.extend(waiting.map(|waiting| Entry::Got((*waiting.sealed).clone())));
         if let Some(draft) = &self.draft {
             entries.push(Entry::Rebase {
                 base: draft.base,
@@ -285,7 +301,7 @@ impl Replica {
     }
 
     /// ファイルを開くのに要る、まとめの部分。
-    pub fn parts_needed(file: &[u8]) -> Result<Vec<PartId>, Error> {
+    pub fn parts_needed(file: &[u8]) -> Result<Vec<Stamp>, Error> {
         let (frames, _) = frames(file)?;
         let first = frames.first().ok_or(Error::Malformed)?;
         Ok(read_start(first)?.parts)
@@ -298,6 +314,7 @@ impl Replica {
         let start = read_start(first)?;
         let mut replica = Self::new(start.device);
         replica.rewrite = false;
+        replica.stamped = start.stamped;
         if let Some(head) = start.head {
             let snapshot = Snapshot::read(head, stored.parts)?;
             replica.confirmed = snapshot.state()?;
@@ -323,35 +340,38 @@ impl Replica {
     fn load(&mut self, entry: Entry) -> Result<(), Error> {
         match entry {
             Entry::Op(op) => self.add_to_draft(op),
-            Entry::Seal => {
-                self.close_draft();
+            Entry::Seal(sealed) => {
+                self.draft = None;
+                self.load_sealed(sealed)?;
             }
+            Entry::Stamped(number) => self.stamped = self.stamped.max(number),
             Entry::Rebase { base, attached } => {
                 let draft = self.draft_mut();
                 draft.base = base;
                 draft.batch.attached = attached;
             }
-            Entry::Got(record) => {
-                let at = self.position(record.id());
-                let record = Arc::new(record);
-                match at {
-                    Some(at) => self.waiting[at].record = record,
-                    None => self.waiting.push(Waiting {
-                        record,
-                        number: None,
-                        sent: false,
-                    }),
-                }
-            }
+            Entry::Got(sealed) => self.load_sealed(sealed)?,
             Entry::Confirm {
                 number,
                 device,
                 seq,
             } => {
                 let at = self.position((device, seq)).ok_or(Error::Malformed)?;
-                let record = self.waiting.remove(at).record;
-                self.settle(number, record);
+                let waiting = self.waiting.remove(at);
+                self.settle(number, waiting);
             }
+        }
+        Ok(())
+    }
+
+    fn load_sealed(&mut self, sealed: Sealed) -> Result<(), Error> {
+        if sealed.stamp.device == self.device {
+            self.stamped = self.stamped.max(sealed.stamp.number);
+        }
+        let new = Waiting::new(Record::open(&sealed)?, sealed);
+        match self.position(new.record.id()) {
+            Some(at) => self.waiting[at] = new,
+            None => self.waiting.push(new),
         }
         Ok(())
     }
@@ -368,14 +388,14 @@ impl Replica {
     /// 接続が切れた。仮の番号はすべて無かったことにする。
     pub fn disconnected(&mut self) {
         self.online = false;
-        self.offered = None;
+        (self.offered, self.upload) = (None, None);
         for waiting in &mut self.waiting {
             waiting.number = None;
             waiting.sent = false;
         }
     }
 
-    /// 送る記録。保存し終えていないものがあれば、何も送らない。
+    /// 送る記録とまとめ。保存し終えていないものがあれば、何も送らない。
     ///
     /// サーバーが落ちて消えたほかの端末の記録も、番号の順に送り直す。自分の記録は
     /// その上に書いたものかもしれず、先に届かないと当てられない。
@@ -388,8 +408,9 @@ impl Replica {
             .filter(|waiting| waiting.number.is_none() && !waiting.sent)
             .map(|waiting| {
                 waiting.sent = true;
-                ToServer::Send(waiting.record.seal())
+                ToServer::Send((*waiting.sealed).clone())
             })
+            .chain(self.upload.take().map(ToServer::Upload))
             .collect()
     }
 
@@ -404,19 +425,24 @@ impl Replica {
                 floor,
                 records,
                 confirmed,
+                stamped,
             } => {
+                // 端末のデータが前に戻っている。このまま封じると、同じ番号を2度使う
+                if stamped > self.stamped {
+                    return Err(Error::IdentityReused);
+                }
                 self.latest = latest;
                 if let Some((head, parts)) = snapshot {
                     self.adopt(Snapshot::read(head, parts)?)?;
                 }
                 self.raise_floor(floor)?;
                 for (number, sealed) in records {
-                    self.arrive(number, Record::open(&sealed)?)?;
+                    self.arrive(number, sealed)?;
                 }
                 self.confirm(confirmed)?;
                 self.online = true;
             }
-            ToDevice::Record(number, sealed) => self.arrive(number, Record::open(&sealed)?)?,
+            ToDevice::Record(number, sealed) => self.arrive(number, sealed)?,
             ToDevice::Accepted {
                 number,
                 device,
@@ -473,8 +499,9 @@ impl Replica {
     }
 
     /// 番号の付いた記録が届いた。
-    fn arrive(&mut self, number: u64, record: Record) -> Result<(), Error> {
+    fn arrive(&mut self, number: u64, sealed: Sealed) -> Result<(), Error> {
         self.expect(number)?;
+        let record = Record::open(&sealed)?;
         let (device, seq) = record.id();
         let at = self.position((device, seq));
         if device == self.device {
@@ -487,22 +514,19 @@ impl Replica {
             }
         }
         let numbered = self.numbered();
-        let new = Waiting {
-            record: Arc::new(record),
-            number: Some(number),
-            sent: true,
-        };
+        let mut new = Waiting::new(record, sealed);
+        (new.number, new.sent) = (Some(number), true);
         match at {
             Some(at) => {
                 // 中身を添え直す前のものが受け取られていることがある。ほかの端末と同じものを使う
                 let old = self.waiting.remove(at);
-                if old.record != new.record {
-                    self.unsaved.push(Entry::Got((*new.record).clone()));
+                if old.sealed != new.sealed {
+                    self.unsaved.push(Entry::Got((*new.sealed).clone()));
                 }
                 self.stale |= at != numbered || old.record != new.record;
             }
             None => {
-                self.unsaved.push(Entry::Got((*new.record).clone()));
+                self.unsaved.push(Entry::Got((*new.sealed).clone()));
                 if self.draft.is_some() || numbered < self.waiting.len() {
                     self.stale = true;
                 } else if !self.stale {
@@ -525,14 +549,14 @@ impl Replica {
                 let got = next.unwrap_or(0);
                 return Err(Error::Gap { expected, got });
             }
-            let record = self.waiting.remove(0).record;
-            let (device, seq) = record.id();
+            let waiting = self.waiting.remove(0);
+            let (device, seq) = waiting.record.id();
             self.unsaved.push(Entry::Confirm {
                 number: expected,
                 device,
                 seq,
             });
-            self.settle(expected, record);
+            self.settle(expected, waiting);
         }
         if self.is_settled() && self.previous < self.number {
             self.view = self.confirmed.clone();
@@ -541,18 +565,18 @@ impl Replica {
         Ok(())
     }
 
-    fn settle(&mut self, number: u64, record: Arc<Record>) {
+    fn settle(&mut self, number: u64, waiting: Waiting) {
         self.confirmed
-            .apply(&record.batch, number, &mut self.events);
+            .apply(&waiting.record.batch, number, &mut self.events);
         self.number = number;
-        self.log.push((number, record));
+        self.log.push((number, waiting.sealed));
     }
 
     /// 確定した状態から、画面用の状態を作り直す。
     fn rebuild(&mut self) {
         self.view = self.confirmed.clone();
         let mut events = Vec::new();
-        let waiting = self.waiting.iter().map(|waiting| &*waiting.record);
+        let waiting = self.waiting.iter().map(|waiting| &waiting.record);
         for record in waiting.chain(&self.draft) {
             self.view.apply(&record.batch, u64::MAX, &mut events);
         }
@@ -563,15 +587,16 @@ impl Replica {
 
     // --- まとめ直し ---
 
-    /// 新しいまとめを作って、送るものを返す。今は作れなければ `None`。
+    /// 新しいまとめを作る。送るのは、封じるのに使った番号を保存してから [`Self::outgoing`] で。
+    /// 今は作れなければ `false` を返す。
     ///
     /// `floor` は、これより前の版を捨てたい番号。届く途中の記録が元にしているものがあれば、
     /// それより手前にする。`erase` では手前にせず、あきらめる。
-    pub fn compact(&mut self, floor: u64, erase: bool) -> Result<Option<ToServer>, Error> {
+    pub fn compact(&mut self, floor: u64, erase: bool) -> Result<bool, Error> {
         let base = self.snapshot.as_ref().map(|snapshot| snapshot.number);
         let free = self.online && self.offered.is_none();
         if !free || self.latest != base || self.number <= base.unwrap_or(0) {
-            return Ok(None);
+            return Ok(false);
         }
         let waiting = self.waiting.iter();
         let bases = waiting.filter(|w| !erase || w.number.is_some());
@@ -579,23 +604,38 @@ impl Replica {
         let wanted = floor.min(self.number);
         let floor = wanted.min(oldest).max(self.floor);
         if erase && floor < wanted {
-            return Ok(None);
+            return Ok(false);
         }
-        let previous = self.snapshot.as_ref();
-        let snapshot = Snapshot::make(&self.confirmed, self.number, floor, previous)?;
+        let (device, before) = (self.device, self.stamped);
+        let mut stamp = || {
+            self.stamped += 1;
+            Stamp {
+                device,
+                number: self.stamped,
+            }
+        };
+        let snapshot = Snapshot::make(
+            &self.confirmed,
+            self.number,
+            floor,
+            self.snapshot.as_ref(),
+            &mut stamp,
+        )?;
+        self.unsaved.push(Entry::Stamped(self.stamped));
+        let fresh = |id: &Stamp| id.device == device && id.number > before;
         let parts = snapshot.parts();
-        let (new, kept): (Vec<_>, Vec<_>) = parts.partition(|(id, _)| id.number == self.number);
-        let upload = Upload {
+        let (new, kept): (Vec<_>, Vec<_>) = parts.partition(|(id, _)| fresh(id));
+        self.upload = Some(Upload {
             previous: base,
             number: self.number,
             floor,
-            head: snapshot.head().to_vec(),
+            head: snapshot.head().clone(),
             kept: kept.into_iter().map(|(id, _)| id).collect(),
             new: new.into_iter().map(|(id, b)| (id, b.to_vec())).collect(),
             erase,
-        };
+        });
         self.offered = Some(snapshot);
-        Ok(Some(ToServer::Upload(upload)))
+        Ok(true)
     }
 
     /// まとめ直しで指定する、ふだんの `floor`。1つ前の確定までに書かれた記録は当てられるようにする。
@@ -641,12 +681,17 @@ impl Replica {
             return Ok(());
         }
         let mut earlier = HashSet::new();
-        for waiting in &mut self.waiting {
+        for at in 0..self.waiting.len() {
+            let waiting = &mut self.waiting[at];
             let id = waiting.record.id();
             if waiting.number.is_none() && waiting.record.base < floor {
-                let record = Arc::make_mut(&mut waiting.record);
+                let record = &mut waiting.record;
                 attach(record, &earlier, &self.confirmed, &self.view, floor)?;
-                self.unsaved.push(Entry::Got(record.clone()));
+                // 中身が変わるので、新しい番号で封じ直す
+                let stamp = self.stamp();
+                let sealed = self.waiting[at].record.seal(stamp);
+                self.unsaved.push(Entry::Got(sealed.clone()));
+                self.waiting[at].sealed = Arc::new(sealed);
             }
             earlier.insert(id);
         }
