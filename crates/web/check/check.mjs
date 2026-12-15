@@ -343,6 +343,123 @@ await check('コピーと切り取りに失敗したら知らせ、本文を消�
   assert.deepEqual(screen.errors, [])
 })
 
+/** 本文の (x, y) を右クリックして、メニューを開く。 */
+const rightClick = async (screen, x, y) => {
+  await screen.page.mouse.click(x, y, { button: 'right' })
+  const now = await screen.probe()
+  assert.deepEqual([now.menuX, now.menuY], [x, y], 'メニューが開かない')
+  return now
+}
+/** 開いているメニューの index 番目（切り取り・コピー・貼り付け・すべて選択）を押す。 */
+const choose = async (screen, index) => {
+  const { menuX, menuY } = await screen.probe()
+  // 端では、画面に収まる所まで寄る
+  const left = Math.min(menuX, screen.page.viewportSize().width - 8 - 176)
+  await screen.page.mouse.click(left + 60, menuY + 22 + index * 32)
+  await screen.settle()
+  await wait(150) // クリップボードとのやりとりは、画面の状態に出ない
+}
+const clipboard = (screen) => screen.page.evaluate(() => navigator.clipboard.readText())
+
+await check('右クリックのメニューから、切り取り・コピー・貼り付け・すべて選択ができる', async ({ open }) => {
+  const screen = await open()
+  await sample(screen, 1)
+  await screen.press('Shift+ArrowDown', 'Shift+ArrowDown')
+  const { caretX, caretY, toolsX } = await screen.probe()
+  assert.equal(caretX, undefined)
+  assert.ok(toolsX > 0)
+  // 選んだ文字の上なら、選択はそのまま。1行目の2〜3文字目
+  const [x, y] = [834, 48 + 36 + 18 * 2]
+  const opened = await rightClick(screen, x, y)
+  assert.deepEqual([opened.start, opened.end, opened.toolsX], [1, 3, undefined])
+  await choose(screen, 1)
+  assert.equal(await clipboard(screen), '吾輩')
+  assert.equal((await screen.probe()).menuX, undefined)
+  await rightClick(screen, x, y)
+  await choose(screen, 0)
+  const cut = SAMPLE.replace('吾輩', '')
+  assert.equal(await screen.text(), cut)
+  // 選んだ文字の外なら、カーソルがそこへ移る
+  const moved = await rightClick(screen, x, y + 18 * 3)
+  assert.deepEqual([moved.start, moved.end], [5, 5])
+  assert.ok(moved.caretY > 0, '貼り付ける所が見えない')
+  await choose(screen, 0) // 選んでいないので、切り取りは押せない
+  assert.equal(await screen.text(), cut)
+  assert.equal((await screen.probe()).menuX, x)
+  await choose(screen, 2)
+  const pasted = `${cut.slice(0, 5)}吾輩${cut.slice(5)}`
+  assert.equal(await screen.text(), pasted)
+  await screen.page.keyboard.type('a')
+  assert.equal(await screen.text(), `${cut.slice(0, 5)}吾輩a${cut.slice(5)}`, '続けて打てない')
+  await screen.press('Control+z')
+  assert.equal(await screen.text(), pasted)
+  await screen.press('Control+z')
+  assert.equal(await screen.text(), cut)
+  await rightClick(screen, x, y)
+  await choose(screen, 3)
+  const all = await screen.probe()
+  assert.deepEqual([all.start, all.end], [0, all.length])
+  // キーでも選べる。Esc と、外を押すと閉じる
+  await rightClick(screen, x, y)
+  await screen.press('ArrowDown', 'ArrowDown', 'Enter')
+  await wait(150)
+  assert.equal(await clipboard(screen), cut)
+  await rightClick(screen, x, y)
+  await screen.press('Escape')
+  assert.equal((await screen.probe()).menuX, undefined)
+  await rightClick(screen, x, y)
+  await screen.page.mouse.click(300, 300)
+  assert.equal((await screen.probe()).menuX, undefined)
+  await screen.press('Control+End')
+  await screen.page.keyboard.type('z')
+  assert.equal(await screen.text(), `${cut}z`)
+  assert.deepEqual(screen.errors, [])
+})
+
+await check('クリップボードを読めなければ、本文を変えずに知らせる', async ({ open }) => {
+  const screen = await open(() => {
+    navigator.clipboard.read = () => window.answer()
+  })
+  await sample(screen, 3)
+  const paste = async (answer) => {
+    await screen.page.evaluate(answer)
+    await rightClick(screen, 834, 200)
+    await choose(screen, 2)
+    const { toast } = await screen.until((now) => now.toast)
+    assert.equal(await screen.text(), SAMPLE)
+    return toast
+  }
+  const no = await paste(() => (window.answer = () => Promise.reject(new DOMException('denied', 'NotAllowedError'))))
+  assert.equal(no, '貼り付けできませんでした。Ctrl+V なら貼り付けられます。')
+  assert.equal(await paste(() => (window.answer = async () => [])), '貼り付けられる文字がありません。')
+  await screen.page.keyboard.type('a')
+  assert.equal((await screen.text()).length, SAMPLE.length + 1)
+})
+
+await check('読むだけのときは、右クリックのメニューから切り取りと貼り付けを選べない', async ({ open }) => {
+  const first = await open()
+  await sample(first)
+  await first.saved()
+  const second = await open()
+  await second.page.evaluate(() => navigator.clipboard.writeText('前の中身'))
+  await second.press('Control+a')
+  await rightClick(second, 834, 160 + 48)
+  for (const index of [0, 2]) {
+    await choose(second, index)
+    assert.ok((await second.probe()).menuX, '押せないはずのものを押すと、メニューが閉じた')
+  }
+  assert.equal(await clipboard(second), '前の中身')
+  await choose(second, 1)
+  assert.equal(await clipboard(second), SAMPLE)
+  assert.equal(await second.text(), SAMPLE)
+  await second.press('Escape')
+  await rightClick(second, 834, 160 + 48)
+  await choose(second, 3)
+  const now = await second.probe()
+  assert.deepEqual([now.start, now.end], [0, now.length])
+  assert.deepEqual(second.errors, [])
+})
+
 /** 道具の帯の index 番目（0から）を押す。帯は、縦書きでは縦に並ぶ。 */
 const tool = async (screen, index) => {
   const { toolsX, toolsY } = await screen.probe()

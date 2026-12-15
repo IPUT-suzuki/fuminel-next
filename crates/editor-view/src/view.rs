@@ -7,7 +7,7 @@ use gpui::{
 use tategaki::{Affinity, Edit, Editor, Movement, Pos, Typesetter};
 use web_time::Instant;
 
-use crate::{geometry::Page, tools::Tools, words};
+use crate::{geometry::Page, menu::Menu, tools::Tools, words};
 
 /// 本文の持ち主。
 pub trait Manuscript: 'static {
@@ -36,6 +36,10 @@ pub struct Style {
 pub enum EditorEvent {
     Edited,
     CopyFailed,
+    /// クリップボードを読めなかった。ブラウザか利用者が断ったときなど
+    PasteFailed,
+    /// クリップボードに文字が無かった
+    NothingToPaste,
 }
 
 /// 書き換える所。
@@ -103,6 +107,7 @@ pub struct EditorView {
     /// ドラッグで端の外に出て、送り続けている
     rolling: bool,
     pub(crate) tools: Tools,
+    pub(crate) menu: Option<Menu>,
     pub(crate) edited_at: Option<Instant>,
     pub(crate) probe: Probe,
 }
@@ -157,6 +162,7 @@ impl EditorView {
             dragging: None,
             rolling: false,
             tools: Tools::default(),
+            menu: None,
             edited_at: None,
             probe: Probe::default(),
         }
@@ -594,7 +600,7 @@ impl EditorView {
 
     // --- 指す・送る ---
 
-    fn click(&mut self, position: Point<Pixels>, extend: bool) {
+    pub(crate) fn click(&mut self, position: Point<Pixels>, extend: bool) {
         if let Some(page) = self.page {
             let (block, inline) = page.to_text(position);
             report(self.editor.click(block, inline, extend));
@@ -725,6 +731,7 @@ impl EditorView {
             (true, ScrollSource::Pointer) => x - y,
         };
         if block != 0. {
+            self.close_menu(window, cx);
             report(self.editor.scroll_by(block));
             window.invalidate_character_coordinates();
             cx.notify();
@@ -887,5 +894,6 @@ impl EditorView {
         place("caret", self.probe.caret);
         place("marked", self.probe.marked);
         place("tools", self.probe.tools);
+        place("menu", self.menu.as_ref().map(|menu| menu.at));
     }
 }

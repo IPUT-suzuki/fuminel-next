@@ -13,7 +13,7 @@ pub use button::{button, filled, hint, outlined, segments};
 pub use dialog::dialog;
 pub use field::field;
 pub use icon::Icon;
-pub use popup::{menu, notice, toast, tools, tools_button};
+pub use popup::{menu, menu_item, notice, toast, tools, tools_button};
 pub use theme::{
     BODY, FONT, Palette, SMALL, TEXT, TITLE, control_height, is_narrow, palette, set_dark,
 };

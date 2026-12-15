@@ -283,6 +283,13 @@ impl Screen {
                 "コピーできませんでした。本文はそのままです。もう一度お試しください。",
                 cx,
             ),
+            EditorEvent::PasteFailed => {
+                self.toast(
+                    "貼り付けできませんでした。Ctrl+V なら貼り付けられます。",
+                    cx,
+                );
+            }
+            EditorEvent::NothingToPaste => self.toast("貼り付けられる文字がありません。", cx),
         }
     }
 
@@ -768,7 +775,8 @@ impl Screen {
         set("vertical", self.settings.vertical.into());
         set("size", self.settings.size.into());
         set("dark", self.settings.dark.into());
-        set("toast", self.toast.is_some().into());
+        let toast = self.toast.as_ref().map(|(text, _)| text.to_string());
+        set("toast", toast.into());
         set("notice", self.notice(cx).into());
         let dialog = self.dialog();
         set("dialog", dialog.as_ref().map(|dialog| dialog.title).into());

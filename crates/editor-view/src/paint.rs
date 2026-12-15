@@ -74,7 +74,9 @@ impl EditorView {
         self.probe.caret = None;
         let choosing = self.editor.selection();
         let choosing = choosing.start != choosing.end;
-        if self.focus.is_focused(window) && self.can_type() && !choosing {
+        // メニューを開いている間も、貼り付ける所が分かるようにする
+        let active = self.focus.is_focused(window) || self.menu.is_some();
+        if active && self.can_type() && !choosing {
             let head = self.editor.head();
             let index = self.editor.document().locate(head).0;
             let shown = self.visible();
@@ -189,6 +191,7 @@ impl Render for EditorView {
             });
         let surface = Self::with_keys(element, cx)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|view, _, _, cx| view.release(cx)),
@@ -206,5 +209,6 @@ impl Render for EditorView {
             .overflow_hidden()
             .child(surface)
             .children(self.render_tools(window, cx))
+            .children(self.render_menu(window, cx))
     }
 }

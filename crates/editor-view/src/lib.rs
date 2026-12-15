@@ -5,6 +5,7 @@
 mod geometry;
 mod input;
 mod keys;
+mod menu;
 mod paint;
 mod tools;
 mod view;

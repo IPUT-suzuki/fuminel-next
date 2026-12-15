@@ -63,7 +63,7 @@ impl EditorView {
     pub(crate) fn shows_tools(&self) -> bool {
         let selection = self.editor.selection();
         let choosing = self.is_dragging() || self.editor.marked().is_some();
-        selection.start != selection.end && !choosing
+        selection.start != selection.end && !choosing && self.menu.is_none()
     }
 
     /// 読みを入れる欄を開く。ルビがあれば、今の読みを入れておく。
