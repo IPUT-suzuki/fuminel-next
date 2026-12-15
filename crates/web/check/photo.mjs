@@ -93,6 +93,26 @@ for (const width of [900, 390]) {
       await last.page.evaluate(() => setTimeout(() => window.fuminel.crash()))
       await last.page.waitForSelector('#stopped:not([hidden])')
       await last.page.screenshot({ path: join(folder, `${width}-${theme}-${direction}-6-stopped.png`) })
+      await last.page.close()
+
+      // 最初の行にルビと傍点の両方を付ける。外側に出る傍点が、面の端で切れないことを見る
+      await context.addInitScript(() => localStorage.setItem('fuminel-size', '21'))
+      const marked = await Screen.open(context, url)
+      const tool = async (along) => {
+        const { toolsX, toolsY } = await marked.probe()
+        const [x, y] = direction === 'vertical' ? [30, 20 + along * 34] : [30 + along * 45, 20]
+        await marked.page.mouse.click(toolsX + x, toolsY + y)
+        await marked.settle()
+      }
+      await marked.press('Control+a')
+      await marked.paste('灯台守の手紙\n'.repeat(40))
+      await marked.press('Control+Home', 'Shift+End')
+      await tool(0)
+      await marked.commit('とうだいもりのてがみ')
+      await marked.press('Enter')
+      await tool(1)
+      await marked.press('Control+Home')
+      await shot(marked, '8-marks')
       await close()
     }
   }

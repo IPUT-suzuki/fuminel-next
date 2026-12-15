@@ -660,6 +660,8 @@ impl EditorView {
             return Vec::new();
         };
         let (from, to) = page.visible();
+        // ルビと傍点は行の手前に出るので、次の行が面の外でも見えることがある
+        let to = to + page.pitch();
         let mut visible = report(self.editor.visible(to)).unwrap_or_default();
         let Some(&(mut index, mut start)) = visible.first() else {
             return visible;
