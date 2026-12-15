@@ -10,7 +10,7 @@
 //!
 //! - 大文字・小文字の違い
 //! - 全角の英字（`ＡＢＣ`）と、全角の空白（U+3000）
-//! - 語の区切りは、空白・改行・読点（`,`）のどれでもよい
+//! - 語の区切りは、空白・改行・`,`・読点（`、`）のどれでもよい
 //! - 先頭の4文字以上が1語にだけ当てはまるとき、その語（BIP-0039 の一覧は、先頭4文字で
 //!   語が決まる作りになっている。`tests/recovery.rs` で確かめている）
 //!
@@ -76,7 +76,8 @@ impl RecoveryCode {
         bits[..ENTROPY_LEN].copy_from_slice(&self.entropy);
         bits[ENTROPY_LEN] = checksum;
         let words = word_list();
-        let mut out = Zeroizing::new(String::new());
+        // 途中で伸びると、消えない写しが残る。語は最長8文字なので、始めに全部確保する
+        let mut out = Zeroizing::new(String::with_capacity(WORD_COUNT * 9));
         for index in 0..WORD_COUNT {
             let mut value = 0usize;
             for bit in 0..11 {
@@ -99,9 +100,9 @@ impl RecoveryCode {
     /// [`Error::RecoveryChecksum`]。
     pub fn parse(input: &str) -> Result<Self> {
         let words = word_list();
-        let normalized = Zeroizing::new(normalize(input));
+        let normalized = normalize(input);
         let tokens: Vec<&str> = normalized
-            .split(|c: char| c.is_whitespace() || c == ',')
+            .split(|c: char| c.is_whitespace() || matches!(c, ',' | '、'))
             .filter(|token| !token.is_empty())
             .collect();
         if tokens.len() != WORD_COUNT {
@@ -143,17 +144,19 @@ impl RecoveryCode {
 }
 
 /// 全角の英字・空白を半角にし、小文字にする。
-fn normalize(input: &str) -> String {
-    input
-        .chars()
-        .map(|c| match c {
+fn normalize(input: &str) -> Zeroizing<String> {
+    // どの文字も元より長くならない。始めに全部確保し、消えない写しを残さない
+    let mut out = Zeroizing::new(String::with_capacity(input.len()));
+    for c in input.chars() {
+        out.push(match c {
             '\u{3000}' => ' ',
             '\u{FF01}'..='\u{FF5E}' => char::from_u32(u32::from(c) - 0xFEE0)
                 .unwrap_or(c)
                 .to_ascii_lowercase(),
             _ => c.to_ascii_lowercase(),
-        })
-        .collect()
+        });
+    }
+    out
 }
 
 /// 1語を、一覧の番号にする。全部一致を先に、なければ4文字以上の接頭辞が1語にだけ当てはまるとき。

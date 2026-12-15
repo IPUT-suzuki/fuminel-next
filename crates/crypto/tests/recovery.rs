@@ -119,6 +119,7 @@ fn accepts_how_japanese_users_type() {
     same(&words.replace(' ', "\n"));
     same(&words.replace(' ', "　")); // 全角の空白
     same(&words.replace(' ', ", "));
+    same(&words.replace(' ', "、"));
     same(&format!("  {words}  "));
     // 全角の英字
     let wide: String = words

@@ -1,7 +1,7 @@
 //! 暗号の操作の時間を、この機械（ネイティブ）で測る。サーバー側の費用の目安になる。
 //! ブラウザ（wasm）の時間は `spikes/crypto-bench` で測る。
 //!
-//! 使い方：`cargo run --release -p crypto --example time`
+//! 使い方：`cargo run --release -p crypto --example crypto_time`
 
 use std::hint::black_box;
 use std::time::Instant;

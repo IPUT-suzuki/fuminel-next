@@ -19,3 +19,6 @@ recovery = []
 [target.'cfg(target_family = "wasm")'.dependencies]
 crypto = { path = "../../crates/crypto" }
 wasm-bindgen = "0.2"
+
+[lints]
+workspace = true

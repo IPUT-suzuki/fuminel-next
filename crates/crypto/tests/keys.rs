@@ -256,3 +256,13 @@ fn signature_public_key_rejects_bad_bytes() {
         Some(Error::InvalidKey)
     );
 }
+
+#[test]
+fn 空の文脈では包まず開けもしない() {
+    let mut rng = os_rng();
+    let (secret, public) = exchange::SecretKey::generate(&mut rng);
+    let sealed = exchange::seal_to(&public, b"", b"x", &mut rng);
+    assert_eq!(sealed.err(), Some(Error::InvalidContext));
+    let opened = exchange::open_from(&secret, b"", &[0; 2000]);
+    assert_eq!(opened.err(), Some(Error::InvalidContext));
+}

@@ -192,7 +192,7 @@ pub fn seal_to<R: CryptoRng + ?Sized>(
     plaintext: &[u8],
     rng: &mut R,
 ) -> Result<Vec<u8>> {
-    if context.len() > MAX_CONTEXT_LEN {
+    if context.is_empty() || context.len() > MAX_CONTEXT_LEN {
         return Err(Error::InvalidContext);
     }
     let (ct, shared) = encapsulate(public, rng);
@@ -218,7 +218,7 @@ pub fn seal_to<R: CryptoRng + ?Sized>(
 /// 短い・長さが合わないとき [`Error::InvalidLength`]、版が違うとき [`Error::InvalidFormat`]、
 /// 鍵・文脈が違う、または書き換えられているとき [`Error::Authentication`]。
 pub fn open_from(secret: &SecretKey, context: &[u8], sealed: &[u8]) -> Result<Vec<u8>> {
-    if context.len() > MAX_CONTEXT_LEN {
+    if context.is_empty() || context.len() > MAX_CONTEXT_LEN {
         return Err(Error::InvalidContext);
     }
     if sealed.len() < 1 + CIPHERTEXT_LEN + TAG_LEN {

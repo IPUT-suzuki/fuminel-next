@@ -839,6 +839,7 @@ dependencies = [
  "getrandom 0.4.4",
  "hex",
  "hkdf",
+ "hmac",
  "miniz_oxide 0.9.1",
  "ml-dsa",
  "ml-kem",

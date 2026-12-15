@@ -298,18 +298,24 @@ impl Opener {
         if sealed[0] != VERSION {
             return Err(Error::InvalidFormat);
         }
-        let cipher = self
-            .ciphers
-            .entry(device)
-            .or_insert_with(|| derive_cipher(&self.work_key, self.work, device));
         let mut body = Zeroizing::new(sealed[1..].to_vec());
-        cipher
-            .decrypt_in_place(
-                &nonce(kind, seq),
-                &aad(kind, self.work, device, seq),
-                &mut *body,
-            )
-            .map_err(|_| Error::Authentication)?;
+        let mut decrypt = |cipher: &Aes256Gcm| {
+            cipher
+                .decrypt_in_place(
+                    &nonce(kind, seq),
+                    &aad(kind, self.work, device, seq),
+                    &mut *body,
+                )
+                .map_err(|_| Error::Authentication)
+        };
+        if let Some(cipher) = self.ciphers.get(&device) {
+            decrypt(cipher)?;
+        } else {
+            // 認証が通ってから覚える。偽の端末の id を並べられても、メモリが増えない
+            let cipher = derive_cipher(&self.work_key, self.work, device);
+            decrypt(&cipher)?;
+            self.ciphers.insert(device, cipher);
+        }
         unpack(&body)
     }
 }
@@ -349,5 +355,29 @@ fn unpack(inner: &[u8]) -> Result<Vec<u8>> {
             Ok(out)
         }
         _ => Err(Error::InvalidFormat),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn 認証に失敗した端末の鍵は覚えない() {
+        let work = WorkId::from_bytes([1; 16]);
+        let device = DeviceId::from_bytes([2; 16]);
+        let mut sealer = Sealer::new(&WorkKey::from_bytes([3; 32]), work, device, 0);
+        let (seq, sealed) = sealer.seal_next(Kind::Record, b"abc").unwrap();
+        let mut opener = Opener::new(WorkKey::from_bytes([3; 32]), work);
+        for fake in 10..20 {
+            let fake = DeviceId::from_bytes([fake; 16]);
+            assert!(opener.open(fake, seq, Kind::Record, &sealed).is_err());
+        }
+        assert!(opener.ciphers.is_empty());
+        for _ in 0..2 {
+            let opened = opener.open(device, seq, Kind::Record, &sealed).unwrap();
+            assert_eq!(opened, b"abc");
+            assert_eq!(opener.ciphers.len(), 1);
+        }
     }
 }
