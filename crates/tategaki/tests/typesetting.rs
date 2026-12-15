@@ -367,6 +367,83 @@ fn 傍点は文字ごとに中心をそろえて打つ() {
     }
 }
 
+// --- ルビと傍点（#51） ---
+
+/// ルビの字と傍点の、行から離れる向きの範囲。傍点は、枠の中央にある墨の分だけにする。
+fn beside(content: &Content, vertical: bool, line_pitch: f32) -> (Vec<[f32; 2]>, Vec<[f32; 2]>) {
+    let metrics = Metrics {
+        vertical,
+        line_pitch,
+        ..METRICS
+    };
+    let mut typesetter = Typesetter::new(FONT.to_vec(), metrics).unwrap();
+    let dot = typesetter.layout(&parse("《《あ》》")[0]).unwrap().glyphs()[1].id;
+    let layout = typesetter.layout(content).unwrap();
+    let small = layout.glyphs().iter().filter(|glyph| glyph.size < 20.);
+    // 枠の端は、縦書きでは `block`、横書きではベースラインの 0.12 字ぶん下
+    let cell = |glyph: &Glyph, ink: f32| {
+        let near = if vertical {
+            -glyph.block
+        } else {
+            -glyph.block - glyph.size * 0.12
+        };
+        let margin = glyph.size * (1. - ink) / 2.;
+        [near + margin, near + glyph.size - margin]
+    };
+    let (dots, rubies): (Vec<_>, Vec<_>) = small.partition(|glyph| glyph.id == dot);
+    (
+        rubies.into_iter().map(|glyph| cell(glyph, 1.)).collect(),
+        dots.into_iter().map(|glyph| cell(glyph, 0.7)).collect(),
+    )
+}
+
+/// 記法の文章の、始めから `end` バイトまでに傍点を付けたもの。
+fn dotted(source: &str, end: usize) -> Content {
+    let mut content = parse(source)[0].clone();
+    assert!(content.emphasize(0..end, true));
+    content
+}
+
+#[test]
+fn ルビの付いた文字の傍点はルビの外側に重ならずに収まる() {
+    let content = dotted("｜漢字《かんじ》", 6);
+    for vertical in [true, false] {
+        for line_pitch in [34., 36.4, 40., 50.] {
+            let (rubies, dots) = beside(&content, vertical, line_pitch);
+            assert_eq!((rubies.len(), dots.len()), (3, 2));
+            let edge = rubies.iter().map(|ruby| ruby[1]).fold(0., f32::max);
+            for [near, far] in dots {
+                assert!(edge - 0.1 <= near, "ルビの端 {edge}、傍点 {near}");
+                assert!(far <= line_pitch - 20. + 0.1, "隣の行に重なる：{far}");
+            }
+        }
+        // 行の間が狭すぎれば、ルビだけを出す
+        let (rubies, dots) = beside(&content, vertical, 32.);
+        assert_eq!((rubies.len(), dots.len()), (3, 0));
+    }
+}
+
+/// ルビの無い文字の傍点は、文字に接したまま。長いルビのかかる隣の文字では、外側へよける。
+#[test]
+fn 傍点はルビのかかる所だけ外側に出る() {
+    for vertical in [true, false] {
+        let outside = |source, end| {
+            let (_, dots) = beside(&dotted(source, end), vertical, 40.);
+            dots.iter().map(|dot| dot[0] > 10.).collect::<Vec<_>>()
+        };
+        assert_eq!(
+            outside("あ｜漢字《かんじ》いう", 15),
+            [false, true, true, false, false]
+        );
+        // ルビの字の間が空いていても、同じ語の傍点はそろえる
+        assert_eq!(outside("｜東京都《とう》", 9), [true; 3]);
+        assert_eq!(
+            outside("あい｜志《こころざし》うえ", 15),
+            [false, true, true, true, false]
+        );
+    }
+}
+
 // --- 縦書きの字の向き（#56） ---
 
 #[test]
