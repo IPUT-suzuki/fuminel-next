@@ -33,6 +33,8 @@ pub(crate) enum Source {
 pub(crate) struct Step {
     /// 書き換えたあとの文字の範囲。本文の始めからのバイト数で、段落の切れ目を1と数える
     pub range: Range<usize>,
+    /// その範囲に入れた文字
+    pub inserted: String,
     /// 書き換える前の段落
     pub before: Vec<Arc<Content>>,
     /// 書き換えた範囲の、始めの段落の中の始まり
@@ -72,6 +74,7 @@ impl Step {
         match self.kind {
             Kind::Typing if old == 0 && next.range.start == self.range.end => {
                 self.range.end = next.range.end;
+                self.inserted += &next.inserted;
             }
             Kind::Backspace if next.range.start + old == self.range.start => {
                 self.from -= old;
@@ -81,6 +84,12 @@ impl Step {
             _ => return false,
         }
         true
+    }
+
+    /// 今の本文で、この書き換えの範囲にある文字。
+    fn found(&self, document: &Document) -> String {
+        let at = |flat| document.pos_at_flat(flat);
+        document.text_in(at(self.range.start)..at(self.range.end))
     }
 
     /// 戻すための書き換え。飾りも、外れたものを付け直す。
@@ -150,12 +159,12 @@ pub(crate) struct History {
 }
 
 impl History {
-    pub fn undo(&self, document: &Document) -> Option<Edit> {
-        Some(self.undo.last()?.edit(document))
+    pub fn undo(&mut self, document: &Document) -> Option<Edit> {
+        Some(top(&mut self.undo, document)?.edit(document))
     }
 
-    pub fn redo(&self, document: &Document) -> Option<Edit> {
-        Some(self.redo.last()?.edit(document))
+    pub fn redo(&mut self, document: &Document) -> Option<Edit> {
+        Some(top(&mut self.redo, document)?.edit(document))
     }
 
     /// 書き換えを、戻せるように覚える。
@@ -191,30 +200,81 @@ impl History {
     }
 
     /// ほかの端末が書き換えた分だけ、覚えている位置を動かす。書き換わった所の分は、戻せないので忘れる。
-    pub fn rebase(&mut self, hunks: &[Hunk]) {
-        for hunk in hunks.iter().rev() {
-            rebase(&mut self.undo, hunk);
-            rebase(&mut self.redo, hunk);
+    ///
+    /// `conflicted` は、自分の書き換えがほかの端末とぶつかって、横に置かれたか。
+    pub fn rebase(&mut self, hunks: &[Hunk], conflicted: bool) {
+        for stack in [&mut self.undo, &mut self.redo] {
+            if conflicted {
+                forget_returned(stack, hunks);
+            }
+            for hunk in hunks.iter().rev() {
+                rebase(stack, hunk);
+            }
         }
         self.seal();
     }
 }
 
+/// いちばん上の段。入れた文字が今もその範囲にあるものだけを返し、違えば忘れて次を見る。
+///
+/// 戻すときに消してよいのは、その書き換えが入れた文字だけ。位置の計算が合っていれば忘れることは無い。
+fn top<'a>(stack: &'a mut Vec<Step>, document: &Document) -> Option<&'a Step> {
+    while let Some(step) = stack.last() {
+        let found = step.found(document);
+        if found == step.inserted {
+            break;
+        }
+        debug_assert!(false, "{:?} のはずが {found:?}", step.inserted);
+        forget(stack, stack.len() - 1);
+    }
+    stack.last()
+}
+
+/// `index` の段を忘れる。
+///
+/// 下の段の位置は、この段を戻した本文のもの。戻さないことになるので、その分だけ動かす。
+fn forget(stack: &mut Vec<Step>, index: usize) {
+    let above = stack.split_off(index + 1);
+    if let Some(step) = stack.pop() {
+        let hunk = Hunk {
+            at: step.range.start,
+            delete: step.old_len(),
+            insert: step.inserted,
+        };
+        rebase(stack, &hunk);
+    }
+    stack.extend(above);
+}
+
+/// 消した文字が、ぶつかって本文に戻ってきた段を忘れる。もう1度戻すと二重になる。
+///
+/// 戻った文字には、ほかの端末の直しが混ざることがある。行ごとに、前半か後半が残っているかを見る。
+fn forget_returned(stack: &mut Vec<Step>, hunks: &[Hunk]) {
+    for index in (0..stack.len()).rev() {
+        let Some(step) = stack.get(index) else {
+            continue;
+        };
+        let old = step.old_text();
+        let halves = old.split('\n').flat_map(|line| {
+            let (head, tail) = line.split_at(line.floor_char_boundary(line.len() / 2));
+            [head, tail]
+        });
+        let mut halves = halves.filter(|half| !half.is_empty());
+        if halves.any(|half| hunks.iter().any(|hunk| hunk.insert.contains(half))) {
+            forget(stack, index);
+        }
+    }
+}
+
 fn rebase(stack: &mut Vec<Step>, hunk: &Hunk) {
     let (mut at, mut delete, mut insert) = (hunk.at, hunk.delete, hunk.insert.len());
-    let mut text = Some(&*hunk.insert);
     // 上の段の位置は今の本文のもの。下の段の位置は、上の段を戻した本文のもの
     for index in (0..stack.len()).rev() {
         let step = &mut stack[index];
         let (Range { start, end }, old) = (step.range.clone(), step.old_len());
-        // 同じ段落がぶつかると、自分が消した文字が本文に戻ってくる。もう1度戻すと二重になる
-        let returned = at <= end
-            && start <= at + delete
-            && old > 0
-            && text.is_some_and(|text| text.contains(&step.old_text()));
-        if !returned && at + delete <= start {
+        if at + delete <= start {
             step.range = start - delete + insert..end - delete + insert;
-        } else if !returned && end <= at {
+        } else if end <= at {
             at = at - (end - start) + old;
         } else {
             // この段を忘れ、両方を合わせた範囲が書き換わったものとして、下の段へ渡す
@@ -222,7 +282,6 @@ fn rebase(stack: &mut Vec<Step>, hunk: &Hunk) {
             insert += union.len() - delete;
             delete = union.len() - (end - start) + old;
             at = union.start;
-            text = None;
             stack.remove(index);
         }
     }

@@ -1,7 +1,11 @@
-use std::{collections::HashMap, ops::Range, sync::Arc};
+use std::{
+    collections::{HashMap, HashSet},
+    ops::Range,
+    sync::Arc,
+};
 
 use jlreq::{Affinity, LayoutError};
-use model::{Change, Content, Edit, ParaId, Pos};
+use model::{Change, Content, Edit, ParaId, Pos, Version};
 
 use crate::{
     diff::{Side, hunks, shift},
@@ -36,6 +40,14 @@ struct Composing {
     /// 変換を始める前の選択
     anchor: Pos,
     head: Pos,
+    /// 確定したのに記録にできず、画面に残した文字か。続けて打った文字で置き換えない
+    kept: bool,
+}
+
+/// 変換中の範囲から離れた所でしたかったこと。前の変換を確定したあとに行う。
+enum Next {
+    Compose(String, Option<Range<usize>>),
+    Write(String, Kind),
 }
 
 /// 本文の写しと、カーソル・選択・変換中の範囲・表示の位置。
@@ -49,8 +61,16 @@ pub struct Editor {
     head: Pos,
     affinity: Affinity,
     composing: Option<Composing>,
+    /// 次に行うことと、その範囲。確定したあとの本文の始めからのバイト数
+    next: Option<(Range<usize>, Next)>,
+    /// 最後に返した書き換えが、変換中の文字を確定するものか
+    confirming: bool,
     /// 変換の途中に届いた本文。変換が終わってから取り込む
     pending: Option<Vec<(ParaId, Arc<Content>)>>,
+    /// ぶつかって、選ぶのを待っている中身
+    others: HashSet<Version>,
+    /// まだ取り込んでいない変更の中に、新しくぶつかったものがあるか
+    conflicted: bool,
     history: History,
     /// 最後に返した書き換えの出どころ
     source: Source,
@@ -58,6 +78,11 @@ pub struct Editor {
     goal: Option<f32>,
     /// 表示の先頭：段落の番号と、その段落の始めからのずれ
     top: (usize, f32),
+}
+
+fn others(body: &[Arc<model::Paragraph>]) -> HashSet<Version> {
+    let others = body.iter().flat_map(|paragraph| &paragraph.others);
+    others.map(|variant| variant.version).collect()
 }
 
 impl Editor {
@@ -72,7 +97,11 @@ impl Editor {
             head: start,
             affinity: Affinity::Downstream,
             composing: None,
+            next: None,
+            confirming: false,
             pending: None,
+            others: others(body),
+            conflicted: false,
             history: History::default(),
             source: Source::Write(Kind::Other),
             goal: None,
@@ -90,7 +119,10 @@ impl Editor {
         let paragraphs = self.document.paragraphs();
         self.layouts = paragraphs.iter().map(|_| None).collect();
         self.composing = None;
+        self.next = None;
         self.pending = None;
+        self.others = others(body);
+        self.conflicted = false;
         self.history = History::default();
         self.top = (0, 0.);
         self.goal = None;
@@ -290,7 +322,10 @@ impl Editor {
     #[must_use = "記録にしないと、本文に入らない"]
     pub fn insert(&mut self, range: Option<Range<Pos>>, text: &str) -> Option<Edit> {
         if range.is_none() && text.is_empty() {
-            self.uncompose(None);
+            // 残した文字は、後から始めた変換を取り消しても消さない
+            if self.composing.as_ref().is_some_and(|c| !c.kept) {
+                self.uncompose(None);
+            }
             return None;
         }
         let mut letters = text.chars();
@@ -300,26 +335,93 @@ impl Editor {
         } else {
             Kind::Other
         };
-        let (range, text, _) = self.take_target(range, text);
-        self.write(range, text, kind)
+        self.replace(range, text, kind)
     }
 
     /// 変換中の文字を確定する。
     #[must_use = "記録にしないと、本文に入らない"]
     pub fn unmark(&mut self) -> Option<Edit> {
         let text = self.composing.as_ref()?.text.clone();
-        self.insert(None, &text)
+        self.insert(self.marked(), &text)
     }
 
     /// 変換中の文字を置く。`selected` は、置いた文字の中の UTF-16 の範囲。空の文字なら変換を取り消す。
     ///
     /// 本文には入らない。確定すると [`Self::insert`] か [`Self::unmark`] が書き換えを返す。
+    ///
+    /// 変換中の範囲から離れた所を指されたら、前の変換を確定する書き換えを返し、新しい変換は
+    /// [`Self::done`] で始める。
+    #[must_use = "記録にしないと、前の変換が本文に入らない"]
     pub fn compose(
         &mut self,
         range: Option<Range<Pos>>,
         text: &str,
         selected: Option<Range<usize>>,
-    ) {
+    ) -> Option<Edit> {
+        let range = range.map(|range| self.sorted(range));
+        if let Some(apart) = self.apart(range.as_ref()) {
+            return self.confirm(apart, Next::Compose(text.to_owned(), selected));
+        }
+        self.start(range, text, selected);
+        None
+    }
+
+    /// 変換中の文字を確定し、`next` をそのあとに行う。`apart` は、差し替える前の本文の位置。
+    fn confirm(&mut self, apart: Range<Pos>, next: Next) -> Option<Edit> {
+        // 届いていた変更を取り込むと位置が動くので、選択として動かしてもらう
+        let composing = self.composing.as_mut().expect("変換中");
+        (composing.anchor, composing.head) = (apart.start, apart.end);
+        let text = composing.text.clone();
+        let (target, whole, _) = self.take_target(self.marked(), &text);
+        let flat = |pos| self.document.flat(pos);
+        let (from, to) = (flat(target.start), flat(target.end));
+        let after = from + whole.len();
+        let range = self.selection();
+        let (start, end) = (flat(range.start), flat(range.end));
+        // ほかの端末の変更で近くに寄っても、確定する文字を範囲に入れない
+        let range = if start >= to {
+            start - to + after..end - to + after
+        } else if end <= from {
+            start..end
+        } else {
+            after..after
+        };
+        let edit = self.write(target, whole, Kind::Other);
+        self.next = Some((range, next));
+        edit.or_else(|| self.follow())
+    }
+
+    fn follow(&mut self) -> Option<Edit> {
+        let (range, next) = self.next.take()?;
+        let at = |flat| self.document.pos_at_flat(flat);
+        self.select(at(range.start)..at(range.end));
+        match next {
+            Next::Compose(text, selected) => {
+                self.start(None, &text, selected);
+                None
+            }
+            Next::Write(text, kind) => self.replace(None, &text, kind),
+        }
+    }
+
+    /// 変換中の範囲から離れた所なら、その範囲を、差し替える前の本文の位置で返す。
+    fn apart(&self, range: Option<&Range<Pos>>) -> Option<Range<Pos>> {
+        let composing = self.composing.as_ref()?;
+        let marked = self.marked()?;
+        let at = |pos| self.document.locate(pos);
+        let range = match range {
+            Some(range) => {
+                let before = at(range.end) < at(marked.start);
+                let after = at(marked.end) < at(range.start);
+                (before || after).then(|| range.clone())?
+            }
+            None if composing.kept => marked.end..marked.end,
+            None => return None,
+        };
+        Some(self.behind(range.start)..self.behind(range.end))
+    }
+
+    fn start(&mut self, range: Option<Range<Pos>>, text: &str, selected: Option<Range<usize>>) {
         let text = text.replace(['\n', '\r'], "");
         // 変換中の文字は1段落に収める。ほかの段落まで指されたら、変換中の段落の分だけにする
         let range = range.map(|range| match &self.composing {
@@ -366,6 +468,7 @@ impl Editor {
             text: whole,
             anchor: self.anchor,
             head: self.head,
+            kept: false,
         });
         let at = |units: Option<usize>| {
             let byte = units.map_or(text.len(), |units| utf16_to_byte(&text, units));
@@ -403,8 +506,7 @@ impl Editor {
                 to..range.start
             };
         }
-        let (range, text, _) = self.take_target(Some(range), "");
-        Ok(self.write(range, text, kind))
+        Ok(self.replace(Some(range), "", kind))
     }
 
     /// 自分の最後の書き換えを戻す。
@@ -413,7 +515,7 @@ impl Editor {
         if self.composing.is_some() {
             return None;
         }
-        self.source = Source::Undo;
+        (self.source, self.confirming) = (Source::Undo, false);
         self.history.undo(&self.document)
     }
 
@@ -423,14 +525,16 @@ impl Editor {
         if self.composing.is_some() {
             return None;
         }
-        self.source = Source::Redo;
+        (self.source, self.confirming) = (Source::Redo, false);
         self.history.redo(&self.document)
     }
 
     /// 返した書き換えを記録にしたあとに呼ぶ。`end` は書いた文字の終わり、`body` は今の本文。
     ///
-    /// 記録にできなかったときは呼ばない。本文は書き換える前のまま残る。
-    pub fn done(&mut self, edit: &Edit, end: Pos, body: &[Arc<model::Paragraph>]) {
+    /// 続けて記録にする書き換えがあれば返す。変換中に、離れた所を書き換えたときに起きる。
+    /// 記録にできなかったときは、代わりに [`Self::keep`] を呼ぶ。
+    #[must_use = "記録にしないと、本文に入らない"]
+    pub fn done(&mut self, edit: &Edit, end: Pos, body: &[Arc<model::Paragraph>]) -> Option<Edit> {
         let (first, from) = self.document.locate(edit.start);
         let (last, to) = self.document.locate(edit.end);
         let start = self.document.flat(edit.start);
@@ -443,8 +547,14 @@ impl Editor {
             Source::Write(kind) => kind,
             Source::Undo | Source::Redo => Kind::Other,
         };
+        debug_assert_eq!(
+            self.document.text_in(self.document.pos_at_flat(start)..end),
+            edit.text,
+            "打った文字は、指した所に入る"
+        );
         let step = Step {
             range: start..self.document.flat(end),
+            inserted: edit.text.clone(),
             before,
             from,
             to,
@@ -454,6 +564,21 @@ impl Editor {
         (self.anchor, self.head) = (end, end);
         self.affinity = Affinity::Upstream;
         self.goal = None;
+        self.follow()
+    }
+
+    /// 返した書き換えを記録にできなかったときに呼ぶ。本文は書き換える前のまま残る。
+    ///
+    /// 変換を確定するところだったなら、その文字を変換中として画面に残し、次に確定するときに、もう1度
+    /// 記録にする。それまでに打った文字は後ろにつなぐ。要らなければ [`Self::delete`] で消せる。
+    pub fn keep(&mut self, edit: &Edit) {
+        self.next = None;
+        if self.confirming {
+            self.start(Some(edit.start..edit.end), &edit.text, None);
+            if let Some(composing) = &mut self.composing {
+                composing.kept = true;
+            }
+        }
     }
 
     /// ほかの端末の変更を取り込む。`body` は今の本文。
@@ -462,6 +587,9 @@ impl Editor {
     /// 取っておく。
     pub fn refresh(&mut self, body: &[Arc<model::Paragraph>]) {
         let new = shown(body);
+        let others = others(body);
+        self.conflicted |= !others.is_subset(&self.others);
+        self.others = others;
         if self.composing.is_some() {
             let new = new.into_iter();
             self.pending = Some(new.map(|(id, content)| (id, content.clone())).collect());
@@ -470,8 +598,22 @@ impl Editor {
         }
     }
 
+    /// 変換中の文字の一部か隣なら、変換中の文字とつないで1つの書き換えにする。離れた所なら、
+    /// 変換の確定と別の書き換えにして、間の文字に触らない。
+    fn replace(&mut self, range: Option<Range<Pos>>, text: &str, kind: Kind) -> Option<Edit> {
+        let range = range.map(|range| self.sorted(range));
+        if range.is_some()
+            && let Some(apart) = self.apart(range.as_ref())
+        {
+            return self.confirm(apart, Next::Write(text.to_owned(), kind));
+        }
+        let (range, text, _) = self.take_target(range, text);
+        self.write(range, text, kind)
+    }
+
     fn write(&mut self, range: Range<Pos>, text: String, kind: Kind) -> Option<Edit> {
         let Range { start, end } = range;
+        self.next = None;
         if self.document.text_in(start..end) == text {
             self.place(end, Affinity::Upstream, false);
             return None;
@@ -499,6 +641,29 @@ impl Editor {
         }
     }
 
+    /// 範囲を、本文にある位置にして、前から後ろへ並べる。
+    fn sorted(&self, range: Range<Pos>) -> Range<Pos> {
+        let at = |pos| self.document.locate(pos);
+        let (start, end) = (at(range.start), at(range.end));
+        let (start, end) = (start.min(end), start.max(end));
+        self.document.at(start.0, start.1)..self.document.at(end.0, end.1)
+    }
+
+    /// 変換中の文字の外の位置を、差し替える前の本文の位置にする。
+    fn behind(&self, pos: Pos) -> Pos {
+        let (Some(composing), Some(marked)) = (&self.composing, self.marked()) else {
+            return pos;
+        };
+        if pos.para != marked.end.para || pos.byte < marked.end.byte {
+            return pos;
+        }
+        let hidden = composing.hidden.last().expect("1段落以上ある");
+        Pos {
+            para: hidden.id(),
+            byte: pos.byte - marked.end.byte + composing.end,
+        }
+    }
+
     /// 変換を終え、置き換える本文の範囲と文字を決める。範囲を省くと、変換中の範囲か選択を使う。
     /// 最後の値は、決めた文字の中で `text` が始まる位置。
     ///
@@ -508,20 +673,17 @@ impl Editor {
         range: Option<Range<Pos>>,
         text: &str,
     ) -> (Range<Pos>, String, usize) {
-        let range = range.map(|range| {
-            let (start, end) = (
-                self.document.locate(range.start),
-                self.document.locate(range.end),
-            );
-            let (start, end) = (start.min(end), start.max(end));
-            self.document.at(start.0, start.1)..self.document.at(end.0, end.1)
-        });
+        let range = range.map(|range| self.sorted(range));
+        self.confirming = self.composing.is_some();
         let Some(composing) = &self.composing else {
             let range = range.unwrap_or_else(|| self.selection());
             return (range, text.to_owned(), 0);
         };
         let marked = self.marked().expect("変換中");
-        let range = range.unwrap_or_else(|| marked.clone());
+        let range = range.unwrap_or_else(|| match composing.kept {
+            true => marked.end..marked.end,
+            false => marked.clone(),
+        });
         let at = |pos| self.document.locate(pos);
         let start = if at(range.start) < at(marked.start) {
             range.start
@@ -536,17 +698,8 @@ impl Editor {
         let before = self.document.text_in(start..range.start);
         let after = self.document.text_in(range.end..end);
         let whole = before.clone() + text + &after;
-        // 画面の位置を、差し替える前の本文の位置にする
-        let hidden = composing.hidden.last().expect("1段落以上ある");
-        let end = if end.para == marked.end.para {
-            Pos {
-                para: hidden.id(),
-                byte: end.byte - marked.end.byte + composing.end,
-            }
-        } else {
-            end
-        };
-        let range = self.uncompose(Some(start..end)).expect("範囲を渡した");
+        let range = start..self.behind(end);
+        let range = self.uncompose(Some(range)).expect("範囲を渡した");
         (range, whole, before.len())
     }
 
@@ -567,7 +720,11 @@ impl Editor {
     }
 
     /// 新しい本文を取り込み、選択と `range` と、元に戻すための位置を動かす。
+    ///
+    /// `range` があるのは、変換の途中に届いた分を取り込んで、すぐに書き換えるとき。届いた文字はまだ
+    /// 画面で見ていないので、書き換える範囲に入ったら、範囲を終わりの所だけにして消さない。
     fn take_in(&mut self, body: &[Shown], range: Option<Range<Pos>>) -> Option<Range<Pos>> {
+        let conflicted = std::mem::take(&mut self.conflicted);
         let Some((changed, new)) = self.changed(body) else {
             return range;
         };
@@ -596,22 +753,36 @@ impl Editor {
             (moved(range.start, side), moved(range.end, Side::Before))
         };
         let reversed = self.selection_reversed();
-        let selection = ends(self.selection());
+        let selection = self.selection();
+        let text = |range: &Range<Pos>| self.document.text_in(range.clone());
+        let seen = range.as_ref().map(|range| [text(&selection), text(range)]);
+        let [selection_seen, range_seen] = seen.map_or([None, None], |seen| seen.map(Some));
+        let selection = ends(selection);
         let range = range.map(ends);
         self.put(changed, new);
         let place =
             |pos: Result<Pos, usize>| pos.unwrap_or_else(|flat| self.document.pos_at_flat(flat));
-        let (start, end) = (place(selection.0), place(selection.1));
-        let range = range.map(|(start, end)| {
-            let (start, end) = (place(start), place(end));
-            // 段落が動かされて順番が逆になったら、間にある文字を消さないように、終わりの所だけにする
-            let reversed = self.document.locate(start) > self.document.locate(end);
-            if reversed { end..end } else { start..end }
-        });
+        let place = |(start, end), seen: Option<String>| {
+            let range = place(start)..place(end);
+            // 段落が動かされて、順番が逆になることもある
+            let reversed = self.document.locate(range.start) > self.document.locate(range.end);
+            let only_seen = |seen: String| {
+                let mut seen = seen.chars();
+                let text = self.document.text_in(range.clone());
+                text.chars().all(|ch| seen.any(|old| old == ch))
+            };
+            if reversed || !seen.is_none_or(only_seen) {
+                range.end..range.end
+            } else {
+                range
+            }
+        };
+        let Range { start, end } = place(selection, selection_seen);
+        let range = range.map(|range| place(range, range_seen));
         (self.anchor, self.head) = if reversed { (end, start) } else { (start, end) };
         if !hunks.is_empty() {
             self.goal = None;
-            self.history.rebase(&hunks);
+            self.history.rebase(&hunks, conflicted);
         }
         range
     }

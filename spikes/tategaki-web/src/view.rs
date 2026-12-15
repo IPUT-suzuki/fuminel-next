@@ -296,15 +296,19 @@ impl EditorView {
 
     /// エディタの返した書き換えを記録にする。
     fn record(&mut self, edit: Option<Edit>) {
-        let Some(edit) = edit else {
-            return;
-        };
-        match sync::edit(&mut self.replica, self.home, &edit) {
-            Ok(end) => {
-                let body = self.replica.view().body(self.home);
-                self.editor.done(&edit, end, body);
-            }
-            Err(error) => report::<()>(Err(error)),
+        let mut next = edit;
+        while let Some(edit) = next {
+            next = match sync::edit(&mut self.replica, self.home, &edit) {
+                Ok(end) => {
+                    let body = self.replica.view().body(self.home);
+                    self.editor.done(&edit, end, body)
+                }
+                Err(error) => {
+                    self.editor.keep(&edit);
+                    report::<()>(Err(error));
+                    None
+                }
+            };
         }
     }
 
@@ -641,7 +645,8 @@ impl EntityInputHandler for EditorView {
     ) {
         self.edited_at = Some(now());
         let range = range.map(|range| self.positions(range));
-        self.editor.compose(range, text, selected);
+        let edit = self.editor.compose(range, text, selected);
+        self.record(edit);
         self.changed(window, cx);
     }
 

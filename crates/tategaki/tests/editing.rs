@@ -1,8 +1,8 @@
 mod support;
 
-use model::{Mark, MarkKind};
-use support::{METRICS, Page, Pair, page};
-use tategaki::{Movement, parse};
+use model::{Mark, MarkKind, Op};
+use support::{HOME, METRICS, Page, Pair, page};
+use tategaki::{Edit, Movement, parse};
 
 /// 段落の飾りと、それが付いている文字。
 fn marks(page: &Page, index: usize) -> Vec<(&str, &MarkKind)> {
@@ -96,7 +96,7 @@ fn 変換を取り消すと元に戻る() {
         assert_eq!(page.text(), "前か次");
         page.compose(None, "かんじ", None);
         match end {
-            "compose" => page.compose(None, "", None),
+            "compose" => assert!(!page.compose(None, "", None)),
             _ => assert!(page.insert(None, "").is_none()),
         }
         assert_eq!(page.document(), &before);
@@ -430,6 +430,193 @@ fn ぶつかって戻ってきた文字を二重にしない() {
     assert_eq!(page.body(), "あいうえ");
     assert!(!page.undo_once());
     assert_eq!(page.body(), "あいうえ");
+}
+
+/// 打った文字で隔てられた所へ戻ってきても、気づく。
+#[test]
+fn ぶつかって離れた所へ戻ってきた文字も二重にしない() {
+    let mut pair = Pair::new("あいう");
+    replace(&mut pair.pages[0], [(0, 9), (0, 9)], "え");
+    pair.send(0);
+    let page = &mut pair.pages[1];
+    replace(page, [(0, 0), (0, 3)], "\nか\n");
+    pair.send(1);
+    let page = &mut pair.pages[1];
+    replace(page, [(2, 0), (2, 3)], "");
+    replace(page, [(1, 3), (2, 0)], "");
+    assert_eq!(page.body(), "\nかう");
+    pair.settle();
+    let page = &mut pair.pages[1];
+    let body = page.body();
+    assert_eq!(body.matches('い').count(), 1, "{body:?}");
+    while page.undo_once() {
+        assert_eq!(page.body().matches('い').count(), 1, "{:?}", page.body());
+    }
+}
+
+/// 同じ鍵の段落が並んでいても、改行はカーソルのすぐ後ろに入り、戻すと隣の段落は残る。
+#[test]
+fn 同じ鍵の段落の間で改行して戻せる() {
+    let mut page = page("あい\nかき\nさし");
+    let body = page.replica.view().body(HOME);
+    let order = body[0].order.clone();
+    for para in [body[1].id, body[2].id] {
+        let (home, order) = (HOME, order.clone());
+        let op = Op::MovePara { para, home, order };
+        page.replica.push(op).unwrap();
+    }
+    page.editor.refresh(page.replica.view().body(HOME));
+    page.put_caret(0, 3);
+    page.write("う\nえ");
+    assert_eq!(page.body(), "あう\nえい\nかき\nさし");
+    assert!(page.undo_once());
+    assert_eq!(page.body(), "あい\nかき\nさし");
+    assert!(page.redo_once());
+    assert_eq!(page.body(), "あう\nえい\nかき\nさし");
+}
+
+/// 2台で普通に書いて起きた順番。やり直した段落が、消えた段落と同じ鍵になっていた。
+#[test]
+fn 戻してやり直した段落の隣も消えない() {
+    let mut pair = Pair::new("一二三四五\n六七八九十\n百千万億兆");
+    let write = |page: &mut Page, at: usize, text: &str| {
+        let at = page.document().pos_from_utf16(at);
+        page.select(at..at);
+        page.write(text);
+    };
+    write(&mut pair.pages[0], 2, "d\ne");
+    write(&mut pair.pages[0], 2, "\n");
+    write(&mut pair.pages[0], 8, "\n");
+    pair.send(0);
+    while pair.receive(1) {}
+    for _ in 0..2 {
+        pair.pages[0].undo_once();
+    }
+    for _ in 0..3 {
+        pair.pages[0].redo_once();
+    }
+    write(&mut pair.pages[1], 3, "え\nお");
+    write(&mut pair.pages[1], 9, "いう");
+    pair.send(1);
+    while pair.receive(0) {}
+    pair.pages[0].write("d\ne");
+    for _ in 0..3 {
+        pair.pages[0].undo_once();
+    }
+    pair.settle();
+    let body = pair.pages[0].replica.view().body(HOME).iter();
+    let texts = body.flat_map(|p| p.variants().map(|v| v.content.text.clone()));
+    let all = texts.collect::<String>();
+    for ch in "一二三四五六七八九十百千万億兆".chars() {
+        assert!(all.contains(ch), "{ch} が消えた：{all}");
+    }
+}
+
+/// 変換中に離れた所を指されても、間の文字と飾りに触らない。
+#[test]
+fn 変換中に離れた所を書き換えても間の文字は残る() {
+    let start = || {
+        let mut page = page("あい《《うえ》》お");
+        page.put_caret(0, 15);
+        page.compose(None, "漢字", None);
+        page
+    };
+    let marked = |page: &Page| page.marked().map(|range| page.document().text_in(range));
+
+    let mut composed = start();
+    let at = composed.at(0, 3)..composed.at(0, 3);
+    assert!(composed.compose(Some(at), "仮", None));
+    assert_eq!(composed.body(), "あいうえお漢字");
+    assert_eq!(composed.text(), "あ仮いうえお漢字");
+    assert_eq!(marked(&composed).as_deref(), Some("仮"));
+    composed.compose(None, "名", None);
+    let edit = composed.unmark();
+    composed.record(edit);
+    assert_eq!(composed.body(), "あ名いうえお漢字");
+    assert_eq!(marks(&composed, 0), [("うえ", &MarkKind::Emphasis)]);
+
+    let mut inserted = start();
+    let range = inserted.at(0, 0)..inserted.at(0, 3);
+    let edit = inserted.insert(Some(range), "ん");
+    inserted.record(edit);
+    assert_eq!(inserted.body(), "んいうえお漢字");
+    assert_eq!(marks(&inserted, 0), [("うえ", &MarkKind::Emphasis)]);
+    assert!(inserted.undo_once());
+    assert_eq!(inserted.body(), "あいうえお漢字");
+}
+
+/// 変換で置き換える範囲に、変換の途中でほかの端末の文字が入っても、見ていない文字は消さない。
+#[test]
+fn 変換の確定で届いた文字を消さない() {
+    let mut pair = Pair::new("あいうえお");
+    let page = &mut pair.pages[1];
+    let range = page.at(0, 3)..page.at(0, 12);
+    page.select(range);
+    page.compose(None, "漢字", None);
+    replace(&mut pair.pages[0], [(0, 6), (0, 6)], "相手");
+    pair.settle();
+    let page = &mut pair.pages[1];
+    assert_eq!(page.text(), "あ漢字お");
+    let edit = page.unmark();
+    page.record(edit);
+    assert_eq!(page.body(), "あい相手うえ漢字お");
+
+    // 範囲の字が消えただけなら、残りを置き換える
+    pair.settle();
+    let page = &mut pair.pages[1];
+    let range = page.at(0, 3)..page.at(0, 18);
+    page.select(range);
+    page.compose(None, "仮", None);
+    replace(&mut pair.pages[0], [(0, 6), (0, 12)], "");
+    pair.settle();
+    let page = &mut pair.pages[1];
+    let edit = page.unmark();
+    page.record(edit);
+    assert_eq!(page.body(), "あ仮漢字お");
+}
+
+/// 変換の途中でロックされても、打った文字は画面に残り、ロックを外せば本文に入る。
+#[test]
+fn 記録にできなかった変換は画面に残る() {
+    let mut page = page("あいう");
+    let lock = |page: &mut Page, locked| {
+        let node = HOME.node;
+        page.replica.push(Op::Lock { node, locked }).unwrap();
+    };
+    page.put_caret(0, 3);
+    page.compose(None, "かん", None);
+    lock(&mut page, true);
+    let fail = |page: &mut Page, edit: Option<Edit>| {
+        let edit = edit.unwrap();
+        sync::edit(&mut page.replica, HOME, &edit).unwrap_err();
+        page.keep(&edit);
+        assert_eq!(page.body(), "あいう");
+    };
+    let edit = page.insert(None, "漢字");
+    fail(&mut page, edit);
+    assert_eq!(page.text(), "あ漢字いう");
+    let edit = page.unmark();
+    fail(&mut page, edit);
+    // 次の変換も、取り消しも、残した文字を消さない
+    let edit = page.editor.compose(None, "か", None);
+    fail(&mut page, edit);
+    assert!(page.insert(None, "").is_none());
+    assert_eq!(page.text(), "あ漢字いう");
+    // 続けて打った文字は後ろにつながり、消すこともできる
+    let edit = page.insert(None, "仮名");
+    fail(&mut page, edit);
+    assert_eq!(page.text(), "あ漢字仮名いう");
+    let edit = page.delete(false).unwrap();
+    fail(&mut page, edit);
+    assert_eq!(page.text(), "あ漢字仮いう");
+
+    lock(&mut page, false);
+    assert!(page.compose(None, "め", None));
+    assert_eq!(page.body(), "あ漢字仮いう");
+    assert_eq!(page.text(), "あ漢字仮めいう");
+    let edit = page.unmark();
+    page.record(edit);
+    assert_eq!(page.body(), "あ漢字仮めいう");
 }
 
 /// 変わっていない段落は、組み直さない。

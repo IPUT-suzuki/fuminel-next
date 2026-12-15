@@ -5,7 +5,7 @@
 
 use std::{
     collections::VecDeque,
-    ops::{Deref, DerefMut},
+    ops::{Deref, DerefMut, Range},
 };
 
 use model::{Content, Home, Kind, NodeId, Op, OpId, Order, Part, Place};
@@ -112,9 +112,11 @@ impl Page {
 
     /// エディタの返した書き換えを記録にする。
     pub fn record(&mut self, edit: Option<Edit>) {
-        if let Some(edit) = edit {
+        let mut next = edit;
+        while let Some(edit) = next {
             let end = sync::edit(&mut self.replica, HOME, &edit).unwrap();
-            self.editor.done(&edit, end, self.replica.view().body(HOME));
+            let body = self.replica.view().body(HOME);
+            next = self.editor.done(&edit, end, body);
         }
         self.check();
     }
@@ -122,6 +124,19 @@ impl Page {
     pub fn write(&mut self, text: &str) {
         let edit = self.insert(None, text);
         self.record(edit);
+    }
+
+    /// 変換中の文字を置く。前の変換を確定したら `true` を返す。
+    pub fn compose(
+        &mut self,
+        range: Option<Range<Pos>>,
+        text: &str,
+        selected: Option<Range<usize>>,
+    ) -> bool {
+        let edit = self.editor.compose(range, text, selected);
+        let confirmed = edit.is_some();
+        self.record(edit);
+        confirmed
     }
 
     pub fn erase(&mut self, forward: bool) {

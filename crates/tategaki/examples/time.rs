@@ -69,7 +69,8 @@ fn typing(plain: &str, typesetter: Typesetter) {
         let start = Instant::now();
         let edit = editor.insert(None, "あ").unwrap();
         let end = sync::edit(&mut replica, home, &edit).unwrap();
-        editor.done(&edit, end, replica.view().body(home));
+        let more = editor.done(&edit, end, replica.view().body(home));
+        assert!(more.is_none());
         let written = start.elapsed();
         editor.caret().unwrap();
         whole.push(start.elapsed());
@@ -78,7 +79,8 @@ fn typing(plain: &str, typesetter: Typesetter) {
             // 段落が長くなりすぎないようにする
             let edit = editor.insert(None, "\n").unwrap();
             let end = sync::edit(&mut replica, home, &edit).unwrap();
-            editor.done(&edit, end, replica.view().body(home));
+            let more = editor.done(&edit, end, replica.view().body(home));
+            assert!(more.is_none());
         }
     }
     let at = |times: &mut Vec<std::time::Duration>, rate: usize| {
