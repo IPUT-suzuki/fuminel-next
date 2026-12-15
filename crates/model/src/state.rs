@@ -1,11 +1,12 @@
 use std::{
     collections::{BTreeMap, BTreeSet, HashMap, HashSet},
+    ops::Range,
     sync::Arc,
 };
 
 use crate::{
-    Batch, Content, DeviceId, Home, Kind, Last, NodeId, Op, OpId, Order, ParaId, Part, Place,
-    Version, WorkField,
+    Batch, Content, DeviceId, Home, Kind, Last, MarkKind, NodeId, Op, OpId, Order, ParaId, Part,
+    Place, Version, WorkField,
 };
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -142,6 +143,21 @@ impl State {
     pub fn paragraph(&self, para: ParaId) -> Option<&Paragraph> {
         let body = self.bodies.get(self.homes.get(&para)?)?;
         body.iter().find(|p| p.id == para).map(|p| &**p)
+    }
+
+    /// 目印が指す場所。本文の順に並べる。空なら、指していた文が本文にもう無い。
+    ///
+    /// 段落を分けると2つ以上になる。ゴミ箱にある節の中も答えるので、要れば [`Self::is_trashed`] で見る。
+    pub fn anchored(&self, anchor: OpId) -> Vec<(ParaId, Range<usize>)> {
+        let shown = self.bodies.values().flat_map(|body| body.iter());
+        let shown = shown.filter_map(|p| Some((p.id, &p.main.as_ref()?.content)));
+        shown
+            .flat_map(|(para, content)| {
+                let marks = content.marks.iter();
+                let marks = marks.filter(|mark| mark.kind == MarkKind::Anchor(anchor));
+                marks.map(move |mark| (para, mark.range.clone()))
+            })
+            .collect()
     }
 
     /// 節そのものか、上の節がゴミ箱にあるか。
@@ -350,6 +366,28 @@ impl State {
                 }
                 self.write(id, *para, *from, content, at, events)?;
             }
+            Op::Anchor { places } => {
+                let mut seen = Vec::with_capacity(places.len());
+                for (para, from, range) in places {
+                    let content = self.content(*para, *from)?.clone();
+                    if range.is_empty() || content.text.get(range.clone()).is_none() {
+                        return None;
+                    }
+                    seen.push(content);
+                }
+                for ((para, from, range), seen) in places.iter().zip(seen) {
+                    let Some(paragraph) = self.paragraph_mut(*para) else {
+                        continue;
+                    };
+                    let Paragraph { main, others, .. } = paragraph;
+                    let exact = others.iter_mut().find(|variant| variant.version == *from);
+                    if let Some(variant) = exact.or(main.as_mut()) {
+                        let content = Arc::make_mut(&mut variant.content);
+                        let fits = content.anchor(&seen, range, id);
+                        debug_assert!(fits, "範囲は上で見た");
+                    }
+                }
+            }
             Op::Split {
                 para,
                 from,
@@ -370,10 +408,22 @@ impl State {
                 next_from,
             } => {
                 let next_content = self.content(*next, *next_from)?;
-                let joined = self.content(*para, *from)?.join(next_content);
-                let landing = self.write(id, *para, *from, Arc::new(joined), at, events)?;
-                if landing == Landing::Main {
+                let joined = Arc::new(self.content(*para, *from)?.join(next_content));
+                let mut both = [*para, *next].into_iter();
+                let locked = both.find(|para| self.home(*para).is_some_and(|h| self.is_locked(h)));
+                if locked.is_none() && self.shows(*para, *from) && self.shows(*next, *next_from) {
+                    self.write(id, *para, *from, joined, at, events)?;
                     self.remove(*next, *next_from, at, events);
+                } else {
+                    // つなぐ変更は文字を足さないので、つながなくても失う文字は無い。横に残すと、
+                    // それを選んだときに `next` の文字が二重になる。後に続く変更のために、中身と場所を
+                    // 覚えるだけにする
+                    if !self.homes.contains_key(para) {
+                        let (home, order) = self.place_of(*para, *from)?;
+                        self.dead.insert(*para, Dead { home, order, at });
+                    }
+                    self.remember(*para, id, joined, at);
+                    events.extend(locked.map(Event::HeldByLock));
                 }
             }
             Op::Remove { para, from } => self.remove(*para, *from, at, events),
@@ -492,6 +542,12 @@ impl State {
 
     fn remember(&mut self, para: ParaId, version: Version, content: Arc<Content>, at: u64) {
         self.history.insert((para, version), (content, at));
+    }
+
+    /// その版を本文に出しているか。
+    fn shows(&self, para: ParaId, version: Version) -> bool {
+        let main = self.paragraph(para).and_then(|p| p.main.as_ref());
+        main.is_some_and(|main| main.version == version)
     }
 
     fn paragraph_mut(&mut self, para: ParaId) -> Option<&mut Paragraph> {

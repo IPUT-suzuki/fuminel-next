@@ -10,7 +10,7 @@ use model::{
 use crate::{Error, Stamp};
 
 /// 記録とまとめの形の版。形か、記録を当てる処理を変えたら上げる。
-pub(crate) const FORMAT: u8 = 1;
+pub(crate) const FORMAT: u8 = 2;
 
 /// id は、直前に書いた id と同じ記録のものなら番号だけを書く。
 pub(crate) struct Writer {
@@ -125,6 +125,10 @@ impl Writer {
             MarkKind::Ruby(reading) => {
                 self.byte(2);
                 self.text(reading);
+            }
+            MarkKind::Anchor(id) => {
+                self.byte(3);
+                self.id(*id);
             }
         }
     }
@@ -317,6 +321,15 @@ impl Writer {
                 self.id(para.0);
                 self.id(*version);
             }
+            Op::Anchor { places } => {
+                self.byte(20);
+                self.size(places.len());
+                for (para, from, range) in places {
+                    self.id(para.0);
+                    self.id(*from);
+                    self.range(range);
+                }
+            }
         }
     }
 
@@ -506,6 +519,7 @@ impl<'a> Reader<'a> {
             0 => MarkKind::Emphasis,
             1 => MarkKind::Upright,
             2 => MarkKind::Ruby(self.text()?),
+            3 => MarkKind::Anchor(self.id()?),
             _ => return Err(Error::Malformed),
         };
         Ok(Mark { range, kind })
@@ -635,6 +649,9 @@ impl<'a> Reader<'a> {
             19 => Op::PurgeText {
                 para: self.para()?,
                 version: self.id()?,
+            },
+            20 => Op::Anchor {
+                places: self.list(|r| Ok((r.para()?, r.id()?, r.range()?)))?,
             },
             _ => return Err(Error::Malformed),
         })

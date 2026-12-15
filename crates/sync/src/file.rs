@@ -65,6 +65,13 @@ pub(crate) fn frames(bytes: &[u8]) -> Result<(Vec<&[u8]>, usize), Error> {
     Ok((found, at))
 }
 
+/// 正しく読めた所までの長さ。電源が落ちて切れた最後の1回分は含めない。
+///
+/// ファイルはこの長さに切ってから足す。途中が壊れていたらエラーを返す。
+pub fn readable(file: &[u8]) -> Result<usize, Error> {
+    frames(file).map(|(_, size)| size)
+}
+
 /// ファイルに足す、1つずつの出来事。
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Entry {

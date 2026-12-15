@@ -11,8 +11,8 @@ mod record;
 mod replica;
 mod snapshot;
 
-pub use edit::{Author, Pos, append_paragraph, replace};
-pub use file::Damaged;
+pub use edit::{Author, Pos, anchor, append_paragraph, edit, replace};
+pub use file::{Damaged, readable};
 pub use message::{Blob, ToDevice, ToServer, Upload};
 pub use pack::{CRYPTO_OVERHEAD, PADDING, sealed_size};
 pub use record::{Record, Sealed, Stamp};

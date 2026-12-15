@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="ja">
+  <meta charset="utf-8" />
+  <link rel="icon" href="data:," />
+  <title>保存の試験</title>
+  <script type="module">
+    import init, * as app from './harness.js'
+    const query = new URLSearchParams(location.search)
+    await init()
+    const start = performance.now()
+    app.open(query.get('worker') ?? './worker.js', query.get('work') ?? 'work', () => {
+      // 開くのにかかった時間
+      window.took ??= performance.now() - start
+      window.changed?.()
+    })
+    window.app = app
+  </script>
+</html>

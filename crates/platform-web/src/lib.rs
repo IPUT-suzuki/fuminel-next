@@ -1,0 +1,20 @@
+//! 端末の機能の窓口の Web 版。
+//!
+//! 画面は [`Session`] で作品を開く。保存は別の wasm（`storage-worker`）が裏で行い、
+//! 同じ作品を書けるタブを1つに限る。どちらも画面の技術には依存しない。
+
+pub mod slots;
+
+#[cfg(target_family = "wasm")]
+mod browser;
+#[cfg(target_family = "wasm")]
+mod client;
+#[cfg(target_family = "wasm")]
+mod message;
+#[cfg(target_family = "wasm")]
+mod session;
+#[cfg(target_family = "wasm")]
+pub mod worker;
+
+#[cfg(target_family = "wasm")]
+pub use session::Session;

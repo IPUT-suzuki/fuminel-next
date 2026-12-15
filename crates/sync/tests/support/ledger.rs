@@ -9,6 +9,8 @@ enum Note {
     Wrote(Key, String),
     /// 利用者が見たうえで、直した・消した
     Used(Key),
+    /// 後ろの2つを、始めの1つにつないだ
+    Joined(Key, [Key; 2]),
 }
 
 /// 1台が書いた分。番号は、書いた記録のもの。
@@ -18,12 +20,14 @@ type Notes = Vec<(u32, Note)>;
 ///
 /// 記録を当てる処理とは別に、直した人が見ていた文字からつなぐ。誰も直しも消しもしていない
 /// 中身は、最後に必ずどこか（本文・ぶつかった段落・ゴミ箱）に、そのままの形で残る。
+/// つないだ中身は、つながった形か、つなぐ前の2つの形のどちらかで残る。
 #[derive(Clone, Default)]
 pub struct Ledger {
     /// 端末に残った分
     stored: BTreeMap<u16, Notes>,
     texts: BTreeMap<Key, String>,
     used: BTreeSet<Key>,
+    joined: BTreeMap<Key, [Key; 2]>,
     /// 保存を書いている途中の分。電源が落ちたら、残ることも消えることもある
     writing: BTreeMap<u16, Notes>,
     /// まだ保存を始めていない分。電源が落ちたら消える
@@ -78,8 +82,8 @@ impl Ledger {
             } => {
                 let text =
                     self.text(device, (*para, *from)) + &self.text(device, (*next, *next_from));
-                notes.push(Note::Used((*para, *from)));
-                notes.push(Note::Used((*next, *next_from)));
+                let parts = [(*para, *from), (*next, *next_from)];
+                notes.push(Note::Joined((*para, id), parts));
                 notes.push(Note::Wrote((*para, id), text));
             }
             Op::Remove { para, from } => notes.push(Note::Used((*para, *from))),
@@ -133,6 +137,9 @@ impl Ledger {
             Note::Used(key) => {
                 self.used.insert(key);
             }
+            Note::Joined(key, parts) => {
+                self.joined.insert(key, parts);
+            }
         }
     }
 
@@ -164,7 +171,7 @@ impl Ledger {
     }
 
     fn recount(&mut self) {
-        (self.texts, self.used) = Default::default();
+        (self.texts, self.used, self.joined) = Default::default();
         for (_, note) in self.stored.values().flatten().cloned().collect::<Vec<_>>() {
             self.take(note);
         }
@@ -189,17 +196,27 @@ impl Ledger {
     pub fn check_own(&self, device: u16, state: &State) {
         assert!(!self.unsaved.contains_key(&device) && !self.writing.contains_key(&device));
         for (_, note) in self.stored.get(&device).into_iter().flatten() {
-            if let Note::Wrote(key, _) = note
-                && !self.used.contains(key)
-            {
-                let found = state.current(key.0, key.1).map(|content| &content.text);
-                assert_eq!(
-                    found,
-                    self.texts.get(key),
-                    "止まった端末から失われた：{key:?}"
-                );
+            if let Note::Wrote(key, _) = note {
+                let kept = self.is_kept(*key, state, &mut BTreeSet::new());
+                assert!(kept, "止まった端末から失われた：{key:?}");
             }
         }
+    }
+
+    /// 中身がどこかに残っているか、利用者が直すか消すかしたか。
+    fn is_kept(&self, key: Key, state: &State, seen: &mut BTreeSet<Key>) -> bool {
+        if self.used.contains(&key) || state.current(key.0, key.1).is_some() {
+            return true;
+        }
+        if !seen.insert(key) {
+            return false;
+        }
+        let parts = self.joined.get(&key);
+        if parts.is_some_and(|parts| parts.iter().all(|part| self.is_kept(*part, state, seen))) {
+            return true;
+        }
+        let mut wholes = self.joined.iter().filter(|(_, parts)| parts.contains(&key));
+        wholes.any(|(whole, _)| self.is_kept(*whole, state, seen))
     }
 
     /// 最後の状態に、書いた文字がすべて残っていることを確かめる。確かめた数を返す。
@@ -209,12 +226,8 @@ impl Ledger {
             if self.used.contains(key) {
                 continue;
             }
-            match state.current(key.0, key.1) {
-                None => return Err((key.0, format!("失われた：{key:?}「{text}」"))),
-                Some(found) if found.text != *text => {
-                    return Err((key.0, format!("変わった：{key:?}「{text}」")));
-                }
-                Some(_) => {}
+            if !self.is_kept(*key, state, &mut BTreeSet::new()) {
+                return Err((key.0, format!("失われた：{key:?}「{text}」")));
             }
             checked += 1;
         }

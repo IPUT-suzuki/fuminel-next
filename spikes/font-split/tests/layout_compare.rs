@@ -68,9 +68,7 @@ struct Laid {
 
 fn shapes(font: Vec<u8>, metrics: Metrics, source: &str) -> Vec<Shape> {
     let mut typesetter = Typesetter::new(font, metrics).expect("フォントを読める");
-    let document = parse(source);
-    document
-        .paragraphs()
+    parse(source)
         .iter()
         .map(|paragraph| {
             let layout = match typesetter.layout(paragraph) {
@@ -78,7 +76,7 @@ fn shapes(font: Vec<u8>, metrics: Metrics, source: &str) -> Vec<Shape> {
                 Err(error) => return Shape::Failed(format!("{error:?}")),
             };
             let mut carets = Vec::new();
-            let text = paragraph.text();
+            let text = &paragraph.text;
             for (byte, _) in text.char_indices().chain([(text.len(), ' ')]) {
                 let span = layout.caret(byte, Affinity::Downstream);
                 carets.push((span.line, span.start.to_bits()));

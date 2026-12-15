@@ -134,10 +134,9 @@ impl SplitView {
             vertical: true,
         };
         let mut typesetter = Typesetter::new(font_bytes, metrics).expect("フォントを読める");
-        let document = parse(SAMPLE);
         let (mut layouts, mut starts, mut at) = (Vec::new(), Vec::new(), 0.);
-        for paragraph in document.paragraphs() {
-            let layout = typesetter.layout(paragraph).expect("組める");
+        for paragraph in parse(SAMPLE) {
+            let layout = typesetter.layout(&paragraph).expect("組める");
             starts.push(at);
             at += layout.line_count() as f32 * LINE_PITCH;
             layouts.push(layout);
