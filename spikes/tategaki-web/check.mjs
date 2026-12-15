@@ -335,6 +335,45 @@ await check('ブラウザがクリップボードへの書き込みを断って�
   }
 })
 
+// 本文の中の word の最初の文字を2回押し、選ばれた文字を返す
+const doubleClick = async ({ tab, read }, word) => {
+  await tab.mouse.click(1049, 300)
+  await tab.keyboard.press('Control+Home')
+  const { text } = await read()
+  const steps = [...text.slice(0, text.indexOf(word))].length
+  for (let i = 0; i < steps; i++) await tab.keyboard.press('ArrowDown')
+  const { caretX, caretY } = await read()
+  await tab.mouse.dblclick(caretX, caretY + 6)
+  return (await read()).selected
+}
+
+await check('2回押すと単語を選ぶ：ブラウザの単語区切り（Intl.Segmenter）', async () => {
+  const handle = await openAnother(`http://127.0.0.1:${server.address().port}/`)
+  try {
+    for (const word of ['吾輩', 'は', '猫', '名前']) assert.equal(await doubleClick(handle, word), word)
+    const words = await handle.tab.evaluate(() => window.tategaki.browser_words('吾輩は猫である。𠮷野家で、Rust を3.5杯。'))
+    assert.deepEqual(handle.errors, [])
+    return words
+  } finally {
+    await handle.other.close()
+  }
+})
+
+await check('2回押すと単語を選ぶ：Intl.Segmenter が無いブラウザ', async () => {
+  const handle = await openAnother(`http://127.0.0.1:${server.address().port}/`, () => {
+    delete Intl.Segmenter
+  })
+  try {
+    assert.equal(await handle.tab.evaluate(() => window.tategaki.browser_words('吾輩')), undefined)
+    for (const word of ['吾輩', 'は', '猫', '名前']) assert.equal(await doubleClick(handle, word), word)
+    const rest = await doubleClick(handle, 'である')
+    assert.deepEqual(handle.errors, [])
+    return `「である」を押すと「${rest}」`
+  } finally {
+    await handle.other.close()
+  }
+})
+
 const summary = (values) => {
   const sorted = [...values].sort((a, b) => a - b)
   const at = (rate) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * rate))].toFixed(1)

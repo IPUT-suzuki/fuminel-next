@@ -2703,7 +2703,7 @@ dependencies = [
 [[package]]
 name = "jlreq"
 version = "0.1.0"
-source = "git+https://github.com/IPUT-suzuki/fuminel-jlreq?rev=d225a50ea005d294904ef89cbbf558e87341eb5f#d225a50ea005d294904ef89cbbf558e87341eb5f"
+source = "git+https://github.com/IPUT-suzuki/fuminel-jlreq?rev=6403fd5d2cfdd456a8e46a6451cac6a9523fd87d#6403fd5d2cfdd456a8e46a6451cac6a9523fd87d"
 dependencies = [
  "harfrust 0.13.3",
  "icu_segmenter",
@@ -2714,7 +2714,7 @@ dependencies = [
 [[package]]
 name = "jlreq-core"
 version = "0.1.0"
-source = "git+https://github.com/IPUT-suzuki/fuminel-jlreq?rev=d225a50ea005d294904ef89cbbf558e87341eb5f#d225a50ea005d294904ef89cbbf558e87341eb5f"
+source = "git+https://github.com/IPUT-suzuki/fuminel-jlreq?rev=6403fd5d2cfdd456a8e46a6451cac6a9523fd87d#6403fd5d2cfdd456a8e46a6451cac6a9523fd87d"
 
 [[package]]
 name = "jni-sys"
