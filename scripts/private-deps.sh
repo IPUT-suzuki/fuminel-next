@@ -5,7 +5,8 @@
 set -euo pipefail
 umask 077
 mkdir -p ~/.ssh
-curl -fsS https://api.github.com/meta | jq -r '.ssh_keys[] | "github.com \(.)"' > ~/.ssh/known_hosts
+# GitHub の公開鍵。https://api.github.com/meta の ssh_keys と同じ。毎回取ると、回数の制限で失敗することがある
+echo 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' > ~/.ssh/known_hosts
 
 add() {
   local repo=$1 key=$2
