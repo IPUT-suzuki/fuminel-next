@@ -1,0 +1,11 @@
+{
+  "name": "web-check",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "check": "node check.mjs",
+    "bench": "node bench.mjs",
+    "photo": "node photo.mjs"
+  },
+  "devDependencies": { "playwright": "1.65.1" }
+}

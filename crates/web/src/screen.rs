@@ -1,0 +1,831 @@
+//! 書く画面。上の帯、知らせ、本文、窓を並べ、作品の状態の変化を映す。
+
+use std::time::Duration;
+
+use app::{Access, Problem, StorageError};
+use editor_view::{EditorEvent, EditorView, Mode};
+use gpui::{
+    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FontWeight,
+    InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, ParentElement as _, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
+    actions, div, prelude::FluentBuilder as _, px,
+};
+use js_sys::Function;
+use platform_web::Closing;
+use ui::{Icon, InputEvent, InputState};
+use wasm_bindgen::JsValue;
+
+use crate::{
+    book::Book,
+    messages,
+    settings::{SIZES, Settings},
+};
+
+actions!(screen, [Save]);
+
+pub fn key_bindings() -> Vec<KeyBinding> {
+    // ブラウザの「ページを保存」を出さずに、すぐ保存する
+    vec![
+        KeyBinding::new("ctrl-s", Save, None),
+        KeyBinding::new("cmd-s", Save, None),
+    ]
+}
+
+const UNTITLED: &str = "無題の作品";
+
+/// 打ち続けている間は「保存しています」のままにして、ちらつかせない。
+const SETTLED: Duration = Duration::from_millis(400);
+/// 編集を渡した相手がすぐ閉じると、書く権利が戻ってくる。それを待つ時間。
+const RETURNING: Duration = Duration::from_millis(800);
+const TOAST: Duration = Duration::from_secs(6);
+
+/// 保存できなくなったときの窓で、押したこと。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Rescue {
+    Asking,
+    CopyFailed,
+    Copied,
+    /// コピーする前に「開き直す」を押した
+    Confirming,
+}
+
+#[derive(Clone, Copy)]
+enum Answer {
+    Copy,
+    /// 「開き直す」と出し、保存できていない文を捨ててよいか確かめる
+    Ask,
+    Reopen,
+    Back,
+    Discard,
+}
+
+struct Dialog {
+    title: &'static str,
+    text: &'static str,
+    note: Option<&'static str>,
+    buttons: &'static [Answer],
+}
+
+/// 直している途中の題名。
+struct TitleField {
+    input: Entity<InputState>,
+    /// 直し始める前の題名。取りやめたら、ここに戻す
+    before: String,
+    /// 確定したが、まだ書けていない
+    confirmed: bool,
+    _events: Subscription,
+}
+
+pub struct Screen {
+    book: Book,
+    editor: Entity<EditorView>,
+    settings: Settings,
+    /// 作品を開けるか、開けないと分かったら1度だけ呼ぶ
+    ready: Option<Function>,
+    opened: bool,
+    menu_open: bool,
+    title: Option<TitleField>,
+    /// 画面に「保存済み」と出しているか
+    saved: bool,
+    settling: Option<Task<()>>,
+    returning: Option<Task<()>>,
+    toast: Option<(SharedString, Task<()>)>,
+    rescue: Rescue,
+    /// 保存できていない文を捨ててよいと決めた
+    leaving: bool,
+    /// ブラウザに、データを消さないよう頼んだ
+    kept: bool,
+    _edited: Subscription,
+}
+
+impl Screen {
+    pub fn new(
+        font: Vec<u8>,
+        ready: Function,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let settings = Settings::load();
+        ui::set_dark(settings.dark, cx);
+        let changed = Self::from_outside(window, cx, |screen, (), window, cx| {
+            screen.on_work_changed(window, cx);
+        });
+        let closing = Self::from_outside(window, cx, Self::on_closing);
+        let book = Book::open(move || changed(()), closing);
+        let manuscript = book.clone();
+        let editor = cx.new(|cx| EditorView::new(font, manuscript, settings.style(), cx));
+        let edited = cx.subscribe_in(&editor, window, Self::on_editor_event);
+        editor.update(cx, |editor, cx| editor.focus(window, cx));
+        // 保存の機能が無いブラウザでは、開く前に分かる
+        cx.on_next_frame(window, Self::on_work_changed);
+        Self {
+            book,
+            editor,
+            settings,
+            ready: Some(ready),
+            opened: false,
+            menu_open: false,
+            title: None,
+            saved: true,
+            settling: None,
+            returning: None,
+            toast: None,
+            rescue: Rescue::Asking,
+            leaving: false,
+            kept: false,
+            _edited: edited,
+        }
+    }
+
+    /// 作品の知らせは gpui の外から届くので、画面を借りてから渡す。
+    fn from_outside<T: 'static>(
+        window: &Window,
+        cx: &Context<Self>,
+        run: fn(&mut Self, T, &mut Window, &mut Context<Self>),
+    ) -> impl Fn(T) + use<T> {
+        let (app, window, screen) = (cx.to_async(), window.window_handle(), cx.weak_entity());
+        move |value| {
+            let ran = app.update(|cx| {
+                window.update(cx, |_, window, cx| {
+                    screen.update(cx, |screen, cx| run(screen, value, window, cx))
+                })
+            });
+            let _ = ran;
+        }
+    }
+
+    /// 閉じると失う文があるか。
+    pub fn has_unsaved(&self, cx: &App) -> bool {
+        let text = self.is_at_risk() && self.rescue != Rescue::Copied;
+        self.opened && !self.leaving && (text || self.unsaved_title(cx).is_some())
+    }
+
+    /// 画面にある本文が、端末に残っていないか。
+    fn is_at_risk(&self) -> bool {
+        let lost = matches!(
+            self.book.problem(),
+            Some(Problem::Stopped(StorageError::Gone | StorageError::Data(_)))
+        );
+        lost || !self.book.is_saved()
+    }
+
+    // --- 作品の変化 ---
+
+    /// もうすぐ書けなくなるので、打ちかけの文字を入れる。
+    fn on_closing(&mut self, reason: Closing, window: &mut Window, cx: &mut Context<Self>) {
+        if reason == Closing::HandingOver {
+            self.editor
+                .update(cx, |editor, cx| editor.take_in(window, cx));
+        }
+        // 移せずに戻ることも、隠れただけのこともあるので、欄は閉じない
+        if let Some(title) = self.unsaved_title(cx)
+            && self.book.set_title(title)
+        {
+            self.settle(cx);
+            cx.notify();
+        }
+    }
+
+    fn on_work_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let access = self.book.access();
+        if self.book.is_opened() {
+            let mode = self.editor.read(cx).mode();
+            let next = match access {
+                Access::Writing => Mode::Writable,
+                Access::HandingOver => Mode::Waiting,
+                Access::ReadOnly if mode != Mode::ReadOnly => Mode::Waiting,
+                _ => Mode::ReadOnly,
+            };
+            if !self.opened || (mode != Mode::Writable && next == Mode::Writable) {
+                self.book.find_scene();
+            }
+            let first = !std::mem::replace(&mut self.opened, true);
+            self.editor.update(cx, |editor, cx| {
+                if first {
+                    editor.open(cx);
+                } else if mode != next && next == Mode::Writable {
+                    editor.refresh(cx);
+                }
+                editor.set_mode(next, window, cx);
+            });
+            self.returning = (next == Mode::Waiting).then(|| self.give_up_later(window, cx));
+            self.sort_title(window, cx);
+        }
+        if let Some(ready) = self
+            .ready
+            .take_if(|_| self.opened || access == Access::Stopped)
+        {
+            // 描いた画面を見せてから、読み込み中の画面を外す
+            cx.on_next_frame(window, move |_, window, cx| {
+                cx.on_next_frame(window, move |_, _, _| {
+                    let _ = ready.call0(&JsValue::NULL);
+                });
+                cx.notify();
+            });
+        }
+        if self.book.has_written() && !self.kept && self.book.is_saved() {
+            self.kept = true;
+            platform_web::keep_data();
+        }
+        self.settle(cx);
+        cx.notify();
+    }
+
+    /// 書く権利が戻ってこなければ、読むだけにする。
+    fn give_up_later(&self, window: &mut Window, cx: &mut Context<Self>) -> Task<()> {
+        cx.spawn_in(window, async move |screen, cx| {
+            cx.background_executor().timer(RETURNING).await;
+            screen
+                .update_in(cx, |screen, window, cx| {
+                    if screen.book.access() == Access::ReadOnly {
+                        screen.editor.update(cx, |editor, cx| {
+                            editor.set_mode(Mode::ReadOnly, window, cx);
+                        });
+                        screen.sort_title(window, cx);
+                        cx.notify();
+                    }
+                })
+                .ok();
+        })
+    }
+
+    fn settle(&mut self, cx: &mut Context<Self>) {
+        if !self.book.is_saved() {
+            self.saved = false;
+            self.settling = None;
+        } else if !self.saved && self.settling.is_none() {
+            self.settling = Some(cx.spawn(async move |screen, cx| {
+                cx.background_executor().timer(SETTLED).await;
+                screen
+                    .update(cx, |screen, cx| {
+                        screen.settling = None;
+                        screen.saved = screen.book.is_saved();
+                        cx.notify();
+                    })
+                    .ok();
+            }));
+        }
+    }
+
+    fn on_editor_event(
+        &mut self,
+        _: &Entity<EditorView>,
+        event: &EditorEvent,
+        _: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            EditorEvent::Edited => {
+                self.settle(cx);
+                cx.notify();
+            }
+            EditorEvent::CopyFailed => self.toast(
+                "コピーできませんでした。本文はそのままです。もう一度お試しください。",
+                cx,
+            ),
+        }
+    }
+
+    fn toast(&mut self, text: &'static str, cx: &mut Context<Self>) {
+        let hide = cx.spawn(async move |screen, cx| {
+            cx.background_executor().timer(TOAST).await;
+            screen
+                .update(cx, |screen, cx| {
+                    screen.toast = None;
+                    cx.notify();
+                })
+                .ok();
+        });
+        self.toast = Some((text.into(), hide));
+        cx.notify();
+    }
+
+    // --- 操作 ---
+
+    fn focus_editor(&self, window: &mut Window, cx: &mut App) {
+        let focus = gpui::Focusable::focus_handle(self.editor.read(cx), cx);
+        window.focus(&focus, cx);
+    }
+
+    fn change_settings(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
+        change(&mut self.settings);
+        self.settings.save();
+        if ui::palette(cx).dark != self.settings.dark {
+            ui::set_dark(self.settings.dark, cx);
+        }
+        let style = self.settings.style();
+        self.editor
+            .update(cx, |editor, cx| editor.set_style(style, cx));
+        cx.notify();
+    }
+
+    fn edit_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.editor.read(cx).mode() != Mode::Writable || self.title.is_some() {
+            return;
+        }
+        let before = self.book.title();
+        let input = cx.new(|cx| {
+            let mut input = InputState::new(window, cx).placeholder(UNTITLED);
+            input.set_value(before.clone(), window, cx);
+            input
+        });
+        input.update(cx, |input, cx| input.focus(window, cx));
+        let events = cx.subscribe_in(
+            &input,
+            window,
+            |screen, input, event, window, cx| match event {
+                // 変換を確定する Enter では終えない
+                InputEvent::PressEnter { .. } if input.read(cx).is_composing() => {}
+                InputEvent::PressEnter { .. } => {
+                    if screen.finish_title(cx) {
+                        screen.focus_editor(window, cx);
+                    }
+                }
+                InputEvent::Blur => {
+                    screen.finish_title(cx);
+                }
+                InputEvent::Change | InputEvent::Focus => {}
+            },
+        );
+        self.title = Some(TitleField {
+            input,
+            before,
+            confirmed: false,
+            _events: events,
+        });
+        cx.notify();
+    }
+
+    /// 題名の欄にある、まだ作品に入れていない題名。
+    fn unsaved_title(&self, cx: &App) -> Option<String> {
+        let value = self.title.as_ref()?.input.read(cx).value();
+        let title = value.trim();
+        (title != self.book.title()).then(|| title.to_owned())
+    }
+
+    /// 題名を確定して、欄を閉じる。今は書けなければ、欄を残して偽を返す。
+    fn finish_title(&mut self, cx: &mut Context<Self>) -> bool {
+        let title = self.unsaved_title(cx);
+        let written = title.is_none_or(|title| self.book.set_title(title));
+        if written {
+            self.title = None;
+            self.settle(cx);
+        } else if let Some(field) = &mut self.title {
+            field.confirmed = true;
+        }
+        cx.notify();
+        written
+    }
+
+    fn cancel_title(&mut self, cx: &mut Context<Self>) {
+        // 途中で入れた題名があれば戻す。書けない間なら、入れた題名のまま残る
+        if let Some(field) = self.title.take()
+            && field.before != self.book.title()
+            && self.book.set_title(field.before)
+        {
+            self.settle(cx);
+        }
+        cx.notify();
+    }
+
+    /// 書けるかどうかが変わったので、開いたままの題名の欄を片付ける。
+    fn sort_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(field) = &self.title else {
+            return;
+        };
+        let done = match self.editor.read(cx).mode() {
+            Mode::Writable => field.confirmed,
+            Mode::Waiting => false,
+            Mode::ReadOnly => self.unsaved_title(cx).is_none(),
+        };
+        let focus = gpui::Focusable::focus_handle(field.input.read(cx), cx);
+        let focused = focus.is_focused(window);
+        if done && self.finish_title(cx) && focused {
+            self.focus_editor(window, cx);
+        }
+    }
+
+    fn copy_all(&mut self, cx: &mut Context<Self>) {
+        let text = self.editor.read(cx).text();
+        let written = cx.write_to_clipboard_async(ClipboardItem::new_string(text));
+        cx.spawn(async move |screen, cx| {
+            let copied = written.await.is_ok();
+            screen
+                .update(cx, |screen, cx| {
+                    screen.rescue = if copied {
+                        Rescue::Copied
+                    } else {
+                        Rescue::CopyFailed
+                    };
+                    cx.notify();
+                })
+                .ok();
+        })
+        .detach();
+    }
+
+    // --- 描く ---
+
+    fn render_title(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        if let Some(TitleField { input, .. }) = &self.title {
+            return div()
+                .id("title-field")
+                .flex_1()
+                .max_w(px(360.))
+                .on_key_down(cx.listener(|screen, event: &KeyDownEvent, window, cx| {
+                    match event.keystroke.key.as_str() {
+                        // 確定の Enter を、そのまま本文の改行にしない
+                        "enter" => cx.stop_propagation(),
+                        "escape" => {
+                            cx.stop_propagation();
+                            screen.cancel_title(cx);
+                            screen.focus_editor(window, cx);
+                        }
+                        _ => {}
+                    }
+                }))
+                .child(ui::field(input, window, cx).text_size(ui::TITLE))
+                .into_any_element();
+        }
+        let title = self.book.title();
+        let text = if title.is_empty() {
+            UNTITLED.to_owned()
+        } else {
+            title
+        };
+        ui::button("title", window, cx)
+            .flex_shrink(1.)
+            .min_w_0()
+            .px(px(8.))
+            .tooltip(ui::hint("題名を直す"))
+            .on_click(cx.listener(|screen, _, window, cx| screen.edit_title(window, cx)))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(ui::BODY)
+                    .text_size(ui::TITLE)
+                    .child(text),
+            )
+            .into_any_element()
+    }
+
+    fn status(&self, cx: &App) -> Option<(&'static str, bool)> {
+        if !self.opened {
+            return None;
+        }
+        Some(match (self.editor.read(cx).mode(), self.book.problem()) {
+            (_, Some(Problem::Save(_) | Problem::Stopped(_))) => ("保存できていません", true),
+            (Mode::ReadOnly, _) => ("読むだけ", false),
+            _ if self.saved => ("保存済み", false),
+            _ => ("保存しています", false),
+        })
+    }
+
+    fn render_bar(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = ui::palette(cx).clone();
+        let wide = !ui::is_narrow(window);
+        let editor = self.editor.read(cx);
+        let count = format!("{}字", with_commas(editor.character_count()));
+        let (can_undo, can_redo) = (editor.can_undo(), editor.can_redo());
+        // 狭い画面で題名を直す間は、欄に場所をゆずる
+        let roomy = wide || self.title.is_none();
+        let status = self.status(cx).filter(|_| roomy);
+        let undo = ui::button("undo", window, cx)
+            .disabled(!can_undo)
+            .tooltip(ui::hint("元に戻す（Ctrl+Z）"))
+            .on_click(cx.listener(|screen, _, window, cx| {
+                screen
+                    .editor
+                    .update(cx, |editor, cx| editor.undo(window, cx));
+                screen.focus_editor(window, cx);
+            }))
+            .child(Icon::Undo.draw(colors.text))
+            .when(wide, |this| this.child("元に戻す"));
+        let redo = ui::button("redo", window, cx)
+            .disabled(!can_redo)
+            .tooltip(ui::hint("やり直す（Ctrl+Y）"))
+            .on_click(cx.listener(|screen, _, window, cx| {
+                screen
+                    .editor
+                    .update(cx, |editor, cx| editor.redo(window, cx));
+                screen.focus_editor(window, cx);
+            }))
+            .child(Icon::Redo.draw(colors.text))
+            .when(wide, |this| this.child("やり直す"));
+        div()
+            .flex_none()
+            .h(px(48.))
+            .flex()
+            .items_center()
+            .when(wide, |this| this.gap(px(4.)))
+            .pl(px(8.))
+            .pr(px(12.))
+            .border_b_1()
+            .border_color(colors.line)
+            .child(self.render_title(window, cx))
+            .when(roomy, |this| this.child(div().flex_1()))
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .gap(px(12.))
+                    .mx(px(if wide { 10. } else { 4. }))
+                    .text_color(colors.muted)
+                    .when(wide, |this| this.child(count))
+                    .when_some(status, |this, (text, bad)| {
+                        this.child(
+                            // 保存のたびに題名と字数が動かないよう、「保存しています」の幅を空けておく
+                            div()
+                                .min_w(ui::TEXT * 7.)
+                                .when(!wide, |this| this.text_right())
+                                .when(bad, |this| this.text_color(colors.danger))
+                                .child(text),
+                        )
+                    }),
+            )
+            .when(roomy, |this| this.child(undo).child(redo))
+            .child(self.render_view_menu(window, cx))
+    }
+
+    fn render_view_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let color = ui::palette(cx).text;
+        let trigger = ui::button("view", window, cx)
+            .child(Icon::View.draw(color))
+            .child("表示");
+        let screen = cx.weak_entity();
+        let opened = screen.clone();
+        let settings = self.settings;
+        ui::Popover::new("view-menu")
+            .anchor(gpui::Anchor::TopRight)
+            .offset(px(4.))
+            .open(self.menu_open)
+            .on_open_change(move |open, window, cx| {
+                let open = *open;
+                let changed = opened.update(cx, |screen, cx| {
+                    screen.menu_open = open;
+                    cx.notify();
+                    if !open {
+                        screen.focus_editor(window, cx);
+                    }
+                });
+                let _ = changed;
+            })
+            .trigger(trigger)
+            .content(move |_, window, cx| {
+                let choose = |change: fn(&mut Settings, u8)| {
+                    let screen = screen.clone();
+                    move |value: u8, _: &mut Window, cx: &mut App| {
+                        let _ = screen.update(cx, |screen, cx| {
+                            screen.change_settings(|settings| change(settings, value), cx);
+                        });
+                    }
+                };
+                let direction = ui::segments(
+                    "direction",
+                    &[(1, "縦書き"), (0, "横書き")],
+                    u8::from(settings.vertical),
+                    choose(|settings, value| settings.vertical = value == 1),
+                    window,
+                    cx,
+                );
+                let size = ui::segments(
+                    "size",
+                    &SIZES,
+                    settings.size,
+                    choose(|settings, value| settings.size = value),
+                    window,
+                    cx,
+                );
+                let theme = ui::segments(
+                    "theme",
+                    &[(0, "明るい"), (1, "暗い")],
+                    u8::from(settings.dark),
+                    choose(|settings, value| settings.dark = value == 1),
+                    window,
+                    cx,
+                );
+                let muted = ui::palette(cx).muted;
+                let group = |label: &'static str, choices: AnyElement| {
+                    div()
+                        .child(div().mb(px(4.)).text_color(muted).child(label))
+                        .child(choices)
+                };
+                ui::menu(cx)
+                    .w(px(248.))
+                    .flex()
+                    .flex_col()
+                    .gap(px(12.))
+                    .child(group("書く向き", direction.into_any_element()))
+                    .child(group("文字の大きさ", size.into_any_element()))
+                    .child(group("明るさ", theme.into_any_element()))
+            })
+    }
+
+    fn notice(&self, cx: &App) -> Option<&'static str> {
+        if !self.opened || self.book.access() == Access::Stopped {
+            return None;
+        }
+        let problem = self.book.problem();
+        let message = problem.as_ref().and_then(messages::notice);
+        let reading = self.editor.read(cx).mode() == Mode::ReadOnly;
+        message.or(reading.then(|| match self.unsaved_title(cx) {
+            Some(_) => {
+                "別のタブで開いているので、題名を保存できていません。「このタブで書く」を押すと保存します。"
+            }
+            None => "別のタブで開いているので、ここでは読むだけです。",
+        }))
+    }
+
+    fn render_notice(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let text = self.notice(cx)?;
+        let reading = self.editor.read(cx).mode() == Mode::ReadOnly;
+        let moving = self.book.access() == Access::TakingOver;
+        let take = reading.then(|| {
+            ui::outlined("take-over", window, cx)
+                .disabled(moving)
+                .on_click(cx.listener(|screen, _, window, cx| {
+                    screen.book.take_over();
+                    screen.finish_title(cx);
+                    screen.focus_editor(window, cx);
+                    cx.notify();
+                }))
+                .child("このタブで書く")
+        });
+        Some(ui::notice(text, cx).children(take).into_any_element())
+    }
+
+    /// 今出す窓。作品を開いたことがなければ、開けない理由を出す。
+    fn dialog(&self) -> Option<Dialog> {
+        let Some(Problem::Stopped(error)) = self.book.problem() else {
+            return None;
+        };
+        let plain = |(title, text)| Dialog {
+            title,
+            text,
+            note: None,
+            buttons: &[Answer::Reopen],
+        };
+        Some(if !self.opened {
+            plain(messages::cannot_open(&error))
+        } else if !self.is_at_risk() {
+            plain((
+                "画面が止まりました",
+                "開き直すと、最後に保存した所から続けられます。止まる直前の数秒に書いた文章は、残っていないことがあります。",
+            ))
+        } else if self.rescue == Rescue::Confirming {
+            Dialog {
+                title: "コピーせずに開き直しますか",
+                text: "まだ保存できていない文章は消えます。元に戻せません。",
+                note: None,
+                // 続けて Enter を押しても文を捨てないよう、「開き直す」のあった所に「戻る」を置く
+                buttons: &[Answer::Discard, Answer::Back],
+            }
+        } else {
+            Dialog {
+                title: "保存できなくなりました",
+                text: match self.rescue {
+                    Rescue::Copied => {
+                        "全文をコピーしました。メモ帳などに貼り付けてから、開き直してください。"
+                    }
+                    _ => {
+                        "最後のほうに書いた文章が、まだ保存できていません。文章をコピーしてから、開き直してください。"
+                    }
+                },
+                note: (self.rescue == Rescue::CopyFailed)
+                    .then_some("コピーできませんでした。もう一度お試しください。"),
+                buttons: match self.rescue {
+                    Rescue::Copied => &[Answer::Copy, Answer::Reopen],
+                    _ => &[Answer::Copy, Answer::Ask],
+                },
+            }
+        })
+    }
+
+    fn answer(&mut self, answer: Answer, cx: &mut Context<Self>) {
+        match answer {
+            Answer::Copy => return self.copy_all(cx),
+            Answer::Back => self.rescue = Rescue::Asking,
+            Answer::Ask => self.rescue = Rescue::Confirming,
+            Answer::Reopen | Answer::Discard => {
+                self.leaving = true;
+                // 離れる前の確認がこの中で呼ばれても画面を見られるよう、gpui から出てから開き直す
+                cx.spawn(async move |_, _| {
+                    if let Some(window) = web_sys::window() {
+                        let _ = window.location().reload();
+                    }
+                })
+                .detach();
+            }
+        }
+        cx.notify();
+    }
+
+    fn render_dialog(&self, window: &mut Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        let dialog = self.dialog()?;
+        // 中身が替わっても、キーで選んでいる所が外れないよう、場所で名前を付ける
+        let ids = ["dialog-first", "dialog-second"];
+        let buttons = ids.into_iter().zip(dialog.buttons).map(|(id, &answer)| {
+            let (label, main) = match answer {
+                Answer::Copy => ("全文をコピー", false),
+                Answer::Discard => ("コピーせずに開き直す", false),
+                Answer::Ask | Answer::Reopen => ("開き直す", true),
+                Answer::Back => ("戻る", true),
+            };
+            let button = if main {
+                ui::filled(id, window, cx)
+            } else {
+                ui::outlined(id, window, cx)
+            };
+            button
+                .on_click(cx.listener(move |screen, _, _, cx| screen.answer(answer, cx)))
+                .child(label)
+                .into_any_element()
+        });
+        let buttons = buttons.collect();
+        let note = dialog.note.map(SharedString::from);
+        Some(ui::dialog(dialog.title, dialog.text, note, buttons, cx).into_any_element())
+    }
+
+    // --- 試験のための口 ---
+
+    pub fn text(&self, cx: &App) -> String {
+        self.editor.read(cx).text()
+    }
+
+    pub fn probe(&self, cx: &App, set: &dyn Fn(&str, JsValue)) {
+        let editor = self.editor.read(cx);
+        let probe = editor.probe();
+        set("access", format!("{:?}", self.book.access()).into());
+        set("mode", format!("{:?}", editor.mode()).into());
+        set("saved", self.book.is_saved().into());
+        set("status", self.status(cx).map(|(text, _)| text).into());
+        set("title", self.book.title().into());
+        let field = self.title.as_ref();
+        let field = field.map(|field| field.input.read(cx).value().to_string());
+        set("titleField", field.into());
+        set("count", (editor.character_count() as f64).into());
+        set("vertical", self.settings.vertical.into());
+        set("size", self.settings.size.into());
+        set("dark", self.settings.dark.into());
+        set("toast", self.toast.is_some().into());
+        set("notice", self.notice(cx).into());
+        let dialog = self.dialog();
+        set("dialog", dialog.as_ref().map(|dialog| dialog.title).into());
+        set("note", dialog.and_then(|dialog| dialog.note).into());
+        set("marks", editor.probe_marks().join("、").into());
+        set("handleMs", probe.handle.into());
+        set("editMs", probe.edit.into());
+        set("paintMs", probe.paint.into());
+        set("paints", probe.paints.into());
+        set("glyphs", (probe.glyphs as f64).into());
+        editor.probe_positions(&mut |key, value| set(key, value.into()));
+    }
+}
+
+fn with_commas(number: usize) -> String {
+    let digits = number.to_string();
+    let mut text = String::new();
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            text.push(',');
+        }
+        text.push(digit);
+    }
+    text
+}
+
+impl Render for Screen {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = ui::palette(cx).clone();
+        let toast = self.toast.as_ref().map(|(text, _)| text.clone());
+        div()
+            .relative()
+            .size_full()
+            .flex()
+            .flex_col()
+            .bg(colors.background)
+            .text_color(colors.text)
+            .font_family(ui::FONT)
+            .font_weight(FontWeight::NORMAL)
+            .text_size(ui::TEXT)
+            .on_action(cx.listener(|screen, _: &Save, _, _| screen.book.save_now()))
+            .child(self.render_bar(window, cx))
+            .children(self.render_notice(window, cx))
+            .child(div().flex_1().min_h_0().child(self.editor.clone()))
+            .when_some(toast, |this, text| {
+                this.child(
+                    div()
+                        .absolute()
+                        .bottom(px(20.))
+                        .left_0()
+                        .w_full()
+                        .px(px(16.))
+                        .flex()
+                        .justify_center()
+                        .child(ui::toast(text, cx)),
+                )
+            })
+            .children(self.render_dialog(window, cx))
+    }
+}

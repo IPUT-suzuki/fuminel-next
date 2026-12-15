@@ -1,6 +1,8 @@
 use std::time::Duration;
 
-use model::{Content, DeviceId, Home, Op, OpId, ParaId, State};
+use model::{
+    Content, DeviceId, Edit, Home, Kind, NodeId, Op, OpId, Order, ParaId, Part, Place, State,
+};
 use sync::{Pos, Replica};
 
 use crate::{ANSWER, Event, Storage, StorageError, TAKE_OVER, schedule::Schedule};
@@ -48,7 +50,7 @@ pub enum Problem {
     Save(StorageError),
     /// 編集を移せなかった
     TakeOver(StorageError),
-    /// 開く・保存する・移す頼みに、窓口が答えない。答えが届いたら消える
+    /// 開く・保存する頼みに、窓口が答えない。答えが届いたら消える
     NoAnswer,
 }
 
@@ -57,6 +59,13 @@ pub enum WriteError {
     /// 今は書けない。[`Work::access`] を見る
     NotWriting,
     Edit(sync::Error),
+}
+
+fn body(node: NodeId) -> Home {
+    Home {
+        node,
+        part: Part::Body,
+    }
 }
 
 impl<S: Storage> Work<S> {
@@ -83,6 +92,14 @@ impl<S: Storage> Work<S> {
         self.replica.as_ref().map(Replica::view)
     }
 
+    /// はじめの場面の本文。場面が無ければ `None`。
+    pub fn scene(&self) -> Option<Home> {
+        let nodes = self.view()?.nodes.iter();
+        let scenes = nodes.filter(|(_, node)| node.kind == Kind::Scene && node.trashed.is_none());
+        let first = scenes.min_by_key(|(id, node)| (&node.order, **id));
+        first.map(|(id, _)| body(*id))
+    }
+
     pub fn access(&self) -> Access {
         self.access
     }
@@ -107,6 +124,25 @@ impl<S: Storage> Work<S> {
     }
 
     // --- 書く ---
+
+    /// 場面を1つ作る。
+    pub fn create_scene(&mut self, now: Duration) -> Result<Home, WriteError> {
+        let place = Place {
+            parent: None,
+            order: Order::between(None, None, self.device),
+        };
+        let create = Op::CreateNode {
+            kind: Kind::Scene,
+            place,
+            title: String::new(),
+        };
+        Ok(body(NodeId(self.push(create, now)?)))
+    }
+
+    /// 本文のエディタが作った置き換えを書く。終わりの位置を返す。
+    pub fn edit(&mut self, home: Home, edit: &Edit, now: Duration) -> Result<Pos, WriteError> {
+        self.write(now, |replica| sync::edit(replica, home, edit))
+    }
 
     /// 本文の範囲を置き換える。終わりの位置を返す。
     pub fn replace(
@@ -166,10 +202,18 @@ impl<S: Storage> Work<S> {
         if self.answer_by.is_some_and(|by| by <= now) {
             self.answer_by = None;
             self.problem = Some(Problem::NoAnswer);
-            // 頼んだ所はもう諦めている。書けないまま待たせない
-            if self.access == Access::HandingOver {
-                self.storage.refuse();
-                self.access = Access::Writing;
+            match self.access {
+                // 頼んだ所はもう諦めている。書けないまま待たせない
+                Access::HandingOver => {
+                    self.storage.refuse();
+                    self.access = Access::Writing;
+                }
+                // もう一度頼めるようにする。遅れて移ってきたら、そのときに書けるようになる
+                Access::TakingOver => {
+                    self.access = Access::ReadOnly;
+                    self.problem = Some(Problem::TakeOver(StorageError::NoAnswer));
+                }
+                _ => {}
             }
         }
         if self.save_at().is_some_and(|due| due <= now) {

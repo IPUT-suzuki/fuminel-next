@@ -6,12 +6,21 @@ use std::{
     time::Duration,
 };
 
-use app::{StorageError, Work};
+use app::{Event, StorageError, Work};
 use model::DeviceId;
 use wasm_bindgen::{JsCast, closure::Closure};
 use web_sys::{EventTarget, VisibilityState};
 
 use crate::{browser, client::WebStorage};
+
+/// もうすぐ書けなくなる理由。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Closing {
+    /// 別のタブに編集を移す
+    HandingOver,
+    /// ページが隠れるか、離れる。戻ってくることもある
+    Leaving,
+}
 
 /// 画面が持つ、開いている1つの作品。手放すと、裏の処理も終わる。
 ///
@@ -23,6 +32,7 @@ struct Inner {
     /// 起きる約束をしている時刻のうち、一番早いもの
     waking: Cell<Option<Duration>>,
     changed: Box<dyn Fn()>,
+    closing: Box<dyn Fn(Closing)>,
     leaving: Vec<Listener>,
 }
 
@@ -31,11 +41,15 @@ impl Session {
     ///
     /// 開き終わったとき、保存が済んだとき、書けるかどうかや知らせることが変わったときに
     /// `changed` を呼ぶ。
+    ///
+    /// 別のタブに編集を移すときと、ページが隠れるか離れるときは、残りを保存する前に `closing` を
+    /// 呼ぶ。この中ではまだ [`Self::update`] で書けるので、打ちかけの文字を入れる。
     pub fn open(
         worker_url: &str,
         work: &str,
         device: DeviceId,
         changed: impl Fn() + 'static,
+        closing: impl Fn(Closing) + 'static,
     ) -> Result<Self, StorageError> {
         let storage = WebStorage::start(worker_url, work)?;
         let inner = Rc::new_cyclic(|weak: &Weak<Inner>| {
@@ -43,6 +57,9 @@ impl Session {
             let target = weak.clone();
             storage.listen(move |event| {
                 if let Some(inner) = target.upgrade() {
+                    if matches!(event, Event::Asked) {
+                        (inner.closing)(Closing::HandingOver);
+                    }
                     let now = browser::clock();
                     inner.work.borrow_mut().handle(event, now);
                     inner.wake();
@@ -53,6 +70,7 @@ impl Session {
                 work: RefCell::new(Work::new(storage, device, browser::clock())),
                 waking: Cell::new(None),
                 changed: Box::new(changed),
+                closing: Box::new(closing),
                 leaving: save_when_leaving(weak),
             }
         });
@@ -146,6 +164,7 @@ fn save_when_leaving(inner: &Weak<Inner>) -> Vec<Listener> {
 
 fn save_now(target: &Weak<Inner>) {
     if let Some(inner) = target.upgrade() {
+        (inner.closing)(Closing::Leaving);
         inner.work.borrow_mut().save_now(browser::clock());
     }
 }

@@ -1,0 +1,210 @@
+use std::f32::consts::FRAC_PI_2;
+
+use gpui::{
+    Bounds, Context, CursorStyle, ElementInputHandler, GlyphId, InteractiveElement as _,
+    IntoElement, LongPressEvent, MouseButton, MouseMoveEvent, ParentElement as _, Pixels, Render,
+    Styled as _, TextAlign, TextRun, Window, canvas, div, fill, font, px, radians,
+};
+use tategaki::{Affinity, GlyphKind};
+use web_time::Instant;
+
+use crate::{
+    keys,
+    view::{EditorView, milliseconds, report},
+};
+
+/// 何も書いていないときに、薄く出す文。
+const EMPTY: &str = "ここから書き始められます";
+
+impl EditorView {
+    fn paint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let started = Instant::now();
+        let Some(page) = self.page else {
+            return;
+        };
+        let colors = ui::palette(cx).clone();
+        let font_id = *self
+            .font
+            .get_or_insert_with(|| window.text_system().resolve_font(&font(ui::BODY)));
+
+        let selection = self.editor.selection();
+        for (start, span) in self.spans(selection) {
+            window.paint_quad(fill(page.band(start, span), colors.selection));
+        }
+        if let Some(marked) = self.editor.marked() {
+            for (start, span) in self.spans(marked) {
+                window.paint_quad(fill(page.underline(start, span), colors.text));
+            }
+        }
+
+        let (from, to) = page.visible();
+        let edges = from - page.pitch()..to + page.pitch();
+        let mut glyphs = 0;
+        for (index, start) in self.visible() {
+            let Some(layout) = report(self.editor.layout(index)) else {
+                continue;
+            };
+            for glyph in layout.glyphs() {
+                let block = start + glyph.block;
+                if !edges.contains(&block) {
+                    continue;
+                }
+                glyphs += 1;
+                let rotation = match glyph.kind {
+                    GlyphKind::Upright => 0.,
+                    GlyphKind::Rotated => FRAC_PI_2,
+                };
+                let painted = window.paint_glyph_rotated(
+                    page.to_screen(block, glyph.inline),
+                    font_id,
+                    GlyphId(glyph.id),
+                    px(glyph.size),
+                    colors.text,
+                    radians(rotation),
+                );
+                if let Err(error) = painted {
+                    log::error!("文字を描けません：{error:#}");
+                }
+            }
+        }
+
+        if self.editor.document().utf16_len() == 0 && self.can_type() {
+            self.paint_empty(window, cx);
+        }
+        self.probe.caret = None;
+        let choosing = self.editor.selection();
+        let choosing = choosing.start != choosing.end;
+        if self.focus.is_focused(window) && self.can_type() && !choosing {
+            let head = self.editor.head();
+            let index = self.editor.document().locate(head).0;
+            let shown = self.visible();
+            let start = shown.iter().find(|(shown, _)| *shown == index);
+            if let (Some(&(_, start)), Some(span)) = (start, report(self.editor.caret())) {
+                let caret = page.caret(start, span);
+                self.probe.caret = Some(caret.center());
+                window.paint_quad(fill(caret, colors.accent));
+            }
+        }
+
+        let marked = self.editor.marked();
+        let marked = marked.and_then(|marked| self.range_bounds(marked.start..marked.start));
+        self.probe.marked = marked.map(|bounds| bounds.center());
+        self.probe.glyphs = glyphs;
+        self.probe.paints += 1;
+        self.probe.paint = milliseconds(started);
+        if let Some(edited) = self.edited_at.take() {
+            self.probe.edit = milliseconds(edited);
+        }
+    }
+
+    fn paint_empty(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(page) = self.page else {
+            return;
+        };
+        let size = px(page.font_size);
+        // 縦書きでは1字ずつ縦に置く。横に寝かせる字は使っていない
+        let pieces: Vec<String> = if page.vertical {
+            EMPTY.chars().map(String::from).collect()
+        } else {
+            vec![EMPTY.to_owned()]
+        };
+        let Some(layout) = report(self.editor.layout(0)) else {
+            return;
+        };
+        let mut span = layout.caret(0, Affinity::Downstream);
+        for piece in pieces {
+            let run = TextRun {
+                len: piece.len(),
+                font: font(ui::BODY),
+                color: ui::palette(cx).muted.opacity(0.7),
+                ..TextRun::default()
+            };
+            let line = window
+                .text_system()
+                .shape_line(piece.into(), size, &[run], None);
+            let origin = page.text_box(0., span).origin;
+            if let Err(error) = line.paint(origin, size, TextAlign::Left, None, window, cx) {
+                log::error!("文字を描けません：{error:#}");
+            }
+            span.start += page.font_size;
+            span.end = span.start;
+        }
+    }
+
+    /// ドラッグは面の外に出ても続くので、面の上かどうかを問わずに受ける。
+    fn listen(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+        let view = cx.entity();
+        window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
+            if phase.bubble() && view.read(cx).is_dragging() {
+                view.update(cx, |view, cx| match event.pressed_button {
+                    Some(MouseButton::Left) => view.drag_to(event.position, window, cx),
+                    _ => view.release(cx),
+                });
+            }
+        });
+        let view = cx.entity();
+        window.on_mouse_event(move |event: &LongPressEvent, phase, window, cx| {
+            if phase.bubble() && bounds.contains(&event.start_position) {
+                view.update(cx, |view, cx| view.on_long_press(event, window, cx));
+            }
+        });
+    }
+}
+
+impl Render for EditorView {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.settle();
+        let view = cx.entity();
+        let narrow = ui::is_narrow(window);
+        let surface = canvas(
+            |_, _, _| (),
+            move |bounds, (), window, cx| {
+                let focus = view.read(cx).focus.clone();
+                let input = ElementInputHandler::new(bounds, view.clone());
+                window.handle_input(&focus, input, cx);
+                view.update(cx, |view, cx| {
+                    if view.fit(bounds, narrow) && view.shows_tools() {
+                        // 道具の帯は、前の面で置いてある
+                        cx.on_next_frame(window, |_, _, cx| cx.notify());
+                    }
+                    view.listen(bounds, window, cx);
+                    view.paint(window, cx);
+                });
+            },
+        );
+        let element = div()
+            .id("manuscript")
+            .size_full()
+            .overflow_hidden()
+            .key_context(if self.converting {
+                keys::CONVERTING
+            } else {
+                keys::CONTEXT
+            })
+            .track_focus(&self.focus)
+            .cursor(if self.style().vertical {
+                CursorStyle::IBeamCursorForVerticalLayout
+            } else {
+                CursorStyle::IBeam
+            });
+        let surface = Self::with_keys(element, cx)
+            .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_up(
+                MouseButton::Left,
+                cx.listener(|view, _, _, cx| view.release(cx)),
+            )
+            .on_mouse_up_out(
+                MouseButton::Left,
+                cx.listener(|view, _, _, cx| view.release(cx)),
+            )
+            .on_scroll(cx.listener(Self::on_scroll))
+            .child(surface.size_full());
+        // 道具は本文の外に置く。中に置くと、ルビの欄で押したキーが本文の操作にもなる
+        div()
+            .relative()
+            .size_full()
+            .overflow_hidden()
+            .child(surface)
+            .children(self.render_tools(window, cx))
+    }
+}

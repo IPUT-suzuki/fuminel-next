@@ -520,6 +520,14 @@ impl Editor {
         Ok(self.replace(Some(range), "", kind))
     }
 
+    pub fn can_undo(&self) -> bool {
+        self.history.can_undo()
+    }
+
+    pub fn can_redo(&self) -> bool {
+        self.history.can_redo()
+    }
+
     // --- 飾り ---
 
     /// 今の選択に付いている飾り。何も選んでいないときと、変換の途中は、何も付いていないとする。
@@ -994,10 +1002,25 @@ impl Editor {
 
     /// カーソルのある行が見える位置まで動かす。
     pub fn reveal_caret(&mut self, view_extent: f32) -> Result<(), LayoutError> {
+        let line = self.caret()?.line;
+        self.reveal_line(self.document.locate(self.head).0, line, view_extent)
+    }
+
+    /// `pos` のある行が見える位置まで動かす。カーソルは動かさない。
+    pub fn reveal(&mut self, pos: Pos, view_extent: f32) -> Result<(), LayoutError> {
+        let (paragraph, byte) = self.document.locate(pos);
+        let caret = self.layout(paragraph)?.caret(byte, Affinity::Downstream);
+        self.reveal_line(paragraph, caret.line, view_extent)
+    }
+
+    fn reveal_line(
+        &mut self,
+        paragraph: usize,
+        line: usize,
+        view_extent: f32,
+    ) -> Result<(), LayoutError> {
         let pitch = self.metrics().line_pitch;
-        let caret = self.caret()?;
-        let paragraph = self.document.locate(self.head).0;
-        let offset = caret.line as f32 * pitch;
+        let offset = line as f32 * pitch;
         if (paragraph, offset) < (self.top.0, self.top.1) {
             self.top = (paragraph, offset);
             return Ok(());
@@ -1021,13 +1044,19 @@ impl Editor {
         Ok(())
     }
 
+    /// 表示の先頭より前の `block`（負の値）なら、前の行を探す。
     pub fn hit(&mut self, block: f32, inline: f32) -> Result<(Pos, Affinity), LayoutError> {
         let pitch = self.metrics().line_pitch;
-        let (paragraph, start) = self
-            .visible(block.max(0.) + 1.)?
-            .into_iter()
-            .rfind(|(_, start)| *start <= block.max(0.))
-            .unwrap_or((self.top.0, -self.top.1));
+        let (mut paragraph, offset) = self.top;
+        let mut start = -offset;
+        while block < start && paragraph > 0 {
+            paragraph -= 1;
+            start -= self.extent(paragraph)?;
+        }
+        while paragraph + 1 < self.layouts.len() && start + self.extent(paragraph)? <= block {
+            start += self.extent(paragraph)?;
+            paragraph += 1;
+        }
         let line = ((block - start) / pitch).floor().max(0.) as usize;
         let (byte, affinity) = self.layout(paragraph)?.hit(line, inline);
         Ok((self.document.at(paragraph, byte), affinity))

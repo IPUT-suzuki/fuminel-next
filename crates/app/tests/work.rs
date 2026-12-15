@@ -3,7 +3,7 @@
 use std::{cell::RefCell, mem, rc::Rc, time::Duration};
 
 use app::{ANSWER, Access, Event, Problem, Storage, StorageError, TAKE_OVER, Work, WriteError};
-use model::{Content, Home, Kind, NodeId, Op, Order, ParaId, Part, Place};
+use model::{Content, Edit, Home, Kind, NodeId, Op, OpId, Order, ParaId, Part, Place};
 use sync::{Pos, Save, Stored};
 
 #[derive(Default)]
@@ -395,7 +395,14 @@ fn an_answer_that_does_not_come_is_reported_until_it_comes() {
     let by = ms(40_000) + TAKE_OVER + ANSWER;
     assert_eq!(desk.work.wake_at(), Some(by));
     desk.work.tick(by);
-    assert_eq!(desk.work.problem(), Some(&Problem::NoAnswer));
+    let problem = Problem::TakeOver(StorageError::NoAnswer);
+    assert_eq!(desk.work.problem(), Some(&problem));
+    assert_eq!(desk.work.access(), Access::ReadOnly, "もう一度頼める");
+    desk.work.take_over(by);
+    assert_eq!(desk.work.access(), Access::TakingOver);
+    assert_eq!(desk.work.problem(), None);
+    desk.work.tick(by + TAKE_OVER + ANSWER);
+    // 諦めたあとで移ってきても、書ける
     desk.work.handle(opened(true, Some(&desk.file)), by);
     assert_eq!(desk.work.problem(), None);
     assert_eq!(desk.work.access(), Access::Writing);
@@ -513,4 +520,39 @@ fn random_events_never_lose_text() {
             );
         }
     }
+}
+
+#[test]
+fn the_first_scene_is_made_once_and_written_by_edits() {
+    let mut work = Work::new(Fake::default(), 1, ms(0));
+    assert_eq!(work.scene(), None);
+    assert_eq!(work.create_scene(ms(0)), Err(WriteError::NotWriting));
+    work.handle(opened(true, None), ms(0));
+    assert_eq!(work.scene(), None);
+    let home = work.create_scene(ms(0)).unwrap();
+    assert_eq!(work.scene(), Some(home));
+
+    // 段落がまだ無い場面にも書ける。エディタは、無い段落の id で指してくる
+    let nowhere = Pos {
+        para: ParaId(OpId::default()),
+        byte: 0,
+    };
+    let edit = |start, end, text: &str| Edit {
+        start,
+        end,
+        text: text.to_owned(),
+        marks: None,
+    };
+    let end = work.edit(home, &edit(nowhere, nowhere, "一\n二"), ms(10));
+    let end = end.unwrap();
+    let end = work.edit(home, &edit(end, end, "三"), ms(20)).unwrap();
+    let body = work.view().unwrap().body(home).to_vec();
+    let texts = body
+        .iter()
+        .map(|p| p.main.as_ref().unwrap().content.text.as_str());
+    assert_eq!(texts.collect::<Vec<_>>(), ["一", "二三"]);
+    assert_eq!(end.para, body[1].id);
+
+    work.create_scene(ms(30)).unwrap();
+    assert_eq!(work.scene(), Some(home), "後から作った場面に替わらない");
 }

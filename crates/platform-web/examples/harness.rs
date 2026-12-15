@@ -23,7 +23,7 @@ pub fn open(worker_url: &str, work: &str, changed: Function) -> Result<(), Strin
     let changed = move || {
         let _ = changed.call0(&JsValue::NULL);
     };
-    let session = Session::open(worker_url, work, 1, changed);
+    let session = Session::open(worker_url, work, 1, changed, |_| {});
     let session = session.map_err(|error| format!("{error:?}"))?;
     SESSION.set(Some(session));
     Ok(())

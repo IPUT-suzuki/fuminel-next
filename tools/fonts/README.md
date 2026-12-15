@@ -20,6 +20,8 @@ docker run --rm -v "$PWD/../..:/src" -w /src/tools/fonts python:3.13-slim \
   sh -c 'pip install -q -r requirements.txt && python split.py'
 ```
 
+画面の文言のフォント（`assets/fonts/noto-sans-jp-ui/`）は `.venv/bin/python ui.py` で作る。文言に使う字だけを Noto Sans JP から抜く。字が足りないと `cargo test -p ui` が失敗するので、そのときに作り直す。
+
 組版の結果（字形番号・位置・行）の比較と、核に入れる字の決まりの試験は `crates/fonts/tests/`。ブラウザでの確認は `spikes/font-split/`。
 
 ## できたファイルを commit する理由
