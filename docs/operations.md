@@ -37,7 +37,7 @@ PR を `dev` に取り込むと、Coolify が `Dockerfile` で組み立て、成
 
 ## 旧版との関係
 
-同じアドレスを、旧版（`IPUT-suzuki/Fuminel`）の `fuminel-dev`（`ambvocymo23hatgn7ujhjhpc`）と `fuminel-dev-api`（`jlqa1xuodeedoyqgwqajawmt`）が使っていた。2026-12-15 に、Auto Deploy をオフにして止めた。設定と環境変数は残してある。
+同じアドレスを、旧版（`IPUT-suzuki/Fuminel`）の `fuminel-dev`（`ambvocymo23hatgn7ujhjhpc`）と `fuminel-dev-api`（`jlqa1xuodeedoyqgwqajawmt`）が使っていた。2026-12-15 に、環境変数ごと Coolify から消した（オーナー決定）。旧版のリポジトリと Supabase は残っている。
 
 旧版を開いたことのあるブラウザは、旧版の Service Worker が古い画面を出す。`deploy/sw.js` がそれを外すので、1度開けば新しい画面に替わる。ブラウザに残った旧版の原稿（IndexedDB）には触らない。
 
@@ -45,4 +45,4 @@ PR を `dev` に取り込むと、Coolify が `Dockerfile` で組み立て、成
 
 - 前の版に戻す：Coolify のアプリの Rollback で前のイメージを選ぶ。そのあと必ず `git revert` の PR を `dev` に取り込み、ブランチとそろえる
 - すぐ止める：Coolify で `fuminel-next-dev` を Stop する
-- 旧版に戻す：`fuminel-next-dev` を Stop してから、`fuminel-dev-api`、`fuminel-dev` の順に Deploy する。続けて使うなら Auto Deploy をオンに戻す。新しい版は Service Worker を持たないので、ブラウザ側の片付けは要らない
+- 旧版に戻す：Coolify のアプリを作り直す必要がある。設定は旧版のリポジトリの `docs/operations.md` にある
