@@ -28,6 +28,12 @@ impl MarkKind {
     pub fn is_anchor(&self) -> bool {
         matches!(self, Self::Anchor(_))
     }
+
+    /// 付いた文字の一部が書き換わっても、残った文字の分が残る種類か。ルビは読みが、縦中横は字の組が
+    /// 合わなくなるので残さない。
+    fn is_divisible(&self) -> bool {
+        matches!(self, Self::Emphasis | Self::Anchor(_))
+    }
 }
 
 /// 文字の範囲に付く飾り。範囲は段落の中の UTF-8 のバイト位置。
@@ -96,8 +102,8 @@ impl Content {
 
     /// 変更を当てる。範囲が文字に合わなければ `false` を返し、何も変えない。
     ///
-    /// 内側だけの書き換えでは、傍点と目印を伸び縮みさせる。それより外にかかる書き換えでは、目印は
-    /// 残った文字の分に縮め、ほかの飾りは外す。ルビは読みが合わなくなるので、内側だけでも外す。
+    /// 傍点と目印は、内側だけの書き換えでは伸び縮みさせ、端にかかる書き換えでは残った文字の分に縮める。
+    /// ほかの飾りは、一部でも書き換わったら外す。
     ///
     /// ここを変えると、同じ記録から違う中身ができる。変えるときは記録の形の版を上げる。
     #[must_use]
@@ -121,21 +127,16 @@ impl Content {
                         mark.range = shifted(start)..shifted(stop);
                         return true;
                     }
-                    let anchor = mark.kind.is_anchor();
-                    let inside = start < *at && end < stop;
-                    if inside && (anchor || mark.kind == MarkKind::Emphasis) {
-                        mark.range.end = shifted(stop);
-                        return true;
+                    if !mark.kind.is_divisible() {
+                        return false;
                     }
-                    if anchor && start < *at {
-                        mark.range.end = *at;
-                        return true;
-                    }
-                    if anchor && end < stop {
-                        mark.range = *at + insert.len()..shifted(stop);
-                        return true;
-                    }
-                    false
+                    mark.range = match (start < *at, end < stop) {
+                        (true, true) => start..shifted(stop),
+                        (true, false) => start..*at,
+                        (false, true) => *at + insert.len()..shifted(stop),
+                        (false, false) => return false,
+                    };
+                    true
                 });
                 self.sort();
                 true
@@ -202,6 +203,9 @@ impl Content {
         if self.text.get(start..end).is_none() {
             return false;
         }
+        if start == end {
+            return true;
+        }
         let mut rest = Vec::new();
         self.marks.retain(|old| {
             if old.kind != mark.kind || !overlaps(&old.range, &(start..end)) {
@@ -252,13 +256,13 @@ impl Content {
             .sort_by(|a, b| (a.range.start, &a.kind).cmp(&(b.range.start, &b.kind)));
     }
 
-    /// 位置で2つに分ける。境目をまたぐ飾りは外し、目印は両方に分ける。
+    /// 位置で2つに分ける。境目をまたぐ傍点と目印は両方に分け、ほかの飾りは外す。
     pub fn split(&self, at: usize) -> Option<(Self, Self)> {
         let (head, tail) = self.text.split_at_checked(at)?;
         let (mut head, mut tail) = (Self::plain(head), Self::plain(tail));
         for mark in &self.marks {
             let Range { start, end } = mark.range;
-            if start < at && at < end && !mark.kind.is_anchor() {
+            if start < at && at < end && !mark.kind.is_divisible() {
                 continue;
             }
             let part = |range| Mark {
@@ -284,8 +288,8 @@ impl Content {
             let range = mark.range.start + base..mark.range.end + base;
             let halves = |old: &&mut Mark| old.range.end == range.start && old.kind == mark.kind;
             match joined.marks.iter_mut().find(halves) {
-                // 分けた目印を、つないだときに1つに戻す
-                Some(old) if mark.kind.is_anchor() => old.range.end = range.end,
+                // 分けた傍点と目印を、つないだときに1つに戻す
+                Some(old) if mark.kind.is_divisible() => old.range.end = range.end,
                 _ => joined.marks.push(Mark {
                     range,
                     kind: mark.kind.clone(),
@@ -550,6 +554,55 @@ mod tests {
             assert!(content.change(&splice(at, delete, insert)));
             assert!(content.is_valid());
             assert_eq!(pointed(&content), expected, "{at} {delete} {insert}");
+        }
+    }
+
+    /// 端の文字を消すか直すと、残った文字の傍点は残る。ルビは外れる。
+    #[test]
+    fn dots_shrink_to_the_text_that_is_left() {
+        for (at, delete, insert, expected) in [
+            (12, 3, "", Some("は猫")),
+            (12, 3, "の", Some("は猫")),
+            (6, 3, "", Some("猫で")),
+            (6, 3, "の", Some("猫で")),
+            (12, 9, "", Some("は猫")),
+            (0, 9, "", Some("猫で")),
+            (9, 3, "犬", Some("は犬で")),
+            (6, 0, "の", Some("は猫で")),
+            (15, 0, "の", Some("は猫で")),
+            (6, 9, "の", None),
+            (0, 21, "", None),
+        ] {
+            let put = |kind| {
+                let mut content = Content::plain("吾輩は猫である");
+                assert!(content.change(&Change::Mark(Mark { range: 6..15, kind })));
+                assert!(content.change(&splice(at, delete, insert)));
+                assert!(content.is_valid());
+                let marks = content.marks.iter();
+                let texts = marks.map(|mark| content.text[mark.range.clone()].to_owned());
+                texts.collect::<Vec<_>>()
+            };
+            let case = format!("{at} {delete} {insert}");
+            assert_eq!(put(MarkKind::Emphasis), Vec::from_iter(expected), "{case}");
+            let untouched = at + delete <= 6 || 15 <= at;
+            let ruby = put(MarkKind::Ruby("r".into()));
+            assert_eq!(ruby.len(), usize::from(untouched), "{case}");
+        }
+    }
+
+    #[test]
+    fn dots_are_divided_by_a_split_and_restored_by_a_join() {
+        let mut content = Content::plain("吾輩は猫である");
+        assert!(content.emphasize(6..15, true));
+        for at in [3, 6, 9, 12, 15, 18] {
+            let (head, tail) = content.split(at).unwrap();
+            let dotted = |content: &Content| {
+                let marks = content.marks.iter();
+                marks.map(|mark| mark.range.len()).sum::<usize>()
+            };
+            assert_eq!(dotted(&head), at.clamp(6, 15) - 6);
+            assert_eq!(dotted(&head) + dotted(&tail), 9);
+            assert_eq!(head.join(&tail), content);
         }
     }
 
