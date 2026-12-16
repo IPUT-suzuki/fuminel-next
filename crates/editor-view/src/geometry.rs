@@ -11,6 +11,8 @@ const CARET: f32 = 1.15;
 const CARET_WIDTH: f32 = 2.;
 /// 行頭の余白を、ぶら下がった字のために削るときの下限
 const SHORTEST_HEAD: f32 = 6.;
+/// 1行の字数の下限
+const FEWEST_COLUMNS: f32 = 4.;
 /// スクロールバーの、面の端からのすき間。両端の側と、本文と反対の側。
 const BAR_END: f32 = 8.;
 const BAR_SIDE: f32 = 3.;
@@ -116,16 +118,22 @@ impl Page {
             }
         };
         // 行の終わりにぶら下がった句読点と、その後ろのカーソルは、行の外の余白に出る。収まるように、
-        // 行頭の余白から回す。行の字数は変えない
+        // 行頭の余白から回す。回しても足りない、とても低い面だけ、行の字数を1つ減らす
         let inline = f32::from(if vertical {
             bounds.size.height
         } else {
             bounds.size.width
         });
-        let columns = Self::columns(inline - head - foot, font_size);
+        let missing = |columns: f32| {
+            let tail = inline - head - columns * font_size;
+            font_size + CARET_WIDTH / 2. - tail
+        };
+        let mut columns = Self::columns(inline - head - foot, font_size);
+        if missing(columns) > head - SHORTEST_HEAD && columns > FEWEST_COLUMNS {
+            columns -= 1.;
+        }
         let line = columns * font_size;
-        let tail = inline - head - columns * font_size;
-        let missing = font_size + CARET_WIDTH / 2. - tail;
+        let missing = missing(columns);
         let moved = missing.min(head - SHORTEST_HEAD).max(0.);
         let (head, foot) = (head - moved, foot + moved);
         // 行の幅の真ん中に文字を置く
@@ -301,7 +309,7 @@ impl Page {
 
     /// 1行に入る字数。割り算の誤差で1字減らさない
     fn columns(extent: f32, font_size: f32) -> f32 {
-        (extent / font_size + 0.001).floor().max(4.)
+        (extent / font_size + 0.001).floor().max(FEWEST_COLUMNS)
     }
 
     pub fn metrics(&self) -> Metrics {
@@ -642,8 +650,7 @@ mod tests {
     fn the_room_after_a_line_holds_a_hung_character_and_the_caret_behind_it() {
         for (vertical, narrow) in [(true, false), (true, true), (false, false), (false, true)] {
             let wide = if narrow { 390. } else { 900. };
-            // 縦書きで高さが 155 より低いと、行の字数を減らさない限り収まらない
-            for tall in (160..900).step_by(7) {
+            for tall in 130..900 {
                 let bounds = Bounds::new(point(px(0.), px(48.)), size(px(wide), px(tall as f32)));
                 for font_size in [16., 18., 21.] {
                     let page = Page::new(bounds, vertical, font_size, narrow);
@@ -672,8 +679,14 @@ mod tests {
                         start(page.text_box(0., span(0, 0., 1.))) >= from_edge,
                         "{name}"
                     );
-                    // 行の字数は、余白を回しても変わらない
-                    assert!(end >= 4. * font_size, "{name}");
+                    assert!(end >= FEWEST_COLUMNS * font_size, "{name}");
+                    if vertical && tall >= 160 {
+                        // 行の字数を減らすのは、とても低い面だけ
+                        let margin = if narrow { [24., 24.] } else { [36., 30.] };
+                        let margin = margin.map(|most: f32| most.min(tall as f32 / 12.));
+                        let room = tall as f32 - margin[0] - margin[1];
+                        assert_eq!(end, Page::columns(room, font_size) * font_size, "{name}");
+                    }
                 }
             }
         }
