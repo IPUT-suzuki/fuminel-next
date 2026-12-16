@@ -10,6 +10,16 @@ dev のページの置き場所、新しくなる仕組み、戻し方。サー�
 
 本番（`https://fuminel.mobula-labs.dev`）は旧版のリポジトリの「準備中」のページのまま。新しい版では、まだ作っていない。
 
+## 速さを測るページ（/measure/）
+
+dev のページの `/measure/`（`https://fuminel-dev.mobula-labs.dev/measure/`）で、20万字の作品を開く・記録を当てる・まとめ直す・暗号にする時間を、開いた端末で測る。オーナーが iPhone で開いて「測る」を押すと、結果が出る。開発機の Chromium では17秒、4倍遅くしても36秒かかった（iPhone は未測定）。結果は「結果をコピー」で文字にして、チャットに貼れる。測る処理は画面とは別の裏の処理（Worker）で動き、結果はどこにも送らない。書く画面とは別のプログラムで、`/measure/` を開いたときだけ読む。書く画面が初めて開くときに読む量は変わらない。
+
+- 置き場所：`Dockerfile` が `spikes/crypto-bench/build.sh` で作り、`/srv/measure/` に置く。配信の決まり（`deploy/Caddyfile` の CSP など）は書く画面と同じ。Cloudflare Access でオーナーだけが開ける
+- 測るときは、省電力モードを切り、充電しながら、ほかのアプリを閉じる。機種の手がかり（ユーザーエージェント、コア数）は結果に入る
+- 手元で確かめる：`./spikes/crypto-bench/build.sh && cd spikes/crypto-bench && pnpm install && pnpm run bench`。Chromium で同じページを開き、全部の項目の数が出ることを確かめる。`--rates 1,4` は CDP の CPU の制限（Worker には効かない）、`--contend 4` はコアを分け合って4倍遅くする、`--photo <ファイル>` は幅390px の写真、`--url <アドレス>` は Docker の箱の Caddy を指す
+- `wasm-opt` で書く画面のプログラムがどれだけ小さくなるかは、`crates/web/build.sh` のあとに `node spikes/crypto-bench/wasm-opt.mjs` で測る。binaryen は公式の配布物を、版と SHA-256 を固定して取る
+- 仮説：旧版を開いたことのある端末では、残った旧版の Service Worker が `/measure/` を横取りして、旧版の画面を出すことがある（確かめていない。新しい `/` にその Service Worker は無い）。そうなったら `/` を1度開く。`deploy/sw.js` が旧版の Service Worker を外す
+
 ## 新しくなる仕組み
 
 PR を `dev` に取り込むと、Coolify が `Dockerfile` で組み立て、成功したら入れ替える。失敗したときは前の版が動き続ける。

@@ -15,6 +15,7 @@
 | 組版の時間 | `cargo run --release -p tategaki --example time` |
 | Web 版を作る | `./crates/web/build.sh`（`dist/` に出る） |
 | 画面をブラウザで確かめる | `cd crates/web/check && pnpm install && pnpm run check`（先に `build.sh`。写真は `pnpm run photo <フォルダ>`、時間は `pnpm run bench`） |
+| 暗号と同期の速さを測る（Chromium の Worker） | `./spikes/crypto-bench/build.sh && cd spikes/crypto-bench && pnpm install && pnpm run bench`（`wasm-opt` は `node wasm-opt.mjs`） |
 | 保存をブラウザで確かめる | `cd crates/platform-web/check && ./build.sh && pnpm install && pnpm run check`（強制終了は `pnpm run kill 100`、時間は `pnpm run time`） |
 
 要るもの：Rust（版は `rust-toolchain.toml`）、`wasm-bindgen-cli`（`Cargo.lock` の `wasm-bindgen` と同じ版）。
@@ -33,7 +34,7 @@
 | `crates/ui/` | 画面の部品と色。文言に使う字を足したら `tools/fonts/ui.py` でフォントを作り直す |
 | `crates/editor-view/` | 本文を gpui で描き、打鍵と変換を受ける部品 |
 | `crates/web/` | Web 版の入口。画面を作り、端末の保存とつなぐ |
-| `spikes/crypto-bench/` | 暗号をブラウザで測る画面。捨てる前提 |
+| `spikes/crypto-bench/` | 暗号と同期の速さを測る画面（dev の `/measure/`）。捨てる前提 |
 | `tools/fonts/` | フォントを、先に読む分と後から読む分に分ける道具 |
 | `Dockerfile`・`deploy/` | dev のページの組み立てと配信。手順は `docs/operations.md` |
 | `assets/fonts/` | 同梱するフォントとライセンス |

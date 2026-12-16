@@ -21,12 +21,16 @@ RUN --mount=type=secret,id=FUMINEL_GPUI_DEPLOY_KEY,env=FUMINEL_GPUI_DEPLOY_KEY \
     --mount=type=cache,target=/src/target \
     ./scripts/private-deps.sh \
     && ./crates/web/build.sh \
-    && find dist -type f -size +1k -exec brotli -q 11 -k {} + \
-    && find dist -type f -size +1k ! -name '*.br' -exec gzip -9 -k {} +
+    && ./spikes/crypto-bench/build.sh \
+    && cp -r target/crypto-bench/full measure \
+    && find dist measure -type f -size +1k -exec brotli -q 11 -k {} + \
+    && find dist measure -type f -size +1k ! -name '*.br' -exec gzip -9 -k {} +
 
 FROM caddy:2-alpine@sha256:003a97808e781aa9f7e75cc2f43d34d461099031faf5e20faefb9f61126836f0
 COPY deploy/Caddyfile /etc/caddy/Caddyfile
 COPY deploy/sw.js /srv/sw.js
 COPY --from=build /src/dist /srv
+# 速さを測るページ（/measure/）。書く画面とは別のプログラムで、開いたときだけ読む
+COPY --from=build /src/measure /srv/measure
 EXPOSE 80
 HEALTHCHECK --interval=10s --timeout=3s --start-period=5s CMD wget -q -O /dev/null http://127.0.0.1:80/healthz

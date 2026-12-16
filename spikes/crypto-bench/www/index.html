@@ -2,13 +2,39 @@
 <html lang="ja">
   <head>
     <meta charset="utf-8" />
-    <title>crypto-bench</title>
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <meta name="robots" content="noindex, nofollow" />
+    <title>速さを測る | Fuminel</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="./style.css" />
+    <script type="module" src="./main.js"></script>
   </head>
   <body>
-    <script type="module">
-      import init, * as bench from './crypto_bench.js'
-      await init()
-      window.cryptoBench = bench
-    </script>
+    <main>
+      <h1>速さを測る</h1>
+      <p class="lead">20万字の作品を開く、書いた記録を当てる、暗号にする時間を、この端末で測ります。端末によって、数十秒から2分ほどかかります。測っている間は、ほかの画面を開かないでください。</p>
+      <ul class="notes">
+        <li>結果は、この画面に出るだけです。どこにも送りません。</li>
+        <li>文章は、決まった種から作る見本です。あなたの原稿は使いません。</li>
+        <li>省電力モードを切って、充電しながら測ると、ほかの端末と比べやすくなります。</li>
+      </ul>
+      <button id="start" type="button">測る</button>
+      <div id="progress" hidden>
+        <progress id="bar" max="1" value="0"></progress>
+        <p id="step" role="status"></p>
+      </div>
+      <p id="error" role="alert" hidden></p>
+      <section id="result" hidden>
+        <h2>結果</h2>
+        <p id="summary"></p>
+        <div id="groups"></div>
+        <div class="copy">
+          <button id="copy" type="button">結果をコピー</button>
+          <span id="copied" role="status"></span>
+        </div>
+        <label for="text">コピーできないときは、ここを選んで写してください</label>
+        <textarea id="text" readonly rows="8"></textarea>
+      </section>
+    </main>
   </body>
 </html>
