@@ -5,7 +5,7 @@ import * as suite from '../../../scripts/browser/suite.mjs'
 import { borrow, channel, fakeKeyboard, faulty, keyboard, killable, launchScaled, Screen, serve, tell } from './browser.mjs'
 import { checkFonts } from './fonts.mjs'
 
-const { fast, slack } = suite
+const { slack } = suite
 
 const server = await serve()
 const { port, url } = server
@@ -1557,7 +1557,7 @@ for (const [name, init] of [['縦書き'], ['横書き', horizontal]]) {
     assert.equal((await screen.probe()).paints, paints, '動かし終えたあとも描いている')
     const cost = summary(costs)
     // 1回動かすたびに、まだ組んでいない画面を丸ごと組む。1コマ（16.7ms）に収まればよい
-    fast(cost.middle <= 8 * slack && cost.high <= 16 * slack, cost.text)
+    assert.ok(cost.middle <= 8 * slack && cost.high <= 16 * slack, cost.text)
     assert.deepEqual(screen.errors, [])
     return `つかんで動かす1コマ ${cost.text}`
   })
@@ -1578,7 +1578,7 @@ for (const vertical of [true, false]) {
       costs.push(now.fitMs + now.paintMs)
     }
     const cost = summary(costs)
-    fast(cost.middle <= 8 * slack && cost.high <= 16 * slack, cost.text)
+    assert.ok(cost.middle <= 8 * slack && cost.high <= 16 * slack, cost.text)
 
     // 少しずつせり上がる間は、組み直しを間引き、最後の高さには必ず合わせる
     await screen.page.evaluate(async () => {
@@ -1874,7 +1874,7 @@ await check('20万字：打鍵とスクロールが速く、開き直しても�
   assert.equal(await screen.text(), text)
   const [edit, waited, scroll] = [edits, waits, scrolls].map(summary)
   const note = `貼り付け ${pasted}ms、開き直し ${opened}ms　打鍵の計算 ${edit.text}　次のコマを待つ時間も含めると ${waited.text}　スクロールの1コマ ${scroll.text}　末尾での打鍵 ${(end.handleMs + end.paintMs).toFixed(1)}ms`
-  fast(edit.middle <= 4 * slack && edit.high <= 8 * slack && scroll.high <= 8 * slack, note)
+  assert.ok(edit.middle <= 4 * slack && edit.high <= 8 * slack && scroll.high <= 8 * slack, note)
   assert.deepEqual(screen.errors, [])
   return note
 })
@@ -1922,7 +1922,7 @@ await check('20万字・改行なし：中ほどで打つ計算が速く、打�
   assert.equal(typed, before.head + 100)
   assert.equal(await screen.text(), long.slice(0, before.head) + 'あ'.repeat(100) + long.slice(before.head))
   const edit = summary(edits)
-  fast(edit.middle <= 4 * slack && edit.high <= 8 * slack, `打鍵の計算 ${edit.text} ${edits.slice(0, 12).map((x) => x.toFixed(1))}`)
+  assert.ok(edit.middle <= 4 * slack && edit.high <= 8 * slack, `打鍵の計算 ${edit.text} ${edits.slice(0, 12).map((x) => x.toFixed(1))}`)
 
   // 変換中の1文字も同じ
   const composing = []
@@ -1933,7 +1933,7 @@ await check('20万字・改行なし：中ほどで打つ計算が速く、打�
   }
   await screen.commit('今日')
   const compose = summary(composing)
-  fast(compose.high <= 8 * slack, `変換中の計算 ${compose.text}`)
+  assert.ok(compose.high <= 8 * slack, `変換中の計算 ${compose.text}`)
 
   // 打つのをやめると、組み残りを組み終えて、描くのが止まる
   const quiet = Date.now() + 60_000 * slack
@@ -2924,7 +2924,7 @@ for (const [name, make] of [['改行あり', () => longText()], ['改行なし',
       edits.push(first.handleMs + first.paintMs)
     }
     const edit = summary(edits)
-    fast(edit.middle <= 8 * slack && edit.high <= 16 * slack, `打鍵の計算と描画 ${edit.text}`)
+    assert.ok(edit.middle <= 8 * slack && edit.high <= 16 * slack, `打鍵の計算と描画 ${edit.text}`)
     assert.equal((await screen.probe()).head, before.head + 100)
     // 打つのをやめると、組み残しを組み終えて、描くのが止まる
     const quiet = Date.now() + 60_000 * slack

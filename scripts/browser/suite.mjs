@@ -3,14 +3,6 @@
 /** CI の機械は遅く、ほかの仕事で待たされることもある。速さや待ち時間の上限に掛ける。 */
 export const slack = process.env.CI ? 5 : 1
 
-/** 速さの上限を超えた。parallel.mjs は、ほかの試験が終わってから、1件だけでもう一度測る。 */
-class TooSlow extends Error {}
-
-/** 速さが上限に収まっていることを確かめる。混んだ機械で待たされただけの失敗を、ほかの失敗と分ける。 */
-export const fast = (ok, text) => {
-  if (!ok) throw new TooSlow(text)
-}
-
 /** これより長くかかる試験は、終わらないものとして失敗にする。 */
 const LIMIT = 180_000
 
@@ -50,7 +42,6 @@ export const check = async (name, run) => {
     result.note = await within(run(), LIMIT)
   } catch (error) {
     result.ok = false
-    result.slow = error instanceof TooSlow
     result.note = (error.stack ?? String(error)).split('\n').slice(0, 14).join('\n')
   }
   const time = ((Date.now() - began) / 1000).toFixed(1)
