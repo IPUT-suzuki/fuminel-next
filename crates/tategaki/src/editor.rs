@@ -152,13 +152,25 @@ impl Editor {
         self.typesetter.metrics()
     }
 
-    /// 版面を変える。見ている段落は保つ。
+    /// 版面を変える。表示の先頭には、今の先頭の行にある文字を残す。
     pub fn set_metrics(&mut self, metrics: Metrics) -> Result<(), LayoutError> {
         if metrics != self.typesetter.metrics() {
+            let (paragraph, offset) = self.top;
+            let line = (offset / self.metrics().line_pitch + 0.001).floor() as usize;
+            let first = match line {
+                0 => 0,
+                line => self.layout(paragraph)?.hit(line, 0.).0,
+            };
             self.typesetter.set_metrics(metrics)?;
             self.layouts.fill_with(|| None);
-            self.top.1 = 0.;
             self.goal = None;
+            self.top.1 = match first {
+                0 => 0.,
+                first => {
+                    let layout = self.layout(paragraph)?;
+                    layout.caret(first, Affinity::Downstream).line as f32 * metrics.line_pitch
+                }
+            };
         }
         Ok(())
     }
@@ -1073,6 +1085,16 @@ impl Editor {
             self.scroll_by(end - view_extent)?;
         }
         Ok(())
+    }
+
+    /// カーソルのある行を、表示の先頭から `block` の所に置く。本文の先頭より前へは送らない。
+    pub fn hold_caret(&mut self, block: f32) -> Result<(), LayoutError> {
+        let line = self.caret()?.line as f32;
+        self.top = (
+            self.document.locate(self.head).0,
+            line * self.metrics().line_pitch,
+        );
+        self.scroll_by(-block)
     }
 
     /// カーソルのある行が見える位置まで動かす。

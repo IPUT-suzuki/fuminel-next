@@ -222,10 +222,12 @@ impl EditorView {
             .filter(|band| page.bounds.intersects(band))
             .collect();
         let (first, last) = (*bands.first()?, *bands.last()?);
-        // 読みの欄は、縦書きでも横に並べる
-        let stacked = page.vertical && self.tools.reading.is_none();
         let bar = self.items(window, cx);
-        let size = bar.size(stacked, ui::control_height(window));
+        let height = ui::control_height(window);
+        // 読みの欄と、縦に積むと入らない低い画面では、縦書きでも横に並べる
+        let fits = bar.size(true, height).height <= page.bounds.size.height;
+        let stacked = page.vertical && self.tools.reading.is_none() && fits;
+        let size = bar.size(stacked, height);
         let at = beside(&page, first, last, size);
         self.probe.tools = Some(page.bounds.origin + at);
         Some(

@@ -42,9 +42,11 @@ pub(crate) struct Thumb {
 impl Page {
     pub fn new(bounds: Bounds<Pixels>, vertical: bool, font_size: f32, narrow: bool) -> Self {
         let width = f32::from(bounds.size.width);
+        // 横向きのスマホでキーボードを出すと、行に使える高さがほとんど残らない。余白を詰めて字に回す
+        let room = f32::from(bounds.size.height) / 12.;
         let (head, foot, before, after) = match (vertical, narrow) {
-            (true, false) => (36., 30., 48., 48.),
-            (true, true) => (24., 24., 20., 20.),
+            (true, false) => (room.min(36.), room.min(30.), 48., 48.),
+            (true, true) => (room.min(24.), room.min(24.), 20., 20.),
             (false, _) => {
                 let side = (width / 2. - LONGEST_LINE / 2. * font_size).max(24.);
                 (side, side, 36., 36.)
@@ -228,7 +230,8 @@ impl Page {
     /// バーをつかめる所。本文の字のある所より外に収める。
     pub fn bar_area(&self, narrow: bool) -> Bounds<Pixels> {
         let area = self.bounds;
-        let depth = px(if narrow { 24. } else { 16. });
+        let depth: f32 = if narrow { 24. } else { 16. };
+        let depth = px(depth.min(self.foot));
         if self.vertical {
             Bounds::new(
                 point(area.left(), area.bottom() - depth),

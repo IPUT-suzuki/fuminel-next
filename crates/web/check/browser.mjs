@@ -199,3 +199,25 @@ export const tell = (screen, message) =>
 /** `tell` で何か伝えると、裏の処理が止まる。 */
 export const killable = `${channel}
   channel.onmessage = () => { throw new Error('試験のために止める') }`
+
+/** キーボードで見えている範囲が狭くなったまねをする。本物のキーボードは、試験のブラウザでは出せない。 */
+export const fakeKeyboard = () => {
+  const seen = Object.assign(new EventTarget(), {
+    offsetLeft: 0, offsetTop: 0, pageLeft: 0, pageTop: 0, scale: 1, hidden: 0,
+  })
+  Object.defineProperty(seen, 'width', { get: () => innerWidth / seen.scale })
+  Object.defineProperty(seen, 'height', { get: () => (innerHeight - seen.hidden) / seen.scale })
+  Object.defineProperty(window, 'visualViewport', { value: seen })
+  window.keyboard = (hidden, top = 0) => {
+    seen.hidden = hidden
+    seen.offsetTop = top
+    seen.dispatchEvent(new Event('resize'))
+  }
+}
+/** 見えている範囲の下 `hidden` を隠す。 */
+export const keyboard = async (screen, hidden, top) => {
+  await screen.page.evaluate(([hidden, top]) => window.keyboard(hidden, top), [hidden, top])
+  // 組み直しは間を空けて行われるので、落ち着くまで待つ
+  await new Promise((done) => setTimeout(done, 200))
+  await screen.settle()
+}

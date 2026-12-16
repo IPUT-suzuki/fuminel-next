@@ -75,6 +75,8 @@ pub struct Probe {
     pub paint: f64,
     /// 描く前に、送るのにかかった時間
     pub scroll: f64,
+    /// 最後に面の大きさや組み方が変わったとき、組み直すのにかかった時間
+    pub fit: f64,
     pub paints: u32,
     pub glyphs: usize,
     /// 描いたときの位置。カーソル、変換中の文字のはじめ、道具の帯の左上
@@ -775,24 +777,39 @@ impl EditorView {
         }
     }
 
-    /// 面の大きさや組み方が変わったら組み直す。カーソルが見えていたら、見えたままにする。
+    /// 面の大きさや組み方が変わったら組み直す。
     ///
+    /// カーソルの行が見えていたら、画面の同じ所に残す。キーボードを出して閉じると、元の所に戻る。
     /// 変わったかを返す。
     pub(crate) fn fit(&mut self, bounds: Bounds<Pixels>, narrow: bool) -> bool {
         let page = Page::new(bounds, self.style.vertical, self.style.font_size, narrow);
         if self.page == Some(page) {
             return false;
         }
-        let head = self.editor.head();
-        self.reveal |= self.page.is_none_or(|old| {
-            let caret = self.range_bounds(head..head);
-            caret.is_some_and(|caret| old.bounds.intersects(&caret))
-        });
+        let started = Instant::now();
+        let held = self.caret_block();
+        self.reveal |= self.page.is_none() || held.is_some();
         self.page = Some(page);
         self.drop_bar();
         report(self.editor.set_metrics(page.metrics()));
+        if let Some(block) = held {
+            report(self.editor.hold_caret(block));
+        }
         self.settle();
+        self.probe.fit = milliseconds(started);
         true
+    }
+
+    /// 見えているカーソルの行の、表示の先頭からのずれ。
+    fn caret_block(&mut self) -> Option<f32> {
+        let page = self.page?;
+        let index = self.editor.document().locate(self.editor.head()).0;
+        let visible = self.visible();
+        let start = visible.iter().find(|(shown, _)| *shown == index)?.1;
+        let line = report(self.editor.caret())?.line;
+        let block = start + line as f32 * page.pitch();
+        let (from, to) = page.visible();
+        (block + page.font_size > from && block < to).then_some(block)
     }
 
     /// 見えている段落の番号と、表示の先頭からのずれ。余白にかかる前の段落も入れる。

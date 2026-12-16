@@ -3,6 +3,7 @@
 mod support;
 
 use support::{METRICS, Page, page};
+use tategaki::Metrics;
 
 const VIEW: f32 = 400.;
 
@@ -100,4 +101,43 @@ fn 面に収まる本文は割合で送っても動かない() {
         page.scroll_to(&outline, fraction, VIEW).unwrap();
         assert_eq!(page.visible(VIEW).unwrap()[0], (0, 0.));
     }
+}
+
+#[test]
+fn 行の長さを変えても先頭の行の文字とカーソルの所が残る() {
+    let long = "　どこで生れたかとんと見当がつかぬ。".repeat(30);
+    let mut page = page(&[long.as_str(); 4].join("\n"));
+    let short = Metrics {
+        line_extent: METRICS.line_extent / 2.,
+        ..METRICS
+    };
+    // 2つ目の段落の、途中の行を先頭にする
+    let first = page.layout(0).unwrap().line_count() as f32;
+    page.scroll_by((first + 7.) * METRICS.line_pitch).unwrap();
+    let top = page.hit(0., 0.).unwrap().0;
+    page.set_metrics(short).unwrap();
+    let after = page.hit(0., METRICS.line_extent).unwrap().0;
+    let document = page.document();
+    let (before, after) = (document.locate(top), document.locate(after));
+    assert_eq!(before.0, after.0);
+    let shown = after.1.saturating_sub(40)..=after.1;
+    assert!(shown.contains(&before.1), "{before:?} {after:?}");
+
+    // カーソルの行は、短くして戻しても同じ所にある
+    page.set_metrics(METRICS).unwrap();
+    page.click(5. * METRICS.line_pitch, 0., false).unwrap();
+    let place = page.visible(VIEW).unwrap();
+    for metrics in [short, METRICS] {
+        page.set_metrics(metrics).unwrap();
+        page.hold_caret(5. * METRICS.line_pitch).unwrap();
+        let byte = |pos| page.document().locate(pos).1;
+        let head = byte(page.head());
+        let mut edge = |inline| {
+            let pos = page.hit(5. * METRICS.line_pitch, inline).unwrap().0;
+            page.document().locate(pos).1
+        };
+        let line = edge(0.)..=edge(METRICS.line_extent);
+        assert!(line.contains(&head), "{line:?} {head}");
+    }
+    assert_eq!(page.visible(VIEW).unwrap(), place);
 }

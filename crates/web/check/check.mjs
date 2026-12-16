@@ -1,7 +1,7 @@
 // dist/ を Chromium で開き、書く画面を確かめる。
 // 使い方：../build.sh && pnpm install && pnpm run check [試験の名前の一部]
 import assert from 'node:assert/strict'
-import { channel, faulty, killable, launch, launchScaled, Screen, serve, tell } from './browser.mjs'
+import { channel, fakeKeyboard, faulty, keyboard, killable, launch, launchScaled, Screen, serve, tell } from './browser.mjs'
 
 const server = await serve()
 const { port } = server.address()
@@ -178,7 +178,7 @@ for (const scale of [1, 1.25, 1.5, 2]) {
       assert.ok(Math.abs(size.width - size.wide * size.dpr) <= size.dpr, place)
       assert.ok(Math.abs(size.height - size.high * size.dpr) <= size.dpr, place)
       // 帯48px と、行頭・行末の余白を除いた高さに入るだけの字が、1行に並ぶ
-      const margins = size.wide > 620 ? [36, 30] : [24, 24]
+      const margins = (size.wide > 620 ? [36, 30] : [24, 24]).map((side) => Math.min(side, (size.high - 48) / 12))
       const fits = Math.floor((size.high - 48 - margins[0] - margins[1]) / 18 + 0.001)
       assert.equal(head, fits, place)
       assert.ok(Math.abs(caretY - (48 + margins[0] + fits * 18)) < 1, place)
@@ -1114,12 +1114,20 @@ await check('端末に保存できないブラウザでは、そう知らせる'
   assert.equal((await screen.probe()).dialog, 'このブラウザでは開けません')
 })
 
+const PHONE = { viewport: { width: 390, height: 720 }, hasTouch: true, isMobile: true }
+const touching = (screen) => (type, ...points) =>
+  screen.cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y]) => ({ x, y })) })
+const tap = async (screen, x, y) => {
+  const touch = touching(screen)
+  await touch('touchStart', [x, y])
+  await touch('touchEnd')
+  await screen.settle()
+}
 await check('スマホ：押して書く所を決め、長押しで単語を選び、なぞって送る', async ({ open }) => {
   const screen = await open()
   await screen.paste(Array(6).fill(SAMPLE).join('\n'))
   await screen.press('Control+Home')
-  const touch = (type, ...points) =>
-    screen.cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y]) => ({ x, y })) })
+  const touch = touching(screen)
   const { caretX, caretY } = await screen.probe()
   await touch('touchStart', [caretX, caretY + 40])
   await touch('touchEnd')
@@ -1139,17 +1147,8 @@ await check('スマホ：押して書く所を決め、長押しで単語を選�
   const after = await screen.probe()
   assert.ok((after.caretX ?? 999) > before.caretX + 60, `${before.caretX} → ${after.caretX}`)
   assert.deepEqual(screen.errors, [])
-}, { viewport: { width: 390, height: 720 }, hasTouch: true, isMobile: true })
+}, PHONE)
 
-const PHONE = { viewport: { width: 390, height: 720 }, hasTouch: true, isMobile: true }
-const touching = (screen) => (type, ...points) =>
-  screen.cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y]) => ({ x, y })) })
-const tap = async (screen, x, y) => {
-  const touch = touching(screen)
-  await touch('touchStart', [x, y])
-  await touch('touchEnd')
-  await screen.settle()
-}
 /** 見えない入力欄が、キーボードを出す状態で選ばれているか。 */
 const asksKeyboard = (screen) =>
   screen.page.evaluate(() => {
@@ -1209,12 +1208,67 @@ await check('スマホ：なぞって送ったときと、読むだけのとき�
   assert.deepEqual([...first.errors, ...second.errors], [])
 }, PHONE)
 
+for (const vertical of [true, false]) {
+  const name = vertical ? '縦書き' : '横書き'
+  await check(`スマホ・${name}：書いている所がキーボードに隠れず、閉じると元に戻る`, async ({ open }) => {
+    const screen = await open(`(${fakeKeyboard})(); ${vertical ? '' : `(${horizontal})()`}`)
+    await screen.paste(`${'あ'.repeat(120)}\n${Array(4).fill(SAMPLE).join('\n')}`)
+    const fits = async () => {
+      await screen.press('Control+Home', 'End')
+      return (await screen.probe()).head
+    }
+    const whole = await fits()
+    await screen.press('Control+End')
+    const visible = (now, top, bottom, when) => {
+      const inside = now.caretX > 0 && now.caretX < 390 && now.caretY > top && now.caretY < bottom
+      assert.ok(inside, `${when}：カーソルが (${now.caretX}, ${now.caretY})`)
+    }
+    // iPhone では、見えている範囲が下へずれることもある
+    for (const top of [0, 120]) {
+      await keyboard(screen, 360, top)
+      visible(await screen.probe(), top + 48, top + 360, '出した直後')
+      for (let i = 1; i <= 45; i++) {
+        await screen.commit('かな漢字'[i % 4])
+        visible(await screen.probe(), top + 48, top + 360, `${i}字目`)
+      }
+    }
+    const short = await fits()
+    assert.ok(vertical ? short < whole / 2 : short === whole, `1行が ${whole}字から${short}字になった`)
+
+    // 途中を見ているときに出し入れしても、同じ所が見える
+    await screen.press('Control+End')
+    await keyboard(screen, 0)
+    const before = await screen.probe()
+    visible(before, 48, 720, '閉じた後')
+    await keyboard(screen, 360)
+    visible(await screen.probe(), 48, 360, 'もう1度出した後')
+    await keyboard(screen, 0)
+    const after = await screen.probe()
+    visible(after, 48, 720, 'もう1度閉じた後')
+    if (vertical) assert.deepEqual([after.caretX, after.caretY], [before.caretX, before.caretY])
+    assert.equal(await fits(), whole)
+    assert.deepEqual(screen.errors, [])
+  }, PHONE)
+}
+
+await check('スマホ：横向きでキーボードを出しても、書いている所と道具が見える', async ({ open }) => {
+  const screen = await open(`(${fakeKeyboard})()`)
+  await screen.paste(SAMPLE)
+  await screen.settle()
+  await keyboard(screen, 190)
+  for (let i = 0; i < 20; i++) {
+    await screen.commit('字')
+    const { caretX, caretY } = await screen.probe()
+    assert.ok(caretX > 0 && caretX < 780 && caretY > 48 && caretY < 170, `${i + 1}字目：(${caretX}, ${caretY})`)
+  }
+  assert.deepEqual(screen.errors, [])
+}, { ...PHONE, viewport: { width: 780, height: 360 } })
+
 await check('スマホ：スクロールバーを指でつかんで動かせる', async ({ open }) => {
   const screen = await open()
   await screen.paste(Array(60).fill(SAMPLE).join('\n'))
   await screen.press('Control+Home')
-  const touch = (type, ...points) =>
-    screen.cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y]) => ({ x, y })) })
+  const touch = touching(screen)
   const { barX } = await screen.probe()
   assert.ok(barX > 340, `${barX}`)
   await touch('touchStart', [barX, 708])
@@ -1229,7 +1283,7 @@ await check('スマホ：スクロールバーを指でつかんで動かせる'
   const { head, length } = await screen.probe()
   assert.ok(head / length > 0.4 && head / length < 0.6, `${head / length}`)
   assert.deepEqual(screen.errors, [])
-}, { viewport: { width: 390, height: 720 }, hasTouch: true, isMobile: true })
+}, PHONE)
 
 const summary = (values) => {
   const sorted = [...values].sort((a, b) => a - b)
@@ -1346,6 +1400,42 @@ for (const [name, init] of [['縦書き'], ['横書き', horizontal]]) {
     return `つかんで動かす1コマ ${cost.text}`
   })
 }
+
+await check('20万字・スマホ：キーボードの出し入れが重くならない', async ({ open }) => {
+  const notes = []
+  for (const init of [undefined, horizontal]) {
+    const screen = await open(`(${fakeKeyboard})(); ${init ? `(${init})()` : ''}`)
+    if (init) await screen.until((now) => now.mode === 'ReadOnly').then(() => tap(screen, 350, 72))
+    await screen.until((now) => now.mode === 'Writable')
+    if (!init) await screen.paste(longText())
+    await screen.saved()
+    await screen.press('Control+End')
+    const costs = []
+    for (let i = 0; i < 20; i++) {
+      await keyboard(screen, i % 2 ? 0 : 360)
+      const now = await screen.probe()
+      costs.push(now.fitMs + now.paintMs)
+    }
+    const cost = summary(costs)
+    assert.ok(cost.middle <= 8 && cost.high <= 16, cost.text)
+
+    // 少しずつせり上がる間は、組み直しを間引き、最後の高さには必ず合わせる
+    await screen.page.evaluate(async () => {
+      for (let hidden = 0; hidden <= 360; hidden += 24) {
+        window.keyboard(hidden)
+        await new Promise((done) => requestAnimationFrame(done))
+      }
+    })
+    await wait(400)
+    const { caretX, caretY, ...after } = await screen.probe()
+    assert.ok(caretX > 0 && caretX < 390 && caretY > 48 && caretY < 360, `(${caretX}, ${caretY})`)
+    await wait(300)
+    assert.equal((await screen.probe()).paints, after.paints, '出し終えたあとも描いている')
+    assert.deepEqual(screen.errors, [])
+    notes.push(`${init ? '横書き' : '縦書き'} ${cost.text}`)
+  }
+  return `出し入れの1回 ${notes.join('、')}`
+}, PHONE)
 
 await check('20万字：打鍵とスクロールが速く、開き直しても残る', async ({ open }) => {
   const screen = await open()

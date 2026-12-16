@@ -2,7 +2,7 @@
 // 使い方：../build.sh && pnpm run photo <写真を置くフォルダ> [名前の一部]
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { faulty, killable, launch, Screen, serve, tell } from './browser.mjs'
+import { fakeKeyboard, faulty, keyboard, killable, launch, Screen, serve, tell } from './browser.mjs'
 
 const [folder, only = ''] = process.argv.slice(2)
 if (!folder) throw new Error('写真を置くフォルダを渡す')
@@ -147,6 +147,43 @@ for (const width of [900, 390]) {
       await long.page.mouse.up()
       await close()
     }
+  }
+}
+
+// スマホでキーボードが出ている間。キーボードの代わりに、灰色の板を置く
+const phones = [
+  { name: '390', width: 390, height: 720, hidden: 330 },
+  { name: 'wide', width: 780, height: 360, hidden: 190 },
+]
+for (const { name, hidden, ...viewport } of phones) {
+  for (const direction of ['vertical', 'horizontal']) {
+    const { context, close } = await launch({ viewport, hasTouch: true, isMobile: true })
+    await context.addInitScript(fakeKeyboard)
+    await context.addInitScript((direction) => localStorage.setItem('fuminel-direction', direction), direction)
+    const screen = await Screen.open(context, url)
+    const shot = async (scene) => {
+      const file = `${name}-keyboard-${direction}-${scene}`
+      await screen.settle()
+      if (file.includes(only)) await screen.page.screenshot({ path: join(folder, `${file}.png`) })
+    }
+    await screen.paste(story)
+    await shot('0-closed')
+    await screen.page.evaluate((hidden) => {
+      const board = document.createElement('div')
+      board.style.cssText = `position: fixed; inset: auto 0 0; height: ${hidden}px; background: #9aa0a8`
+      document.body.append(board)
+    }, hidden)
+    await keyboard(screen, hidden)
+    await shot('1-open')
+    const back = direction === 'vertical' ? 'ArrowUp' : 'ArrowLeft'
+    await screen.press(back, back, `Shift+${back}`, `Shift+${back}`)
+    await shot('2-select')
+    const { toolsX, toolsY } = await screen.probe()
+    await screen.page.touchscreen.tap(toolsX + 24, toolsY + 22)
+    await screen.settle()
+    await screen.commit('よみ')
+    await shot('3-reading')
+    await close()
   }
 }
 server.close()
