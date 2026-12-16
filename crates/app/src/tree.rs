@@ -44,7 +44,11 @@ fn rank(kind: &Kind) -> Option<u8> {
 }
 
 /// 同じ親の下の節。並び順の鍵と id の順。ゴミ箱のものも含む。`skip` は除く。項目は含めない。
-fn siblings(state: &State, parent: Option<NodeId>, skip: Option<NodeId>) -> Vec<(&Order, NodeId)> {
+pub(crate) fn siblings(
+    state: &State,
+    parent: Option<NodeId>,
+    skip: Option<NodeId>,
+) -> Vec<(&Order, NodeId)> {
     let nodes = state.nodes.iter();
     let nodes = nodes.filter(|(id, node)| node.parent == parent && Some(**id) != skip);
     let nodes = nodes.filter(|(_, node)| rank(&node.kind).is_some());
@@ -279,7 +283,11 @@ fn tree_node(state: &State, id: NodeId) -> Result<&Node, WriteError> {
 }
 
 /// `parent` の下に `kind` を置けるか。親は、あるものでゴミ箱に無いものだけ。
-fn check_parent(state: &State, kind: &Kind, parent: Option<NodeId>) -> Result<(), WriteError> {
+pub(crate) fn check_parent(
+    state: &State,
+    kind: &Kind,
+    parent: Option<NodeId>,
+) -> Result<(), WriteError> {
     let Some(parent) = parent else {
         return Ok(());
     };
@@ -345,7 +353,7 @@ fn place_op(node: NodeId, parent: Option<NodeId>, order: Order) -> Op {
     }
 }
 
-fn push(replica: &mut Replica, op: Op) -> Result<OpId, WriteError> {
+pub(crate) fn push(replica: &mut Replica, op: Op) -> Result<OpId, WriteError> {
     replica.push(op).map_err(WriteError::Edit)
 }
 

@@ -5,6 +5,7 @@
 mod find;
 mod schedule;
 mod storage;
+mod text;
 mod tree;
 mod work;
 
@@ -13,5 +14,6 @@ pub use find::{
 };
 pub use schedule::{ANSWER, IDLE, LONGEST, RETRY, TAKE_OVER};
 pub use storage::{Event, Storage, StorageError};
+pub use text::{ExportOptions, Exported, SceneBreak, export, import};
 pub use tree::{Counts, Created, Restored, TrashRow, TreeRow, trash_rows, tree_rows};
 pub use work::{Access, Problem, Work, WriteError};
