@@ -4,6 +4,7 @@ use gpui::{
     App, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, FontId,
     MouseDownEvent, Pixels, Point, ScrollEvent, ScrollSource, Task, Window, px,
 };
+use model::clean;
 use tategaki::{Affinity, Edit, Editor, Movement, Pos, Typesetter};
 use web_time::Instant;
 
@@ -46,9 +47,6 @@ pub enum EditorEvent {
     PasteFailed,
     /// クリップボードに文字が無かった
     NothingToPaste,
-    /// 読む画面で、読んでいる所が押された。押した字の所にカーソルを置いてある。
-    /// 画面の側で向きを替え、読む画面を終える
-    WriteHere,
 }
 
 /// 書き換える所。
@@ -164,9 +162,6 @@ pub struct EditorView {
     manuscript: Box<dyn Manuscript>,
     pub(crate) editor: Editor,
     mode: Mode,
-    /// 読む画面。`mode` とは別で、別のタブとのやり取りには関わらない。
-    /// 文は変わらず、キーボードも頼まない。軽く押すと [`EditorEvent::WriteHere`] を知らせる
-    reading: bool,
     waiting: VecDeque<Waiting>,
     /// 改行と空白を除いた字数
     count: usize,
@@ -230,29 +225,6 @@ pub(crate) fn milliseconds(since: Instant) -> f64 {
     since.elapsed().as_secs_f64() * 1000.
 }
 
-/// 入ってくる文の改行をそろえ、四角で出る制御文字を除く。
-/// 行区切り（U+000B・U+000C・U+0085・U+2028・U+2029）は改行にする。
-/// `\t` と `\n` 以外の制御文字と U+FEFF は取り除く。U+200D や異体字の指定など、
-/// 絵文字や字の形に要る見えない文字は残す。
-fn clean(text: &str) -> String {
-    let mut out = String::with_capacity(text.len());
-    let mut chars = text.chars().peekable();
-    while let Some(ch) = chars.next() {
-        match ch {
-            '\r' => {
-                chars.next_if_eq(&'\n');
-                out.push('\n');
-            }
-            '\u{B}' | '\u{C}' | '\u{85}' | '\u{2028}' | '\u{2029}' => out.push('\n'),
-            '\t' | '\n' => out.push(ch),
-            '\u{FEFF}' => {}
-            ch if ch.is_control() => {}
-            ch => out.push(ch),
-        }
-    }
-    out
-}
-
 fn count(text: &str) -> usize {
     text.chars().filter(|ch| !ch.is_whitespace()).count()
 }
@@ -271,7 +243,6 @@ impl EditorView {
             manuscript: Box::new(manuscript),
             editor: Editor::new(&[], typesetter),
             mode: Mode::ReadOnly,
-            reading: false,
             waiting: VecDeque::new(),
             count: 0,
             focus: cx.focus_handle(),
@@ -319,36 +290,6 @@ impl EditorView {
 
     pub fn mode(&self) -> Mode {
         self.mode
-    }
-
-    pub fn is_reading(&self) -> bool {
-        self.reading
-    }
-
-    /// 読む画面に入る・出る。向きを替える前に呼ぶ。
-    ///
-    /// 見ている所を、向きを替えても画面に残せるよう、カーソルが見えていなければ画面の中ほどへ移す。
-    /// 入るときは、変換中の文字を確定し、キーボードを閉じる。出るときはキーボードを頼まない。
-    pub fn set_reading(&mut self, reading: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.reading == reading {
-            return;
-        }
-        if reading {
-            self.confirm(window, cx);
-            self.close_menu(window, cx);
-            window.dismiss_virtual_keyboard();
-        }
-        self.reading = reading;
-        self.tools.close();
-        if self.caret_block().is_none()
-            && let Some(page) = self.page
-        {
-            self.click(page.bounds.center(), false);
-        }
-        self.want(Follow::Edge);
-        window.notify_text_input_changed(&self.focus);
-        window.notify_text_selection_changed(&self.focus);
-        cx.notify();
     }
 
     pub fn style(&self) -> Style {
@@ -482,9 +423,6 @@ impl EditorView {
         if !matches!(step, Waiting::Compose(..)) {
             self.taken = None;
         }
-        if self.reading {
-            return;
-        }
         match self.mode {
             Mode::ReadOnly => return,
             Mode::Waiting => {
@@ -611,7 +549,7 @@ impl EditorView {
             report(self.editor.caret());
             self.probe.handle = milliseconds(edited);
         }
-        self.want(Follow::Center);
+        self.want(Follow::Typing);
         self.tools.close();
         self.drop_bar();
         window.notify_text_input_changed(&self.focus);
@@ -837,14 +775,6 @@ impl EditorView {
     ) {
         window.focus(&self.focus, cx);
         self.land();
-        if self.reading {
-            // 軽く押したときだけここに来る（なぞって送る、勢いを止める、長押しは来ない）。
-            // 縦書きのうちに文の位置に直してから、画面の側が向きを替える
-            self.click(event.position, false);
-            self.touched(window, cx);
-            cx.emit(EditorEvent::WriteHere);
-            return;
-        }
         if self.can_type() {
             // 面を送ると止まるので、押すたびに頼む。iPhone では、指を離した処理の中で頼まないと出ない
             window.request_virtual_keyboard();
@@ -1027,7 +957,14 @@ impl EditorView {
     ///
     /// 分けているときの `Center` は、決まった所に置く。それ以外は、見えていなければ見える所まで動かす。
     fn place_caret(&mut self, page: Page, rule: Follow) -> Option<()> {
-        if rule == Follow::Center && self.pull_base.is_some() {
+        if self.pull_base.is_some() && rule == Follow::Typing {
+            // かなになる前のローマ字は、無いものとして置く。次の行へ出ても、行を行き来しない
+            let (target, affinity) = self.editor.typing_target();
+            report(
+                self.editor
+                    .hold_caret_at(target, affinity, page.caret_block()),
+            )
+        } else if rule == Follow::Center && self.pull_base.is_some() {
             report(self.editor.hold_caret(page.caret_block()))
         } else {
             report(self.editor.reveal_caret(page.text_extent()))
@@ -1039,7 +976,14 @@ impl EditorView {
         if self.pull_base.is_none() {
             return;
         }
-        let Some(caret) = report(self.editor.caret()) else {
+        let caret = match rule {
+            Follow::Typing => {
+                let (target, affinity) = self.editor.typing_target();
+                report(self.editor.caret_at(target, affinity))
+            }
+            _ => report(self.editor.caret()),
+        };
+        let Some(caret) = caret else {
             return;
         };
         let next = follow(
@@ -1376,42 +1320,5 @@ impl EditorView {
             );
             set("pullScale", pull.scale().into());
         }
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::clean;
-
-    // 本文の字はフォントに無くてよいので、ここでは ASCII と \u の指定だけを使う。
-
-    #[test]
-    fn line_breaks_become_one_kind() {
-        assert_eq!(clean("a\r\nb\rc\nd"), "a\nb\nc\nd");
-        assert_eq!(clean("a\r\r\nb"), "a\n\nb");
-    }
-
-    #[test]
-    fn line_separators_become_line_breaks() {
-        assert_eq!(
-            clean("a\u{B}b\u{C}c\u{85}d\u{2028}e\u{2029}f"),
-            "a\nb\nc\nd\ne\nf"
-        );
-    }
-
-    #[test]
-    fn controls_other_than_tab_and_newline_and_bom_are_dropped() {
-        assert_eq!(
-            clean("a\0b\u{1}c\u{1F}d\u{7F}e\u{80}\u{9F}f\u{FEFF}"),
-            "abcdef"
-        );
-        assert_eq!(clean("\ta\nb"), "\ta\nb");
-    }
-
-    #[test]
-    fn invisible_characters_that_shape_text_stay() {
-        let text =
-            "\u{1F468}\u{200D}\u{1F469} \u{845B}\u{E0100} \u{2714}\u{FE0F} a\u{AD}b \u{200C}";
-        assert_eq!(clean(text), text);
     }
 }

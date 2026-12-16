@@ -11,6 +11,8 @@ const CARET: f32 = 1.15;
 const CARET_WIDTH: f32 = 2.;
 /// 行頭の余白を、ぶら下がった字のために削るときの下限
 const SHORTEST_HEAD: f32 = 6.;
+/// 1行の字数の下限
+const FEWEST_COLUMNS: f32 = 4.;
 /// スクロールバーの、面の端からのすき間。両端の側と、本文と反対の側。
 const BAR_END: f32 = 8.;
 const BAR_SIDE: f32 = 3.;
@@ -26,6 +28,8 @@ pub(crate) const DIVIDER: f32 = 1.;
 const KEEP_INSIDE: f32 = 2.;
 /// 打ったり動かしたりしたあと、カーソルを置く所。右の拡大の面の、行に沿う長さの何割か（真ん中）
 const INLINE_AT: f32 = 0.5;
+/// 打っている間、カーソルが真ん中より手前へ戻っても、面を動かさない字数
+const BACK_ALLOWED: f32 = 6.;
 /// 同じく、行の進む向きで、右の端から面の幅の何割か。真ん中より少し左に置く
 const BLOCK_AT: f32 = 0.55;
 
@@ -114,16 +118,22 @@ impl Page {
             }
         };
         // 行の終わりにぶら下がった句読点と、その後ろのカーソルは、行の外の余白に出る。収まるように、
-        // 行頭の余白から回す。行の字数は変えない
+        // 行頭の余白から回す。回しても足りない、とても低い面だけ、行の字数を1つ減らす
         let inline = f32::from(if vertical {
             bounds.size.height
         } else {
             bounds.size.width
         });
-        let columns = Self::columns(inline - head - foot, font_size);
+        let missing = |columns: f32| {
+            let tail = inline - head - columns * font_size;
+            font_size + CARET_WIDTH / 2. - tail
+        };
+        let mut columns = Self::columns(inline - head - foot, font_size);
+        if missing(columns) > head - SHORTEST_HEAD && columns > FEWEST_COLUMNS {
+            columns -= 1.;
+        }
         let line = columns * font_size;
-        let tail = inline - head - columns * font_size;
-        let missing = font_size + CARET_WIDTH / 2. - tail;
+        let missing = missing(columns);
         let moved = missing.min(head - SHORTEST_HEAD).max(0.);
         let (head, foot) = (head - moved, foot + moved);
         // 行の幅の真ん中に文字を置く
@@ -299,7 +309,7 @@ impl Page {
 
     /// 1行に入る字数。割り算の誤差で1字減らさない
     fn columns(extent: f32, font_size: f32) -> f32 {
-        (extent / font_size + 0.001).floor().max(4.)
+        (extent / font_size + 0.001).floor().max(FEWEST_COLUMNS)
     }
 
     pub fn metrics(&self) -> Metrics {
@@ -498,15 +508,23 @@ pub(crate) enum Follow {
     Center,
     /// 面の端から2字より内側なら動かさない。本文を押したときは、指の下の字が逃げないように
     Edge,
+    /// 打っている間。前へは真ん中に置くよう進み、後ろへは [`BACK_ALLOWED`] 字まで動かさない。
+    /// 変換で字数が減っても、消しても、面が細かく行き来しないように
+    Typing,
 }
 
 impl Follow {
-    /// 2つの頼みが重なったら、置き直すほうが勝つ。
+    /// 2つの頼みが重なったら、置き直すほうが勝つ。強さは `Center` ＞ `Typing` ＞ `Edge`。
     pub fn merge(self, other: Self) -> Self {
-        if self == Self::Center || other == Self::Center {
-            Self::Center
+        let strength = |rule| match rule {
+            Self::Center => 2,
+            Self::Typing => 1,
+            Self::Edge => 0,
+        };
+        if strength(self) >= strength(other) {
+            self
         } else {
-            Self::Edge
+            other
         }
     }
 }
@@ -514,7 +532,9 @@ impl Follow {
 /// 右の拡大の面で、カーソル（行の中の位置 `caret`）が見えるように、行に沿う位置 `shift` を決める。
 ///
 /// `Center` は、カーソルを面の真ん中に置く。`Edge` は、面の端から2字より内側なら動かさず、外に出たら真ん中へ動かす。
-/// どちらも、行のはじめより前と、行のおわり（`longest`）より先にはずらさない。字の大きさの倍数にそろえる。
+/// `Typing` は、カーソルが真ん中より先へ出たら、真ん中に置くよう前へ動かす。真ん中より手前なら、
+/// [`BACK_ALLOWED`] 字までは動かさず、それを超えたら、その字数の所に収まる分だけ戻す。
+/// どれも、行のはじめより前と、行のおわり（`longest`）より先にはずらさない。動かすときは、字の大きさの倍数にそろえる。
 pub(crate) fn follow(
     rule: Follow,
     shift: f32,
@@ -528,6 +548,11 @@ pub(crate) fn follow(
         return shift;
     }
     let want = ((caret - window * INLINE_AT) / font_size).round() * font_size;
+    if rule == Follow::Typing {
+        // 打ちながら、後ろへ戻るのは `back` まで。面からカーソルが出ないよう、窓の中に収める
+        let back = (BACK_ALLOWED * font_size).min(window * (1. - INLINE_AT) - font_size);
+        return shift.clamp(want, want + back.max(0.)).clamp(0., longest);
+    }
     want.clamp(0., longest)
 }
 
@@ -625,8 +650,7 @@ mod tests {
     fn the_room_after_a_line_holds_a_hung_character_and_the_caret_behind_it() {
         for (vertical, narrow) in [(true, false), (true, true), (false, false), (false, true)] {
             let wide = if narrow { 390. } else { 900. };
-            // 縦書きで高さが 155 より低いと、行の字数を減らさない限り収まらない
-            for tall in (160..900).step_by(7) {
+            for tall in 130..900 {
                 let bounds = Bounds::new(point(px(0.), px(48.)), size(px(wide), px(tall as f32)));
                 for font_size in [16., 18., 21.] {
                     let page = Page::new(bounds, vertical, font_size, narrow);
@@ -655,8 +679,14 @@ mod tests {
                         start(page.text_box(0., span(0, 0., 1.))) >= from_edge,
                         "{name}"
                     );
-                    // 行の字数は、余白を回しても変わらない
-                    assert!(end >= 4. * font_size, "{name}");
+                    assert!(end >= FEWEST_COLUMNS * font_size, "{name}");
+                    if vertical && tall >= 160 {
+                        // 行の字数を減らすのは、とても低い面だけ
+                        let margin = if narrow { [24., 24.] } else { [36., 30.] };
+                        let margin = margin.map(|most: f32| most.min(tall as f32 / 12.));
+                        let room = tall as f32 - margin[0] - margin[1];
+                        assert_eq!(end, Page::columns(room, font_size) * font_size, "{name}");
+                    }
                 }
             }
         }
@@ -847,6 +877,82 @@ mod tests {
         assert_eq!(at(0., 5. * size), 0.);
         // 次の行のはじめに戻ると 0 になる
         assert_eq!(at(shift, 0.), 0.);
+    }
+
+    #[test]
+    fn typing_rule_follows_forward_and_ignores_a_small_step_back() {
+        let (window, size, longest) = (342., 18., 60. * 18. - 342.);
+        let at = |shift, caret| follow(Follow::Typing, shift, caret, window, size, longest);
+        let middle = |caret: f32| ((caret - window / 2.) / size).round() * size;
+        // 前へは、真ん中に置くよう、1字ずつ付いていく。後ろへは戻らない
+        let mut shift = 0.;
+        for column in 0..=58 {
+            let caret = column as f32 * size;
+            let next = at(shift, caret);
+            assert!(next >= shift, "{column}");
+            assert!(caret >= next && caret <= next + window, "{column}");
+            if next != shift && next < longest {
+                assert_eq!(next, middle(caret), "{column}");
+                assert_eq!(next % size, 0., "{column}");
+            }
+            shift = next;
+        }
+        // 6字までの後戻りは動かさない
+        let (shift, caret) = (middle(30. * size), 30. * size);
+        for back in 0..=6 {
+            assert_eq!(at(shift, caret - back as f32 * size), shift, "{back}");
+        }
+        // 7字の後戻りは、6字の所に収まる分だけ戻す
+        let moved = at(shift, caret - 7. * size);
+        assert_eq!(moved, shift - size);
+        assert_eq!(moved % size, 0.);
+        // もっと戻っても、収まる分だけ。カーソルは面の中にある
+        let far = caret - 20. * size;
+        let moved = at(shift, far);
+        assert_eq!(moved, middle(far) + 6. * size);
+        assert!(far >= moved && far <= moved + window);
+        // 行のはじめでは0。改行して行のはじめに戻ると0
+        assert_eq!(at(0., 0.), 0.);
+        assert_eq!(at(shift, 0.), 0.);
+        assert_eq!(at(shift, 3. * size), 0.);
+        // 行のおわりより先へは送らない。おわりで止まっている間の後戻りも動かさない
+        assert_eq!(at(0., 10_000.), longest);
+        assert_eq!(at(longest, 58. * size), longest);
+        assert_eq!(at(longest, 56. * size), longest);
+        // 貼り付けなどで遠くへ飛んでも、必ず見える
+        for (shift, caret) in [(0., 50. * size), (longest, 2. * size), (200., 0.)] {
+            let next = at(shift, caret);
+            assert!(caret >= next && caret <= next + window, "{shift} {caret}");
+        }
+    }
+
+    #[test]
+    fn typing_rule_keeps_the_caret_in_a_narrow_window() {
+        // 面が狭くて6字を許すとカーソルが出てしまうときは、見える範囲に収める
+        let (window, size, longest) = (90., 18., 1000.);
+        for caret in [0., 100., 300., 700.] {
+            for shift in [0., 54., 288., 990.] {
+                let next = follow(Follow::Typing, shift, caret, window, size, longest);
+                assert!(caret >= next && caret <= next + window, "{shift} {caret}");
+            }
+        }
+    }
+
+    #[test]
+    fn follow_rules_merge_by_strength() {
+        use Follow::{Center, Edge, Typing};
+        for (a, b, to) in [
+            (Center, Typing, Center),
+            (Typing, Center, Center),
+            (Center, Edge, Center),
+            (Typing, Edge, Typing),
+            (Edge, Typing, Typing),
+            (Edge, Edge, Edge),
+            (Typing, Typing, Typing),
+            (Center, Center, Center),
+        ] {
+            assert_eq!(a.merge(b), to, "{a:?} {b:?}");
+        }
     }
 
     #[test]

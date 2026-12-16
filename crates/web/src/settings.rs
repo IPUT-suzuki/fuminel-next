@@ -14,12 +14,8 @@ pub const SIZES: [(u8, &str); 3] = [(16, "小"), (18, "中"), (21, "大")];
 pub struct Settings {
     /// スマホ（指で押す端末で、画面の短い辺が 600px より小さい）。ここだけで決める
     pub phone: bool,
-    /// 本文の向き。スマホでは、縦書きは読む画面か、縦書きで書く画面（お試し）で、端末には残さない
+    /// 書き方。スマホでもパソコンでも端末に残し、値が無ければ縦書き
     pub vertical: bool,
-    /// スマホで、縦書きのまま書くか（#127）。縦書きでないときと、パソコンでは使わない
-    pub writing: bool,
-    /// スマホで、読む画面に入る前の書き方が、縦書きだったか。読む画面から戻る先
-    pub back: bool,
     pub size: u8,
     pub dark: bool,
 }
@@ -59,10 +55,7 @@ impl Settings {
         let phone = is_phone();
         Self {
             phone,
-            // スマホは、端末に残した向きを読まず、いつも横書きで始める
-            vertical: !phone && get(DIRECTION).as_deref() != Some("horizontal"),
-            writing: false,
-            back: false,
+            vertical: get(DIRECTION).as_deref() != Some("horizontal"),
             size: size
                 .filter(|size| SIZES.iter().any(|(known, _)| known == size))
                 .unwrap_or(18),
@@ -86,68 +79,17 @@ impl Settings {
         }
         if let Some(storage) = storage() {
             let _ = storage.set_item(THEME, theme);
-            if !self.phone {
-                let _ = storage.set_item(DIRECTION, direction);
-            }
+            let _ = storage.set_item(DIRECTION, direction);
             let _ = storage.set_item(SIZE, &self.size.to_string());
         }
     }
 
-    /// 縦書きで読む画面か。
-    pub fn reading(&self) -> bool {
-        self.phone && self.vertical && !self.writing
-    }
-
-    /// スマホの「見え方」。
-    pub fn view(&self) -> View {
-        match (self.vertical, self.writing) {
-            (false, _) => View::Horizontal,
-            (true, false) => View::Reading,
-            (true, true) => View::Vertical,
-        }
-    }
-
-    /// スマホの「見え方」を替える。読む画面に入るときは、戻る先を覚える。
-    pub fn set_view(&mut self, view: View) {
-        if view == View::Reading && !self.reading() {
-            self.back = self.vertical && self.writing;
-        }
-        (self.vertical, self.writing) = match view {
-            View::Horizontal => (false, false),
-            View::Reading => (true, false),
-            View::Vertical => (true, true),
-        };
-        match view {
-            View::Horizontal => self.back = false,
-            View::Vertical => self.back = true,
-            View::Reading => {}
-        }
-    }
-
-    /// 読む画面から、前に使っていた書き方（はじめは横書き）に戻る。
-    pub fn write_again(&mut self) {
-        self.set_view(if self.back {
-            View::Vertical
-        } else {
-            View::Horizontal
-        });
-    }
-
-    /// 横長の画面では、縦書きで書くには高さが足りないので、その間だけ横書きで書く。
+    /// 横長の画面では、縦書きには高さが足りないので、その間だけ横書きで書く。
     pub fn style(&self, landscape: bool) -> Style {
-        let wide = self.phone && self.view() == View::Vertical && landscape;
+        let wide = self.phone && landscape;
         Style {
             vertical: self.vertical && !wide,
             font_size: self.size.into(),
         }
     }
-}
-
-/// スマホの「見え方」。
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum View {
-    Horizontal,
-    Reading,
-    /// キーボードを出すと、左の引きと右の拡大に分けて書く（お試し）
-    Vertical,
 }

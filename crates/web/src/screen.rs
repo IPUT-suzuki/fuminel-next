@@ -19,7 +19,7 @@ use wasm_bindgen::JsValue;
 use crate::{
     book::Book,
     messages,
-    settings::{SIZES, Settings, View},
+    settings::{SIZES, Settings},
 };
 
 actions!(screen, [Save]);
@@ -328,18 +328,10 @@ impl Screen {
         &mut self,
         _: &Entity<EditorView>,
         event: &EditorEvent,
-        window: &mut Window,
+        _: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match event {
-            // 別のタブが書いている間は、替えても書けない
-            EditorEvent::WriteHere if self.editor.read(cx).mode() == Mode::ReadOnly => {}
-            EditorEvent::WriteHere => {
-                // 押した所にカーソルを置いてある。向きを替えて組み直す時間が入っても、
-                // 指を離した処理の中で頼まないと、iPhone ではキーボードが出ない
-                self.change_settings(Settings::write_again, window, cx);
-                window.request_virtual_keyboard();
-            }
             EditorEvent::Edited => {
                 self.settle(cx);
                 cx.notify();
@@ -408,11 +400,6 @@ impl Screen {
         if ui::palette(cx).dark != self.settings.dark {
             ui::set_dark(self.settings.dark, cx);
         }
-        let reading = self.settings.reading();
-        self.editor.update(cx, |editor, cx| {
-            // 向きを替える前に、見ている所を決める
-            editor.set_reading(reading, window, cx);
-        });
         self.sync_layout(window, cx);
         cx.notify();
     }
@@ -421,9 +408,9 @@ impl Screen {
     fn sync_layout(&self, window: &Window, cx: &mut Context<Self>) {
         let whole = window.viewport_size();
         let style = self.settings.style(whole.width > whole.height);
-        // 縦書きで書くときだけ、キーボードに隠れたぶんを、左の引きと右の拡大に分ける
-        let writing = self.settings.phone && self.settings.view() == View::Vertical;
-        let hidden = self.room.map(|room| room.hidden).filter(|_| writing);
+        // スマホで縦書きのときだけ、キーボードに隠れたぶんを、左の引きと右の拡大に分ける
+        let split = self.settings.phone && self.settings.vertical;
+        let hidden = self.room.map(|room| room.hidden).filter(|_| split);
         self.editor.update(cx, |editor, cx| {
             editor.set_style(style, cx);
             editor.set_split(hidden, cx);
@@ -659,18 +646,6 @@ impl Screen {
             }))
             .child(Icon::Redo.draw(colors.text))
             .when(wide, |this| this.child("やり直す"));
-        let reading = self.settings.reading();
-        let write = ui::button("write", window, cx)
-            .on_click(cx.listener(|screen, _, window, cx| {
-                // 見ていた所のまま横書きに戻る。キーボードは出さない
-                screen.change_settings(Settings::write_again, window, cx);
-                screen.focus_editor(window, cx);
-                // 書けるようになると、ブラウザがキーボードを出そうとする。押した字の所から書くときだけ出す
-                cx.on_next_frame(window, |_, window, cx| {
-                    cx.on_next_frame(window, |_, window, _| window.dismiss_virtual_keyboard());
-                });
-            }))
-            .child("書く");
         div()
             .flex_none()
             .h(px(48.))
@@ -702,8 +677,7 @@ impl Screen {
                         )
                     }),
             )
-            .when(roomy && !reading, |this| this.child(undo).child(redo))
-            .when(roomy && reading, |this| this.child(write))
+            .when(roomy, |this| this.child(undo).child(redo))
             .child(self.render_view_menu(window, cx))
     }
 
@@ -740,39 +714,14 @@ impl Screen {
                         });
                     }
                 };
-                let (label, direction) = if settings.phone {
-                    // 3つは横1列に入らないので、縦に並べる
-                    let choices = [
-                        (0, "横書きで書く"),
-                        (1, "縦書きで読む"),
-                        (2, "縦書きで書く（お試し）"),
-                    ];
-                    let direction = ui::segments_stacked(
-                        "direction",
-                        &choices,
-                        settings.view() as u8,
-                        choose(|settings, value| {
-                            settings.set_view(match value {
-                                0 => View::Horizontal,
-                                1 => View::Reading,
-                                _ => View::Vertical,
-                            });
-                        }),
-                        window,
-                        cx,
-                    );
-                    ("見え方", direction.into_any_element())
-                } else {
-                    let direction = ui::segments(
-                        "direction",
-                        &[(1, "縦書き"), (0, "横書き")],
-                        u8::from(settings.vertical),
-                        choose(|settings, value| settings.vertical = value == 1),
-                        window,
-                        cx,
-                    );
-                    ("書く向き", direction.into_any_element())
-                };
+                let direction = ui::segments(
+                    "direction",
+                    &[(1, "縦書き"), (0, "横書き")],
+                    u8::from(settings.vertical),
+                    choose(|settings, value| settings.vertical = value == 1),
+                    window,
+                    cx,
+                );
                 let size = ui::segments(
                     "size",
                     &SIZES,
@@ -800,7 +749,7 @@ impl Screen {
                     .flex()
                     .flex_col()
                     .gap(px(12.))
-                    .child(group(label, direction))
+                    .child(group("書き方", direction.into_any_element()))
                     .child(group("文字の大きさ", size.into_any_element()))
                     .child(group("明るさ", theme.into_any_element()))
             })
@@ -967,9 +916,7 @@ impl Screen {
         set("titleField", field.into());
         set("count", (editor.character_count() as f64).into());
         set("vertical", editor.style().vertical.into());
-        set("view", (self.settings.view() as u8).into());
         set("phone", self.settings.phone.into());
-        set("reading", self.editor.read(cx).is_reading().into());
         set("size", self.settings.size.into());
         if let Some(room) = self.room {
             set("roomTop", f32::from(room.top).into());
@@ -1036,11 +983,7 @@ impl Render for Screen {
                     .relative()
                     .flex_1()
                     .min_h_0()
-                    .child(self.editor.clone())
-                    // 読む画面でメニューの外を押したときは、メニューを閉じるだけにし、書く画面に替えない
-                    .when(self.menu_open && self.settings.reading(), |this| {
-                        this.child(div().absolute().inset_0().occlude())
-                    }),
+                    .child(self.editor.clone()),
             )
             .when_some(toast, |this, text| {
                 this.child(

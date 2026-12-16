@@ -74,7 +74,7 @@ pub enum WriteError {
     NoHome,
 }
 
-fn body(node: NodeId) -> Home {
+pub(crate) fn body(node: NodeId) -> Home {
     Home {
         node,
         part: Part::Body,

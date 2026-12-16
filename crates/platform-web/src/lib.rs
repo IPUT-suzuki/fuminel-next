@@ -3,6 +3,7 @@
 //! 画面は [`Session`] で作品を開く。保存は別の wasm（`storage-worker`）が裏で行い、
 //! 同じ作品を書けるタブを1つに限る。どちらも画面の技術には依存しない。
 
+pub mod decode;
 pub mod slots;
 pub mod store;
 

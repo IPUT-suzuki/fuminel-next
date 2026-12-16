@@ -291,3 +291,9 @@ pub fn set_title(title: &str) -> bool {
     let op = Op::Work(WorkField::Title(title.to_owned()));
     with(|session| session.update(|work, now| work.push(op, now))).is_ok()
 }
+
+/// バイト列を文字にする。読めなければ `undefined`。
+#[wasm_bindgen]
+pub fn decode_text(bytes: &[u8]) -> Option<String> {
+    platform_web::decode::decode(bytes).ok()
+}
