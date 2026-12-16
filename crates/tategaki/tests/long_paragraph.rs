@@ -2,7 +2,7 @@
 
 mod support;
 
-use model::Content;
+use model::{Content, Mark, MarkKind};
 use support::{METRICS, Page, open_windowed};
 use tategaki::{Goal, Typesetter};
 
@@ -178,4 +178,53 @@ fn 末尾へ飛ぶと終わりまで組む() {
     assert!(layout.is_complete());
     let caret = page.caret().unwrap();
     assert_eq!(caret.line + 1, page.layout(0).unwrap().line_count());
+}
+
+/// 3字ごとに、1字へ2字の読みを付けた1段落。
+fn with_rubies(count: usize) -> Content {
+    tategaki::parse(&"｜漢《かん》字は".repeat(count)).remove(0)
+}
+
+fn lay(content: &Content, window: Option<usize>) -> Vec<tategaki::Glyph> {
+    let mut typesetter = Typesetter::new(support::FONT.to_vec(), METRICS).unwrap();
+    if let Some(window) = window {
+        typesetter.set_window(window);
+    }
+    typesetter.layout(content).unwrap().glyphs()
+}
+
+#[test]
+fn ルビが4096個を超えても全部出る() {
+    let count = 7000;
+    let plain = with_rubies(count);
+    let mut dotted = plain.clone();
+    // 段落全体に付けた傍点は、途中で切って組んでよい（#97）
+    let range = 0..dotted.text.len();
+    let kind = MarkKind::Emphasis;
+    dotted.marks.insert(0, Mark { range, kind });
+    for (name, content, dots) in [("ルビ", plain, 0), ("傍点とルビ", dotted, count * 3)] {
+        let glyphs = lay(&content, None);
+        // 本文と、読みの2字と、傍点
+        assert_eq!(glyphs.len(), count * 3 + count * 2 + dots, "{name}");
+    }
+}
+
+#[test]
+fn 長い傍点の途中で切って組んでも形は変わらない() {
+    let mut content = with_rubies(200);
+    let range = 0..content.text.len();
+    let kind = MarkKind::Emphasis;
+    content.marks.insert(0, Mark { range, kind });
+    let whole = lay(&content, Some(usize::MAX / 4));
+    let cut = lay(&content, Some(WINDOW));
+    assert_eq!(whole.len(), cut.len());
+    for (whole, cut) in whole.iter().zip(&cut) {
+        assert_eq!((whole.id, whole.kind), (cut.id, cut.kind));
+        let gaps = [
+            whole.inline - cut.inline,
+            whole.block - cut.block,
+            whole.size - cut.size,
+        ];
+        assert!(gaps.iter().all(|gap| gap.abs() < 0.01), "{whole:?} {cut:?}");
+    }
 }

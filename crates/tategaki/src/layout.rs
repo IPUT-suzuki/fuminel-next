@@ -341,10 +341,13 @@ impl Typesetter {
                 };
                 if !base {
                     rubies.push(start..start + extent);
-                } else if last != Some(source.clone()) {
-                    let centers = plan.dots(&source).into_iter();
-                    dots.extend(centers.map(|(at, center)| (at, start + extent * center)));
-                    last = Some(source);
+                } else {
+                    let group = plan.upright(source.start).unwrap_or(source);
+                    if last.as_ref() != Some(&group) {
+                        let centers = plan.dots(&group).into_iter();
+                        dots.extend(centers.map(|(at, center)| (at, start + extent * center)));
+                        last = Some(group);
+                    }
                 }
             }
             self.connect(&mut glyphs, dashes)?;
@@ -488,10 +491,9 @@ fn window_end(content: &Content, start: usize, width: usize) -> usize {
         .collect();
     let candidates = tail.char_indices().skip(width).take(width);
     for (at, _) in candidates {
-        let inside = |mark: &Mark| mark.range.start < start + at && start + at < mark.range.end;
         if boundaries.binary_search(&at).is_ok()
             && !joins(text, start + at)
-            && !content.marks.iter().any(inside)
+            && !divides(&content.marks, start + at)
         {
             return start + at;
         }
@@ -531,10 +533,15 @@ fn cut(window: &Content, laid: &TextLayout) -> Option<usize> {
         lines[index - 1].range().end == at
             && boundaries.binary_search(&at).is_ok()
             && !joins(&window.text, at)
-            && !window.marks.iter().any(|mark| {
-                let divided = matches!(mark.kind, MarkKind::Ruby(_) | MarkKind::Upright);
-                divided && mark.range.start < at && at < mark.range.end
-            })
+            && !divides(&window.marks, at)
+    })
+}
+
+/// `at` で切ると、ルビか縦中横の途中になるか。傍点は1字ずつ付くので、どこで切ってもよい。
+fn divides(marks: &[Mark], at: usize) -> bool {
+    marks.iter().any(|mark| {
+        let whole = matches!(mark.kind, MarkKind::Ruby(_) | MarkKind::Upright);
+        whole && mark.range.start < at && at < mark.range.end
     })
 }
 
@@ -576,7 +583,7 @@ fn options(metrics: Metrics) -> Result<LayoutOptions, LayoutError> {
         // 行は前から1行ずつ決める。段落の終わりに打ち足しても、前の行は動かない（#90）
         .with_sequential_lines(true)
         // 上限を超えた段落は、まるごと組めなくなる。改行の無い長い文を貼り付けても出す（#91）。
-        // ルビと縦中横の数の上限（4096）は残す。時間が数の2乗で増えるので、超えたら外して組む
+        // ルビと縦中横の数の上限（4096）は残す。時間が数の2乗で増えるため。短く分けて組むので、ふつうは届かない
         .with_limits(
             ResourceLimits::DEFAULT
                 .with_max_input_bytes(usize::MAX)
@@ -665,7 +672,7 @@ impl Plan {
             let whole = plan.widen(&range) == range;
             let mut marks = content.marks.iter();
             let marked = marks.any(|mark| {
-                !matches!(mark.kind, MarkKind::Anchor(_))
+                matches!(mark.kind, MarkKind::Ruby(_) | MarkKind::Upright)
                     && mark.range.start < range.end
                     && range.start < mark.range.end
             });
@@ -773,7 +780,17 @@ impl Plan {
         constructs.any(|(range, kind)| matches!(kind, Construct::Ruby(_)) && range.contains(&at))
     }
 
-    /// 1つの字形になった範囲の中で、傍点を打つ文字と、その中心。範囲の長さを1として測る。
+    /// `at` を含む、傍点を1つだけ打つ縦中横の範囲。傍点が無ければ調べない。
+    fn upright(&self, at: usize) -> Option<Range<usize>> {
+        let mut constructs = self.constructs.iter().filter(|_| !self.emphasis.is_empty());
+        let found = constructs
+            .find(|(range, kind)| matches!(kind, Construct::TateChuYoko) && range.contains(&at));
+        found.map(|(range, _)| range.clone())
+    }
+
+    /// 1つの字形か、1つの縦中横になった範囲の中で、傍点を打つ文字と、その中心。範囲の長さを1として測る。
+    ///
+    /// 縦中横の文字は横に並ぶので、どれかに付いていれば、真ん中に1つだけ打つ。
     fn dots(&self, cluster: &Range<usize>) -> Vec<(usize, f32)> {
         if self.emphasis.is_empty() {
             return Vec::new();
@@ -782,13 +799,18 @@ impl Plan {
         let to = self.boundaries.partition_point(|at| *at < cluster.end);
         let count = (to - from) as f32;
         let letters = self.boundaries[from..to].iter().enumerate();
-        letters
+        let mut found: Vec<_> = letters
             .filter(|(_, at)| {
                 let dotted = self.emphasis.iter().any(|range| range.contains(*at));
                 dotted && self.text[**at..].chars().next().is_some_and(takes_dot)
             })
             .map(|(index, at)| (*at, (index as f32 + 0.5) / count))
-            .collect()
+            .collect();
+        if self.upright(cluster.start).is_some() {
+            found.truncate(1);
+            found.iter_mut().for_each(|(_, center)| *center = 0.5);
+        }
+        found
     }
 }
 
