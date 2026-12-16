@@ -79,6 +79,8 @@ pub struct Probe {
     pub fit: f64,
     pub paints: u32,
     pub glyphs: usize,
+    /// 描いた字形のうち、字形番号0（四角）のもの。文字表に無い字
+    pub notdef: usize,
     /// 描いた字形の番号と位置から作る指紋。1つでも動くと変わる
     pub layout: u64,
     /// 描いたときの位置。カーソル、変換中の文字のはじめ、道具の帯の左上

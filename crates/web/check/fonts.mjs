@@ -11,6 +11,10 @@ const RARE = `　鬱蒼とした森の奥で、朧な灯りが揺れていた。
 　He said “Rust と gpui” (3.14) ABC xyz. 曖昧、籠、鬩ぎ合う魑魅魍魎。
 　丼丿乂乖乘亂亅豫亊舒弍于亞亟亠亢亰亳亶从仍仄仆仂仗仞仭仟价伉佚估`
 const PARTS = 7
+/** 公式の全部入りの書体に替えるまで、四角で出た字（#105）。「𰻞」と「龘」は増えた字、「简」は簡体字。 */
+const FULL = '𰻞𰻞麺、龘、简体字。'
+const horizontal = () => localStorage.setItem('fuminel-direction', 'horizontal')
+const partNumbers = (server) => server.parts().map((name) => Number(name.match(/part-(\d+)-/)[1]))
 const TITLE = '𠮷野家の鬱蒼たる竈、罅、饅頭'
 
 /** 題名と本文。知らせの出る所は入れない。 */
@@ -161,6 +165,46 @@ export const checkFonts = async ({ check, server, reopens, asks }) => {
     assert.deepEqual(screen.errors, [])
     return `違う画素：待つ間は題名 ${before.title.pixels}・本文 ${before.body.pixels}、届いたあと ${gaps.title.pixels}・${gaps.body.pixels}`
   })
+
+  for (const [name, init] of [['縦書き'], ['横書き', horizontal]]) {
+    await check(`フォント：${name}で、珍しい漢字（𰻞・龘・简）が四角にならず、部品が読まれて出る`, async ({ context, open }) => {
+      const screen = await open(init)
+      assert.equal((await screen.probe()).vertical, !init)
+      await screen.paste(FULL)
+      await screen.saved()
+      await forget(screen)
+      server.asked.length = 0
+      server.held.length = 0
+      server.answer = parts('hold')
+      await reload(screen)
+      // 部品が届く前でも、字形番号は0（四角）ではなく、文字表から決まっている
+      const before = await screen.probe()
+      assert.equal(await screen.text(), FULL)
+      assert.ok(before.glyphs === [...FULL].length, `${before.glyphs}字`)
+      assert.equal(before.notdef, 0, `四角が ${before.notdef}字`)
+      assert.ok(server.held.length > 0)
+      // 増えた字は、16番より後ろの部品にある
+      assert.ok(partNumbers(server).some((part) => part >= 16), `${partNumbers(server)}`)
+      const waiting = await screen.page.screenshot()
+      server.answer = () => undefined
+      for (const { send } of server.held.splice(0)) send()
+      // 部品が届くと、字の輪郭が出る
+      const blank = await context.newPage()
+      let gap
+      for (let i = 0; i < 100; i++) {
+        gap = await difference(blank, await screen.page.screenshot(), waiting)
+        if (gap.pixels > 300) break
+        await wait(100)
+      }
+      await blank.close()
+      assert.ok(gap.pixels > 300, `部品が届いても字が出ない：${JSON.stringify(gap)}`)
+      const after = await screen.probe()
+      assert.equal(after.notdef, 0)
+      assert.equal(after.layout, before.layout, '部品が届いて字の位置が動いた')
+      assert.deepEqual(screen.errors, [])
+      return `待つ間と届いたあとの違う画素 ${gap.pixels}、読んだ部品 ${[...new Set(partNumbers(server))].join('・')}`
+    })
+  }
 
   await check('フォント：開いたときに、見えていない所の部品も頼む', async ({ open }) => {
     const screen = await open()

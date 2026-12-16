@@ -901,6 +901,7 @@ impl Screen {
         set("fitMs", probe.fit.into());
         set("paints", probe.paints.into());
         set("glyphs", (probe.glyphs as f64).into());
+        set("notdef", (probe.notdef as f64).into());
         set("layout", format!("{:016x}", probe.layout).into());
         editor.probe_positions(&mut |key, value| set(key, value.into()));
     }

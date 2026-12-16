@@ -27,7 +27,14 @@ OUT = FONT.parent / "split"
 FREQUENCY = HERE / "frequency.txt"
 
 FAMILY = "Noto Serif JP"
-PARTS = 16
+# 部品の数。前の書体（#105 より前）にあった字は、前の16個にそのまま入れる。書体を全部入りに替えて増えた字だけを、後ろの部品に入れる
+PREVIOUS_PARTS = 16
+ADDED_PARTS = 25
+# 異体字の指定（U+E0100 など）からしか届かない字形を入れる、いちばん後ろの部品の数
+VARIANT_PARTS = 2
+PARTS = PREVIOUS_PARTS + ADDED_PARTS + VARIANT_PARTS
+# 前の書体にあった字。前の部品の字の並べ方を、今も同じにするために要る
+PREVIOUS = HERE / "previous-chars.txt"
 # 字形の持ち主の表（owner.bin）で、部品の番号の代わりに使う値
 CORE = 255
 NOBODY = 254
@@ -108,6 +115,15 @@ def reachable(chars: set[int]) -> set[int]:
     return {ids[name] for name in subsetter.glyphs_retained}
 
 
+def variant_glyphs(font: TTFont) -> list[int]:
+    """異体字の指定（cmap の形式14）が選ぶ字形番号。もとの字の番号の順。"""
+    ids = glyph_ids(font)
+    [table] = [table for table in font["cmap"].tables if table.format == 14]
+    pairs = [(char, selector, name) for selector, chars in table.uvsDict.items() for char, name in chars]
+    # 名前が None のものは、もとの字と同じ字形
+    return list(dict.fromkeys(ids[name] for _, _, name in sorted(p for p in pairs if p[2])))
+
+
 def outline_sizes() -> dict[int, int]:
     """文字ごとの、輪郭のバイト数。"""
     font = load()
@@ -146,21 +162,47 @@ def arrange(chars: set[int], frequent: str) -> list[int]:
     return sorted(chars, key=lambda c: (rank.get(c, len(rank)), c not in level2, c))
 
 
+def previous_characters() -> set[int]:
+    """前の書体にあった字。1行に1つの字か、字の範囲を16進数で書く。"""
+    chars = set()
+    for line in PREVIOUS.read_text().split():
+        first, _, last = line.partition("-")
+        chars |= set(range(int(first, 16), int(last or first, 16) + 1))
+    return chars
+
+
+def divide_parts(have: set[int], frequent: str) -> list[set[int]]:
+    """核に無い字の、部品ごとの分け方。
+
+    前の書体にあった字は、前と同じ並べ方で前の部品に入れる。増えた字は、字の番号の順に後ろの部品に入れる。
+    """
+    before = have & previous_characters()
+    rest = arrange(before - core_characters(), frequent)
+    return [*divide(rest, PREVIOUS_PARTS), *divide(sorted(have - before), ADDED_PARTS)]
+
+
 def owners() -> list[int]:
     """字形番号ごとの持ち主。部品の番号か、CORE か、組版で出てこない字形なら NOBODY。"""
     font = load()
     have = set(font.getBestCmap())
+    before = have & previous_characters()
     core = core_characters() & have
-    rest = arrange(have - core, FREQUENCY.read_text(encoding="utf-8").strip())
+    parts = divide_parts(have - core, FREQUENCY.read_text(encoding="utf-8").strip())
+    groups = [(CORE, core), *enumerate(parts)]
     result = [NOBODY] * len(font.getGlyphOrder())
-    for owner, chars in [(CORE, core), *enumerate(divide(rest, PARTS))]:
+    for owner, chars in groups:
         for glyph in reachable(chars):
             if result[glyph] == NOBODY:
                 result[glyph] = owner
-    # 別々の部品の字が並んだときだけ現れる字形（「#」と囲みキーキャップなど）は、最後の部品に入れる
-    for glyph in reachable(have):
-        if result[glyph] == NOBODY:
-            result[glyph] = PARTS - 1
+    # 別々の部品の字が並んだときだけ現れる字形（「#」と囲みキーキャップなど）は、最後の部品に入れる。
+    # 前の書体にあった字の分は、前と同じ部品に入れる
+    for last, chars in [(PREVIOUS_PARTS - 1, before), (PREVIOUS_PARTS + ADDED_PARTS - 1, have)]:
+        for glyph in reachable(chars):
+            if result[glyph] == NOBODY:
+                result[glyph] = last
+    variants = [glyph for glyph in variant_glyphs(font) if result[glyph] == NOBODY]
+    for i, glyph in enumerate(variants):
+        result[glyph] = PREVIOUS_PARTS + ADDED_PARTS + i * VARIANT_PARTS // len(variants)
     return result
 
 

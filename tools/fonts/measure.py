@@ -23,7 +23,7 @@ def main() -> None:
     texts = {p.stem: p.read_text(encoding="utf-8") for p in (split.HERE / "corpus").glob("*.txt")}
     for name, text in sorted(texts.items()):
         others = corpus.frequent(other for key, other in texts.items() if key != name)
-        divided = split.divide(split.arrange(rest, others), split.PARTS)
+        divided = split.divide_parts(rest, others)
         part_of = {chr(char): i for i, chars in enumerate(divided) for char in chars}
 
         def needed(piece: str) -> tuple[int, int]:
