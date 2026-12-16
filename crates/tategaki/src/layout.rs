@@ -3,8 +3,8 @@ use std::{collections::HashMap, ops::Range};
 use icu_segmenter::GraphemeClusterSegmenter;
 use jlreq::{
     Affinity, DocumentBuilder, FontLibrary, GlyphTransform, LayoutEngine, LayoutError,
-    LayoutOptions, MetricsFrame, OpenTypeFeature, OpenTypeTag, Point, SpanStyle, TextLayout,
-    WritingMode,
+    LayoutOptions, MetricsFrame, OpenTypeFeature, OpenTypeTag, Point, ResourceLimits, SpanStyle,
+    TextLayout, WritingMode,
 };
 use model::{Content, MarkKind};
 
@@ -219,6 +219,8 @@ impl Typesetter {
     }
 
     /// 段落を組む。飾りがどんな範囲に付いていても組む。飾りと字形が合わなければ、飾りを外して組む。
+    ///
+    /// 1つの段落が組めないだけで画面の全部が出なくなるので、どんな文字が並んでいても組む（#91）。
     pub fn layout(&mut self, content: &Content) -> Result<ParagraphLayout, LayoutError> {
         let metrics = self.metrics;
         if content.text.is_empty() {
@@ -240,10 +242,11 @@ impl Typesetter {
             text = self.compose(&plan, options);
         }
         if text.is_err() {
-            plan = Plan {
-                text: plan.text,
-                ..Plan::default()
-            };
+            plan = plan.without_marks();
+            text = self.compose(&plan, self.options.clone());
+        }
+        if text.is_err() {
+            plan = Plan::bare(&content.text);
             text = self.compose(&plan, self.options.clone());
         }
         let text = text?;
@@ -258,8 +261,8 @@ impl Typesetter {
 
     fn compose(&mut self, plan: &Plan, options: LayoutOptions) -> Result<TextLayout, LayoutError> {
         let mut document = DocumentBuilder::new(&*plan.text);
-        for range in &plan.dashes {
-            // 1つずつ全角の分離禁止文字として組む。長さの半端な字形と、つながった字形は使わない
+        for range in plan.dashes.iter().chain(&plan.tabs) {
+            // 1つずつ全角の文字として組む。長さの半端な字形と、つながった字形は使わない
             let style = SpanStyle::new()
                 .with_frame(MetricsFrame::FullEm)
                 .with_feature(feature("fwid", 1)?)
@@ -486,6 +489,16 @@ fn options(metrics: Metrics) -> Result<LayoutOptions, LayoutError> {
         .with_feature(feature("kern", u32::from(metrics.vertical))?)
         // 決まりどおりに折ると枠に収まらない並びは、決まりをゆるめて折る（#83）
         .with_emergency_breaks(true)
+        // 上限を超えた段落は、まるごと組めなくなる。改行の無い長い文を貼り付けても出す（#91）。
+        // ルビと縦中横の数の上限（4096）は残す。時間が数の2乗で増えるので、超えたら外して組む
+        .with_limits(
+            ResourceLimits::DEFAULT
+                .with_max_input_bytes(usize::MAX)
+                .with_max_paragraphs(usize::MAX)
+                .with_max_runs(usize::MAX)
+                .with_max_glyphs(usize::MAX)
+                .with_max_core_operations(usize::MAX),
+        )
         .with_line_gap(metrics.line_pitch - metrics.font_size)
 }
 
@@ -507,6 +520,8 @@ struct Plan {
     constructs: Vec<(Range<usize>, Construct)>,
     /// 続いているダッシュ
     dashes: Vec<Range<usize>>,
+    /// 続いているタブ。`text` では半角の空白に替えてあり、1つを全角の空き1つとして組む
+    tabs: Vec<Range<usize>>,
     /// 横書きの、続いている欧文
     western: Vec<Range<usize>>,
     /// 傍点を付ける範囲。
@@ -523,19 +538,15 @@ impl Plan {
         let vertical = metrics.vertical;
         // 「―」も同じダッシュとして組む。バイト数は変わらない
         let mut plan = Self {
-            text: content.text.replace('―', "—"),
+            text: content.text.replace('―', "—").replace('\t', " "),
+            tabs: runs(&content.text, '\t'),
             ..Self::default()
         };
-        for (at, dash) in plan.text.match_indices('—') {
-            match plan.dashes.last_mut() {
-                Some(last) if last.end == at => last.end += dash.len(),
-                _ => plan.dashes.push(at..at + dash.len()),
-            }
-        }
+        plan.dashes = runs(&plan.text, '—');
         let numbers = if vertical {
             tate_chu_yoko(&plan.text)
         } else {
-            plan.western = western(&plan.text);
+            plan.western = western(&content.text);
             Vec::new()
         };
         let mut marks = content.marks.iter();
@@ -577,6 +588,39 @@ impl Plan {
             }
         }
         plan
+    }
+
+    /// 飾りと縦中横を外したもの。
+    fn without_marks(self) -> Self {
+        Self {
+            constructs: Vec::new(),
+            emphasis: Vec::new(),
+            boundaries: Vec::new(),
+            ..self
+        }
+    }
+
+    /// 特別な組み方を全部外し、組めない原因になりそうな文字も、同じバイト数の空白か記号に替えたもの。
+    ///
+    /// ふつうの文字と記号だけを残す。ほかの組み方がすべて失敗したときに、文字だけは出すために使う。
+    fn bare(text: &str) -> Self {
+        let safe = |ch: char| match ch {
+            ' '..='~' | '\u{a1}'..='\u{ac}' | '\u{ae}'..='\u{24f}' => ch,
+            'Α'..='Ω' | 'α'..='ω' | 'А'..='я' | '\u{3000}'..='\u{3029}' => ch,
+            'ぁ'..='ゖ' | 'ァ'..='ー' | '…' | '‥' | '—' | '―' => ch,
+            '\u{3400}'..='\u{4dbf}' | '一'..='\u{9fff}' | '！'..='～' => ch,
+            '\u{20000}'..='\u{3ffff}' => ch,
+            _ => match ch.len_utf8() {
+                1 => ' ',
+                2 => '\u{a0}',
+                3 => '〓',
+                _ => '\u{f0000}',
+            },
+        };
+        Self {
+            text: text.chars().map(safe).collect(),
+            ..Self::default()
+        }
     }
 
     /// まとまりの途中で切れている範囲を、境目まで広げる。
@@ -662,17 +706,31 @@ impl Plan {
     }
 }
 
+/// `letter` が続いている範囲。
+fn runs(text: &str, letter: char) -> Vec<Range<usize>> {
+    let mut out: Vec<Range<usize>> = Vec::new();
+    for (at, found) in text.match_indices(letter) {
+        let end = at + found.len();
+        match out.last_mut() {
+            Some(last) if last.end == at => last.end = end,
+            _ => out.push(at..end),
+        }
+    }
+    out
+}
+
 /// 傍点を打つ文字か。慣行として、空白・句読点・括弧には打たない（JLREQ 3.3.9）。
 fn takes_dot(ch: char) -> bool {
     !ch.is_whitespace()
         && !"、。，．,.「」『』（）()〈〉《》【】〔〕［］[]｛｝{}〘〙〖〗“”‘’〝〟".contains(ch)
 }
 
-/// 2文字以上続く欧文。空白と、欧文の引用符やハイフンも含む。
+/// 2文字以上続く欧文。空白と、欧文の引用符やハイフンも含む。全角の空きにするタブは含まない。
 fn western(text: &str) -> Vec<Range<usize>> {
     let mut out: Vec<Range<usize>> = Vec::new();
     for (at, ch) in text.char_indices() {
-        if matches!(ch, '\0'..'\u{2000}' | '\u{2010}'..='\u{2013}' | '\u{2018}'..='\u{201f}') {
+        if matches!(ch, '\0'..='\u{8}' | '\n'..'\u{2000}' | '\u{2010}'..='\u{2013}' | '\u{2018}'..='\u{201f}')
+        {
             let end = at + ch.len_utf8();
             match out.last_mut() {
                 Some(last) if last.end == at => last.end = end,
@@ -704,4 +762,33 @@ fn tate_chu_yoko(text: &str) -> Vec<Range<usize>> {
         start += word;
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const FONT: &[u8] =
+        include_bytes!("../../../assets/fonts/noto-serif-jp/NotoSerifJP-Regular.otf");
+
+    #[test]
+    fn 最後の手段ではふつうの文字を残し位置も変えない() {
+        let text = "\0あ漢\tア\u{300}é、שa😀\u{202e}葛\u{e0100}1𠮷。";
+        let plan = Plan::bare(text);
+        assert_eq!(plan.text.len(), text.len());
+        let kept = plan.text.chars().filter(|ch| text.contains(*ch));
+        assert_eq!(kept.collect::<String>(), "あ漢アé、a葛1𠮷。");
+        for vertical in [true, false] {
+            let metrics = Metrics {
+                font_size: 20.,
+                line_pitch: 34.,
+                line_extent: 100.,
+                vertical,
+            };
+            let mut typesetter = Typesetter::new(FONT.to_vec(), metrics).unwrap();
+            let options = typesetter.options.clone();
+            let text = typesetter.compose(&plan, options).unwrap();
+            assert_eq!(text.glyphs().count(), plan.text.chars().count());
+        }
+    }
 }
