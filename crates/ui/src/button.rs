@@ -2,8 +2,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnyView, App, AppContext as _, BoxShadow, Context, FontWeight, Hsla, InteractiveElement as _,
-    IntoElement, ParentElement as _, Render, SharedString, Styled, Window, div, point,
-    prelude::FluentBuilder as _, px,
+    IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled,
+    Window, div, point, prelude::FluentBuilder as _, px,
 };
 use gpui_base::{Button, Toggle, ToggleGroup};
 
@@ -64,6 +64,14 @@ pub fn filled(id: &'static str, window: &Window, cx: &App) -> Button {
 /// 指したときに出す、短い説明。
 pub fn hint(text: &'static str) -> impl Fn(&mut Window, &mut App) -> AnyView + 'static {
     move |_, cx| cx.new(|_| Hint(text)).into()
+}
+
+/// ボタンに説明を付ける。`touch` が真（指で使っているとき）は付けない。
+///
+/// 説明の付いたものを長く押すと、gpui は説明を出して、押したことにしない。説明は
+/// 「Ctrl+Z」などマウスとキーボード向けで、指では要らない。
+pub fn hinted(button: Button, text: &'static str, touch: bool) -> Button {
+    button.when(!touch, |this| this.tooltip(hint(text)))
 }
 
 struct Hint(&'static str);

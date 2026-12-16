@@ -1,6 +1,29 @@
 //! 端末に保存する窓口。
 
+use std::time::Duration;
+
 use sync::{Save, Stored};
+
+use crate::{Access, Problem};
+
+/// 窓口から届いた出来事と、時計で動くもの。[`crate::Work`] と [`crate::Shelf`]。
+///
+/// 画面の側は、これを通して、タブの出来事と時計をつなぐ。
+pub trait Machine {
+    fn handle(&mut self, event: Event, now: Duration);
+    /// [`Self::wake_at`] の時刻に呼ぶ。
+    fn tick(&mut self, now: Duration);
+    /// 次に [`Self::tick`] を呼ぶ時刻。
+    fn wake_at(&self) -> Option<Duration>;
+    /// 時刻を待たずに保存する。
+    fn save_now(&mut self, now: Duration);
+    /// 画面に出すものが変わったかを見るための、今の書けるかどうかと知らせること。
+    fn shown(&self) -> (Access, Option<Problem>);
+    /// 窓口を作り直して、開き直す必要があるか。
+    fn wants_restart(&self) -> bool {
+        false
+    }
+}
 
 /// 1つの作品の置き場。どの操作もすぐに戻り、結果は [`Event`] で返す。
 ///

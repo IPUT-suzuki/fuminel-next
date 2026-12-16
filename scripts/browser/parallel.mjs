@@ -2,6 +2,7 @@
 // 使い方：node scripts/browser/parallel.mjs [--shard=<何台目>/<台数>] <同時に動かす数> <check.mjs> [<check.mjs> …]
 //
 // どのプロセスも試験を上から順に見ていき、まだ誰も始めていないものだけを引き受ける（suite.mjs）。
+// 速さを測る試験（`alone`）は、ほかの試験に機械を取られると遅く出るので、ほかが終わってから1件ずつ動かす。
 // --shard を渡すと、上から数えて自分の番の試験だけを動かす。全部の台を合わせると、どの試験もちょうど1度動く。
 import { fork } from 'node:child_process'
 import { summarize } from './suite.mjs'
@@ -12,22 +13,26 @@ const [count, ...files] = args
 const began = Date.now()
 /** 見た試験と、それが全体の何番目か。どのプロセスも上から順に見るので、番号はどの台でも同じになる。 */
 const seen = new Map(files.map((file) => [file, new Set()]))
+/** あとで1件ずつ動かす試験。 */
+const waiting = new Map(files.map((file) => [file, new Set()]))
 const results = []
 
-const run = (file) =>
+/** `alone` なら、あとに回した試験だけを引き受ける。 */
+const run = (file, alone = false) =>
   new Promise((done) => {
     let running
     const child = fork(file)
-    child.on('message', ({ claim, result }) => {
+    child.on('message', ({ claim, alone: speed, result }) => {
       if (result) {
         results.push({ file, ...result })
         running = undefined
       }
       if (!claim) return
       const names = seen.get(file)
-      const mine = names.size % shards === shard - 1
-      const yours = !names.has(claim) && mine
+      const mine = !alone && !names.has(claim) && names.size % shards === shard - 1
       names.add(claim)
+      if (mine && speed) waiting.get(file).add(claim)
+      const yours = alone ? waiting.get(file).delete(claim) : mine && !speed
       if (yours) running = claim
       child.send({ yours })
     })
@@ -46,6 +51,15 @@ await Promise.all(
     for (const file of files) await run(file)
   }),
 )
+for (const file of files) {
+  const left = waiting.get(file)
+  // 途中で止まったら、残りを新しいプロセスで続ける。1件も進まなければ、そこでやめる
+  for (let before = Infinity; left.size && left.size < before; ) {
+    before = left.size
+    await run(file, true)
+  }
+  for (const name of left) results.push({ file, ok: false, name, note: '動かせなかった' })
+}
 for (const file of files) {
   if (!results.some((result) => result.file === file)) results.push({ file, ok: false, name: file, note: '試験が1件も動いていない' })
 }

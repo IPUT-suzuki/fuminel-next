@@ -5,7 +5,7 @@ use model::{
 };
 use sync::{Pos, Replica};
 
-use crate::{ANSWER, Event, Storage, StorageError, TAKE_OVER, schedule::Schedule};
+use crate::{ANSWER, Event, Machine, Storage, StorageError, TAKE_OVER, schedule::Schedule};
 
 /// 開いている1つの作品。
 ///
@@ -428,5 +428,27 @@ impl<S: Storage> Work<S> {
             self.on_disk = false;
         }
         self.problem = Some(Problem::Stopped(error));
+    }
+}
+
+impl<S: Storage> Machine for Work<S> {
+    fn handle(&mut self, event: Event, now: Duration) {
+        Work::handle(self, event, now);
+    }
+
+    fn tick(&mut self, now: Duration) {
+        Work::tick(self, now);
+    }
+
+    fn wake_at(&self) -> Option<Duration> {
+        Work::wake_at(self)
+    }
+
+    fn save_now(&mut self, now: Duration) {
+        Work::save_now(self, now);
+    }
+
+    fn shown(&self) -> (Access, Option<Problem>) {
+        (self.access(), self.problem().cloned())
     }
 }

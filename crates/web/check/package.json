@@ -6,9 +6,11 @@
     "check": "node check.mjs",
     "bench": "node bench.mjs",
     "random": "node random.mjs",
+    "take-record": "node take.mjs",
     "photo": "node photo.mjs",
     "photo-split": "node photo-split.mjs",
     "photo-viewport": "node photo-viewport.mjs",
+    "photo-times": "node photo-times.mjs",
     "photo-follow": "node photo-follow.mjs"
   },
   "devDependencies": { "playwright": "1.65.1" }

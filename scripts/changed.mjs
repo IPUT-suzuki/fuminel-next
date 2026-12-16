@@ -45,6 +45,6 @@ const MOST_SHARDS = 10
 const count = browser
   .flatMap(({ crate }) => readdirSync(`crates/${crate}/check`).map((file) => `crates/${crate}/check/${file}`))
   .filter((file) => file.endsWith('.mjs'))
-  .reduce((sum, file) => sum + (readFileSync(file, 'utf8').match(/^\s*await check\(/gm)?.length ?? 0), 0)
+  .reduce((sum, file) => sum + (readFileSync(file, 'utf8').match(/^\s*await check(Speed)?\(/gm)?.length ?? 0), 0)
 const shards = Math.min(MOST_SHARDS, Math.max(1, Math.ceil(count / PER_SHARD)))
 console.log(`shards=${JSON.stringify(Array.from({ length: shards }, (_, i) => i + 1))}`)
