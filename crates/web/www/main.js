@@ -32,11 +32,14 @@ try {
   const mark = (name) => performance.mark(`fuminel:${name}`)
   const core = 'CORE_FONT'
   const query = new URLSearchParams(location.search)
+  // ?record のときだけ、画面を作る前から出来事を書き留める
+  const record = query.has('record') ? (await import('./record.js')).start() : null
   const [font] = await Promise.all([read(core).then((bytes) => (mark('font'), bytes)), init().then(() => mark('init'))])
   started = true
   mark('start')
   app.start(font, () => {
     mark('ready')
+    record?.ready(app)
     find('loading')?.remove()
     if (query.has('times')) import('./times.js').then((times) => times.show({ app, core }))
   })
