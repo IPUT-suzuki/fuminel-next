@@ -40,7 +40,7 @@ const worker = new URL('./worker.js', import.meta.url).href
 const [font] = await Promise.all([
   read(core).then((bytes) => (mark('font'), bytes)),
   init().then(() => mark('init')),
-  ...['./worker.js', './storage-worker.js'].map(async (name) => {
+  ...['./worker.js', './storage-worker.js', './storage-worker_bg.wasm'].map(async (name) => {
     const response = await fetch(new URL(name, import.meta.url))
     if (!response.ok) throw new Error(`${name} を読めません（${response.status}）`)
     await response.arrayBuffer()

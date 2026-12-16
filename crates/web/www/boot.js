@@ -42,13 +42,14 @@
   }
 
   const fail = async (error) => {
-    // 画面が止まった知らせは、main.js が出している
-    if (!find('loading')) return
+    // 読み込んだあとの失敗は、案内を出さない
+    if (!find('loading')) throw error
     if (await reopen()) return
     find('status').textContent = '読み込めませんでした。つながりを確かめて、開き直してください。'
     find('retry').hidden = false
     find('retry').onclick = () => location.reload()
-    console.error(error)
+    // プログラムが止まったのなら、main.js の見張りが、この案内を「画面が止まりました」に替える
+    throw error
   }
 
   // main.js は画面の部品を引くので、HTML を読み終えてから始める。main.js は index.html の modulepreload で先に読み始めている

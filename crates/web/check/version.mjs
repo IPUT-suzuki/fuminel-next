@@ -67,7 +67,7 @@ export const checkVersion = async ({ check, server, SAMPLE }) => {
     await blank.close()
   }
 
-  for (const file of ['app.css', 'main.js', 'fonts.js', 'web.js', 'web_bg.wasm', 'worker.js', 'storage-worker.js']) {
+  for (const file of ['app.css', 'main.js', 'fonts.js', 'web.js', 'web_bg.wasm', 'worker.js', 'storage-worker.js', 'storage-worker_bg.wasm']) {
     await check(`配信の版：${file} を頼む前に版が入れ替わっても、自動で1回だけ開き直し、新しい版だけで開く。前に書いた文章が残っている`, async ({ open, context }) => {
       await written(open, context)
       const old = current(server)
@@ -104,6 +104,17 @@ export const checkVersion = async ({ check, server, SAMPLE }) => {
     await screen.page.click('#retry')
     await told(screen)
     assert.equal(screen.navigations, 2)
+  })
+
+  await check('配信の版：画面を作る途中でプログラムが止まったときは、つながりの案内ではなく「画面が止まりました」を出す', async ({ context }) => {
+    const source = readFileSync(join(server.dist, 'v', current(server), 'web.js'), 'utf8')
+    const broken = source.replace(/export function start\(.*\{/, "$&\nthrow new WebAssembly.RuntimeError('unreachable')")
+    assert.notEqual(broken, source)
+    server.answer = (name) => (name.endsWith('/web.js') ? broken : undefined)
+    const screen = await load(context)
+    await screen.page.waitForSelector('#stopped', { state: 'visible', timeout: 15_000 * slack })
+    assert.equal(await screen.page.locator('#loading').count(), 0)
+    assert.equal(screen.navigations, 1)
   })
 
   await check('配信の版：開き直した先でも読めず、版がまた違うとき（行き来するとき）も、1回しか開き直さない', async ({ context }) => {
