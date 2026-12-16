@@ -1040,6 +1040,217 @@ fn erasing_only_removes_the_asked_work() {
     assert_eq!(left, ["bird", "cat"]);
 }
 
+// --- 保存し終えるまで、フォルダを消し始めない ---
+
+/// `cat` だけがゴミ箱にある本棚。ゴミ箱に入れた保存は、まだ終えていない。
+fn trashing(name: &str) -> Rig {
+    let mut rig = Rig::new();
+    let work = saved_work("題", "字");
+    rig.shelf.mirror(name, &work, true, false, ms(0), 1);
+    rig.finish();
+    rig.names(&[name]);
+    rig.shelf.trash(name, ms(1)).unwrap();
+    assert_eq!(rig.saving(), 1);
+    rig
+}
+
+#[test]
+fn the_folder_is_not_erased_until_the_trash_is_saved() {
+    let mut rig = trashing("cat");
+    rig.shelf.erase("cat", ms(2)).unwrap();
+    assert!(rig.works.borrow().erased.is_empty());
+    assert!(rig.shelf.take_outcomes().is_empty());
+
+    // 保存し終えたら、1回だけ頼む
+    assert_eq!(rig.finish(), 1);
+    assert_eq!(rig.works.borrow().erased, ["cat"]);
+    assert!(rig.shelf.take_outcomes().is_empty());
+    rig.shelf.tick(ms(3));
+    assert_eq!(rig.works.borrow().erased, ["cat"]);
+
+    // 答えが届いたら、結果は1つ
+    rig.shelf.handle_works(erased("cat", Ok(())), ms(4));
+    assert_eq!(rig.shelf.take_outcomes(), [("cat".to_owned(), Erase::Done)]);
+    rig.finish();
+    assert!(rig.shelf.trash_rows().is_empty());
+}
+
+#[test]
+fn the_erase_waits_for_every_save_that_is_still_running() {
+    // 保存している間に、さらに変更が入った。全部が残ってから頼む
+    let mut rig = trashing("cat");
+    let work = saved_work("新しい題", "字");
+    rig.shelf.mirror("dog", &work, true, false, ms(2), 2);
+    rig.shelf.erase("cat", ms(3)).unwrap();
+    let first = mem::take(&mut rig.calls.borrow_mut().saves);
+    assert_eq!(first.len(), 1);
+    for save in first {
+        match save {
+            Save::Append(bytes) => rig.file.extend(bytes),
+            Save::Rewrite { file, .. } => rig.file = file,
+        }
+        rig.shelf.handle(Event::Saved, ms(4));
+    }
+    // 1つ目が済んだだけで、次の保存が始まっている
+    assert_eq!(rig.saving(), 1);
+    assert!(rig.works.borrow().erased.is_empty());
+    rig.finish();
+    assert_eq!(rig.works.borrow().erased, ["cat"]);
+}
+
+#[test]
+fn a_restore_while_waiting_ends_the_erase_at_once() {
+    let mut rig = trashing("cat");
+    rig.shelf.erase("cat", ms(2)).unwrap();
+    rig.shelf.restore("cat", ms(3)).unwrap();
+    // 保存を待たずに、結果が1つ出る
+    assert_eq!(
+        rig.shelf.take_outcomes(),
+        [("cat".to_owned(), Erase::NotTrashed)]
+    );
+    rig.finish();
+    assert!(rig.works.borrow().erased.is_empty());
+    assert!(rig.shelf.take_outcomes().is_empty());
+    assert_eq!(Rig::names_of(&rig.shelf.rows()), ["cat"]);
+}
+
+#[test]
+fn a_failed_save_ends_the_erase_and_the_next_one_goes_after_the_retry() {
+    let mut rig = trashing("cat");
+    rig.shelf.erase("cat", ms(2)).unwrap();
+    let error = StorageError::Other("書けない".to_owned());
+    rig.calls.borrow_mut().saves.clear();
+    rig.shelf.handle(Event::SaveFailed(error.clone()), ms(3));
+    assert_eq!(
+        rig.shelf.take_outcomes(),
+        [("cat".to_owned(), Erase::Failed(error))]
+    );
+    assert!(rig.works.borrow().erased.is_empty());
+    // ゴミ箱に入れた変更は残っていて、保存はやり直される
+    assert_eq!(Rig::names_of(&rig.shelf.trash_rows()), ["cat"]);
+    rig.shelf.tick(secs(10));
+    assert_eq!(rig.finish(), 1);
+    assert!(rig.works.borrow().erased.is_empty());
+    assert!(rig.shelf.take_outcomes().is_empty());
+
+    // もう1度頼めば、消せる
+    rig.shelf.erase("cat", ms(20_000)).unwrap();
+    assert_eq!(rig.works.borrow().erased, ["cat"]);
+}
+
+#[test]
+fn a_save_without_an_answer_ends_the_erase() {
+    let mut rig = trashing("cat");
+    rig.shelf.erase("cat", ms(2)).unwrap();
+    rig.shelf.tick(ANSWER + ms(3));
+    assert_eq!(
+        rig.shelf.take_outcomes(),
+        [("cat".to_owned(), Erase::Failed(StorageError::NoAnswer))]
+    );
+    // 遅れて保存し終えても、頼んでいない削除は始まらない
+    rig.finish();
+    assert!(rig.works.borrow().erased.is_empty());
+    assert!(rig.shelf.take_outcomes().is_empty());
+}
+
+#[test]
+fn a_stopped_shelf_ends_the_erase_waiting_for_the_save() {
+    let mut rig = trashing("cat");
+    rig.shelf.erase("cat", ms(2)).unwrap();
+    let error = StorageError::Other("止まった".to_owned());
+    rig.shelf.handle(Event::Stopped(error.clone()), ms(3));
+    assert_eq!(
+        rig.shelf.take_outcomes(),
+        [("cat".to_owned(), Erase::Failed(error))]
+    );
+    assert!(rig.works.borrow().erased.is_empty());
+}
+
+#[test]
+fn the_right_is_handed_over_without_waiting_and_taken_again_before_erasing() {
+    let mut rig = trashing("cat");
+    rig.shelf.erase("cat", ms(2)).unwrap();
+    // 保存を待つ削除は、権利を渡すのを待たせない
+    rig.shelf.handle(Event::Asked, ms(3));
+    assert_eq!(rig.shelf.access(), Access::HandingOver);
+    assert!(rig.shelf.take_outcomes().is_empty());
+    rig.finish();
+    assert_eq!(rig.calls.borrow().released, 1);
+    assert_eq!(rig.shelf.access(), Access::TakingOver);
+    assert_eq!(rig.taken(), 1);
+    assert!(rig.works.borrow().erased.is_empty());
+
+    // 取り直したあと、ゴミ箱にあると見直して、頼む
+    let file = rig.file.clone();
+    rig.opened(true, Some(&file));
+    assert_eq!(rig.works.borrow().erased, ["cat"]);
+    rig.shelf.handle_works(erased("cat", Ok(())), ms(4));
+    assert_eq!(rig.shelf.take_outcomes(), [("cat".to_owned(), Erase::Done)]);
+}
+
+#[test]
+fn a_work_restored_while_the_right_was_away_is_not_erased() {
+    let mut rig = trashing("cat");
+    rig.shelf.erase("cat", ms(2)).unwrap();
+    rig.shelf.handle(Event::Asked, ms(3));
+    rig.finish();
+    let mut other = Rig::from(&rig.file, true);
+    other.shelf.restore("cat", ms(4)).unwrap();
+    other.finish();
+    rig.opened(true, Some(&other.file));
+    assert!(rig.works.borrow().erased.is_empty());
+    assert_eq!(
+        rig.shelf.take_outcomes(),
+        [("cat".to_owned(), Erase::NotTrashed)]
+    );
+}
+
+#[test]
+fn an_erase_ends_when_the_right_cannot_be_taken_again() {
+    let error = StorageError::Other("渡したまま".to_owned());
+    for refused in [true, false] {
+        let mut rig = trashing("cat");
+        rig.shelf.erase("cat", ms(2)).unwrap();
+        rig.shelf.handle(Event::Asked, ms(3));
+        rig.finish();
+        assert_eq!(rig.taken(), 1);
+        if refused {
+            rig.shelf
+                .handle(Event::TakeOverFailed(error.clone()), ms(4));
+        } else {
+            rig.shelf.tick(TAKE_OVER + ANSWER + ms(4));
+        }
+        let failed = if refused {
+            error.clone()
+        } else {
+            StorageError::NoAnswer
+        };
+        assert_eq!(
+            rig.shelf.take_outcomes(),
+            [("cat".to_owned(), Erase::Failed(failed))]
+        );
+        assert!(rig.works.borrow().erased.is_empty());
+        assert_eq!(Rig::names_of(&rig.shelf.trash_rows()), ["cat"]);
+    }
+}
+
+#[test]
+fn a_save_that_fails_while_the_right_is_leaving_ends_the_erase() {
+    let mut rig = trashing("cat");
+    rig.shelf.erase("cat", ms(2)).unwrap();
+    rig.shelf.handle(Event::Asked, ms(3));
+    let error = StorageError::Other("書けない".to_owned());
+    rig.calls.borrow_mut().saves.clear();
+    rig.shelf.handle(Event::SaveFailed(error.clone()), ms(4));
+    // 渡せなかったので、書けるままで、結果は1つ
+    assert_eq!(rig.shelf.access(), Access::Writing);
+    assert_eq!(
+        rig.shelf.take_outcomes(),
+        [("cat".to_owned(), Erase::Failed(error))]
+    );
+    assert!(rig.works.borrow().erased.is_empty());
+}
+
 // --- 消している途中に、書く権利を頼まれる ---
 
 fn erased(name: &str, result: Result<(), EraseError>) -> WorksEvent {
@@ -1321,6 +1532,12 @@ impl Sim {
             (5 | 6, _) => self.ask(),
             (7, _) => self.grant(),
             (8, _) => self.save(tab),
+            (10, _) => self.fail_save(tab),
+            (11, _) => {
+                self.log.push(format!("タブ{tab}の時計が3秒進む"));
+                self.now += 3000;
+                self.tabs[tab].shelf.tick(ms(self.now));
+            }
             _ => self.answer(pick),
         }
         self.collect();
@@ -1369,6 +1586,21 @@ impl Sim {
         self.tabs[tab].shelf.handle(Event::Saved, ms(self.now));
     }
 
+    /// 始めた保存が、失敗で終わる。
+    fn fail_save(&mut self, tab: usize) {
+        let Some(_) = ({
+            let mut calls = self.tabs[tab].calls.borrow_mut();
+            (!calls.saves.is_empty()).then(|| calls.saves.remove(0))
+        }) else {
+            return;
+        };
+        self.log.push(format!("タブ{tab}の保存が失敗する"));
+        let error = StorageError::Other("書けない".to_owned());
+        self.tabs[tab]
+            .shelf
+            .handle(Event::SaveFailed(error), ms(self.now));
+    }
+
     /// 消す頼みに答える。`pick` で、消せた・鍵を取れない・落ちたを分ける。
     fn answer(&mut self, pick: u64) {
         if self.pending.is_empty() {
@@ -1392,14 +1624,7 @@ impl Sim {
 
     /// 本棚の、保存し終えた中身で、ゴミ箱に無い作品のフォルダが端末に無いことは無い。
     fn check(&self, seed: u64, last: bool) {
-        // 保存の途中は、変更の一部だけが端末に書けているので、見ない
-        let saving = self
-            .tabs
-            .iter()
-            .any(|tab| !tab.calls.borrow().saves.is_empty());
-        if saving && !last {
-            return;
-        }
+        // 保存の途中も見る。端末に残っているのは、保存し終えた分だけ
         let shelf = Rig::from(&self.file, true).shelf;
         let mut shown = shelf.rows();
         if last {
@@ -1426,6 +1651,12 @@ impl Sim {
     fn settle(&mut self) {
         for _ in 0..200 {
             let before = (self.log.len(), self.pending.len());
+            // 失敗した保存は、時間がたてばやり直される
+            self.now += 3000;
+            for tab in 0..2 {
+                self.tabs[tab].shelf.tick(ms(self.now));
+                self.collect();
+            }
             for tab in 0..2 {
                 self.save(tab);
                 self.collect();
@@ -1459,7 +1690,7 @@ fn random_tabs_never_erase_the_folder_of_a_restored_work() {
         let mut sim = Sim::new();
         for _ in 0..300 {
             sim.now += below(50);
-            let (kind, pick) = (below(10), below(1000));
+            let (kind, pick) = (below(12), below(1000));
             sim.act(kind, pick);
             sim.check(seed, false);
         }

@@ -8,6 +8,10 @@
 //! 持っているタブは保存し終えてすぐ渡す。頼む前の変更は列にためておき、書けるようになったら当てて保存する。
 //! 移らなかったら列に残し、次に用事ができたときに頼み直す。利用者には知らせない。
 //!
+//! 作品のフォルダを消すよう頼むのは、ゴミ箱に入れた記録が端末に残ってから。保存し終えるまで待つ間に、
+//! 保存が失敗するか答えなければ、何も消さずに失敗を返す。書く権利を頼まれたら、待たせずに渡し、取り直して
+//! ゴミ箱にあるかを見直してから続ける。
+//!
 //! 作品のフォルダを消すよう頼んだら、答えが届くまで本棚に書く権利を渡さない。渡すと、別のタブが
 //! 作品を戻したあとで、戻した作品のフォルダが消える。答えが届いたら、節を消す変更を保存してから渡す。
 //!
@@ -639,8 +643,9 @@ impl<S: Storage, W: Works> Shelf<S, W> {
 
     /// ゴミ箱にある作品を、完全に消す。結果は [`Self::take_outcomes`] で受け取る。
     ///
-    /// 本棚に書く権利を取り、ゴミ箱にまだあると確かめてから、作品の鍵を取ってフォルダを消し、
-    /// そのあとで本棚の節を消す。鍵を取れなければ、何も消さない。
+    /// 本棚に書く権利を取り、ゴミ箱にまだあると確かめ、ゴミ箱に入れたことが端末に残ってから、
+    /// 作品の鍵を取ってフォルダを消し、そのあとで本棚の節を消す。鍵を取れなければ、何も消さない。
+    /// 保存に失敗するか答えが無ければ、何も消さずに [`Erase::Failed`] を返す。
     pub fn erase(&mut self, name: &str, now: Duration) -> Result<(), ShelfError> {
         self.check(name, Some(true))?;
         if !self.erasing.iter().any(|erasing| erasing.name == name) {
@@ -823,30 +828,43 @@ impl<S: Storage, W: Works> Shelf<S, W> {
         self.record.save_now(now);
     }
 
+    /// ゴミ箱にある作品のフォルダを、消すよう頼む。ゴミ箱に入れたことが端末に残るまでは頼まない。
+    /// そのときは、保存し終えた知らせか、失敗の知らせが届くまで待つ。ゴミ箱に無ければ、待たずに返す。
     fn send_erases(&mut self) {
         // 権利を渡すまで、新しく始めない。渡したあと、取り直してから始める
         if self.asked {
             return;
         }
         let items = self.record.view().map(items).unwrap_or_default();
-        for erasing in &mut self.erasing {
-            if erasing.sent {
-                continue;
-            }
+        let saved = self.is_saved();
+        for mut erasing in std::mem::take(&mut self.erasing) {
             let trashed = items
                 .get(&erasing.name)
                 .is_some_and(|item| item.trashed.is_some());
-            if trashed {
-                erasing.sent = true;
-                self.works.erase(&erasing.name);
+            if erasing.sent {
+                self.erasing.push(erasing);
+            } else if !trashed {
+                self.outcomes.push((erasing.name, Erase::NotTrashed));
+            } else {
+                if saved {
+                    erasing.sent = true;
+                    self.works.erase(&erasing.name);
+                }
+                self.erasing.push(erasing);
             }
         }
+    }
+
+    /// まだ頼んでいない削除を、`error` で終える。ゴミ箱に入れた変更は残り、保存はやり直される。
+    fn fail_unsent(&mut self, error: &StorageError) {
         let (sent, unsent): (Vec<_>, Vec<_>) = std::mem::take(&mut self.erasing)
             .into_iter()
             .partition(|erasing| erasing.sent);
         self.erasing = sent;
-        let outcomes = unsent.into_iter().map(|e| (e.name, Erase::NotTrashed));
-        self.outcomes.extend(outcomes);
+        let failed = unsent
+            .into_iter()
+            .map(|e| (e.name, Erase::Failed(error.clone())));
+        self.outcomes.extend(failed);
     }
 
     /// 本棚に書く権利を取れなければ、まだ消し始めていない作品は消さずに知らせる。
@@ -860,27 +878,41 @@ impl<S: Storage, W: Works> Shelf<S, W> {
                 Some(Problem::Stopped(error)) => error.clone(),
                 _ => StorageError::NoAnswer,
             },
+            // 保存の答えが来ない。待たせ続けない
+            (Access::Writing | Access::HandingOver, _)
+                if self.record.problem() == Some(&Problem::NoAnswer) =>
+            {
+                StorageError::NoAnswer
+            }
             _ => return,
         };
-        let (sent, unsent): (Vec<_>, Vec<_>) = std::mem::take(&mut self.erasing)
-            .into_iter()
-            .partition(|erasing| erasing.sent);
-        self.erasing = sent;
-        let failed = unsent
-            .into_iter()
-            .map(|e| (e.name, Erase::Failed(error.clone())));
-        self.outcomes.extend(failed);
+        self.fail_unsent(&error);
     }
 }
 
 impl<S: Storage, W: Works> Machine for Shelf<S, W> {
     fn handle(&mut self, event: Event, now: Duration) {
         let erasing = self.erasing.iter().any(|erasing| erasing.sent);
-        if matches!(event, Event::Asked) && erasing && self.record.access() == Access::Writing {
+        let writing = self.record.access() == Access::Writing;
+        if matches!(event, Event::Asked) && erasing && writing {
             // 消し終えるまで渡さない。渡すと、別のタブが戻した作品のフォルダが消える
             self.asked = true;
         } else {
+            let asked = matches!(event, Event::Asked) && writing;
+            let failed = match &event {
+                Event::SaveFailed(error) => Some(error.clone()),
+                _ => None,
+            };
             self.record.handle(event, now);
+            if asked {
+                // まだ頼んでいない削除は待たせず、渡したあとで取り直して続ける
+                self.wanted = !self.queue.is_empty() || !self.erasing.is_empty();
+            }
+            // 保存に失敗したら、フォルダを消さずに知らせる。もう1度頼めば、保存をやり直したあとで消せる
+            let failed = failed.filter(|_| matches!(self.record.problem(), Some(Problem::Save(_))));
+            if let Some(error) = failed {
+                self.fail_unsent(&error);
+            }
         }
         self.step(now);
     }
