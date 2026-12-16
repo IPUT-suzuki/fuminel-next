@@ -12,4 +12,8 @@ rm -rf dist && mkdir dist
 for name in web storage-worker; do
   wasm-bindgen --target web --no-typescript --out-dir dist "$built/$name.wasm"
 done
-cp crates/web/www/* crates/platform-web/web/worker.js assets/fonts/noto-serif-jp/NotoSerifJP-Regular.otf dist/
+cp crates/web/www/* crates/platform-web/web/worker.js crates/fonts/web/fonts.js dist/
+split=assets/fonts/noto-serif-jp/split
+mkdir dist/fonts && cp "$split"/*.otf dist/fonts/
+# プログラムを待たずに核を読み始められるよう、核の名前を書き込む
+sed -i "s/CORE_FONT/$(head -n 1 "$split/files.txt")/" dist/main.js

@@ -7,7 +7,7 @@ use gpui::{
 use tategaki::{Affinity, Edit, Editor, Movement, Pos, Typesetter};
 use web_time::Instant;
 
-use crate::{geometry::Page, tools::Tools, words};
+use crate::{bar::Bar, geometry::Page, menu::Menu, tools::Tools, words};
 
 /// 本文の持ち主。
 pub trait Manuscript: 'static {
@@ -36,6 +36,10 @@ pub struct Style {
 pub enum EditorEvent {
     Edited,
     CopyFailed,
+    /// クリップボードを読めなかった。ブラウザか利用者が断ったときなど
+    PasteFailed,
+    /// クリップボードに文字が無かった
+    NothingToPaste,
 }
 
 /// 書き換える所。
@@ -69,12 +73,19 @@ pub struct Probe {
     /// 打鍵を受けてから、描き終えるまで
     pub edit: f64,
     pub paint: f64,
+    /// 描く前に、送るのにかかった時間
+    pub scroll: f64,
+    /// 最後に面の大きさや組み方が変わったとき、組み直すのにかかった時間
+    pub fit: f64,
     pub paints: u32,
     pub glyphs: usize,
+    /// 描いた字形の番号と位置から作る指紋。1つでも動くと変わる
+    pub layout: u64,
     /// 描いたときの位置。カーソル、変換中の文字のはじめ、道具の帯の左上
     pub(crate) caret: Option<Point<Pixels>>,
     pub(crate) marked: Option<Point<Pixels>>,
     pub(crate) tools: Option<Point<Pixels>>,
+    pub(crate) bar: Option<Bounds<Pixels>>,
 }
 
 pub struct EditorView {
@@ -103,6 +114,10 @@ pub struct EditorView {
     /// ドラッグで端の外に出て、送り続けている
     rolling: bool,
     pub(crate) tools: Tools,
+    pub(crate) menu: Option<Menu>,
+    pub(crate) bar: Bar,
+    /// 前に描いてから、送るのにかかった時間（ミリ秒）
+    pub(crate) scrolling: f64,
     pub(crate) edited_at: Option<Instant>,
     pub(crate) probe: Probe,
 }
@@ -157,6 +172,9 @@ impl EditorView {
             dragging: None,
             rolling: false,
             tools: Tools::default(),
+            menu: None,
+            bar: Bar::default(),
+            scrolling: 0.,
             edited_at: None,
             probe: Probe::default(),
         }
@@ -205,6 +223,7 @@ impl EditorView {
 
     /// 別の本文を開き、先頭から表示する。
     pub fn open(&mut self, cx: &mut Context<Self>) {
+        self.drop_bar();
         let editor = &mut self.editor;
         self.manuscript.read(&mut |body| editor.open(body));
         self.count = count(&self.text());
@@ -214,6 +233,7 @@ impl EditorView {
 
     /// 持ち主の側で変わった本文を取り込む。
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
+        self.drop_bar();
         let editor = &mut self.editor;
         self.manuscript.read(&mut |body| editor.refresh(body));
         self.count = count(&self.text());
@@ -409,6 +429,7 @@ impl EditorView {
         }
         self.reveal = true;
         self.tools.close();
+        self.drop_bar();
         window.notify_text_input_changed(&self.focus);
         window.invalidate_character_coordinates();
         cx.emit(EditorEvent::Edited);
@@ -594,7 +615,7 @@ impl EditorView {
 
     // --- 指す・送る ---
 
-    fn click(&mut self, position: Point<Pixels>, extend: bool) {
+    pub(crate) fn click(&mut self, position: Point<Pixels>, extend: bool) {
         if let Some(page) = self.page {
             let (block, inline) = page.to_text(position);
             report(self.editor.click(block, inline, extend));
@@ -615,6 +636,10 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus, cx);
+        if self.can_type() {
+            // 面を送ると止まるので、押すたびに頼む。iPhone では、指を離した処理の中で頼まないと出ない
+            window.request_virtual_keyboard();
+        }
         self.confirm(window, cx);
         match event.click_count {
             2 => {
@@ -678,6 +703,7 @@ impl EditorView {
         if self.dragging.take().is_some() {
             cx.notify();
         }
+        self.let_go(cx);
     }
 
     fn drag(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -716,6 +742,10 @@ impl EditorView {
         let Some(page) = self.page else {
             return;
         };
+        if event.source == ScrollSource::Touch {
+            // 送りの勢いを指で止めただけのときに、押したとみなしてキーボードを出さない
+            window.prevent_default();
+        }
         let delta = event.delta.pixel_delta(px(page.pitch()));
         let (x, y) = (f32::from(delta.x), f32::from(delta.y));
         let block = match (page.vertical, event.source) {
@@ -725,7 +755,11 @@ impl EditorView {
             (true, ScrollSource::Pointer) => x - y,
         };
         if block != 0. {
+            self.close_menu(window, cx);
+            let started = Instant::now();
             report(self.editor.scroll_by(block));
+            self.scrolling += milliseconds(started);
+            self.keep_busy(cx);
             window.invalidate_character_coordinates();
             cx.notify();
         }
@@ -733,8 +767,9 @@ impl EditorView {
 
     // --- 画面の位置 ---
 
-    /// 今の面で、頼まれていたカーソルへの移動を済ませる。
+    /// 今の面で、頼まれていた送りと、カーソルへの移動を済ませる。
     pub(crate) fn settle(&mut self) {
+        self.follow_bar();
         if let Some(page) = self.page.filter(|_| self.reveal) {
             self.reveal = false;
             report(match self.changed_mark.take() {
@@ -744,23 +779,39 @@ impl EditorView {
         }
     }
 
-    /// 面の大きさや組み方が変わったら組み直す。カーソルが見えていたら、見えたままにする。
+    /// 面の大きさや組み方が変わったら組み直す。
     ///
+    /// カーソルの行が見えていたら、画面の同じ所に残す。キーボードを出して閉じると、元の所に戻る。
     /// 変わったかを返す。
     pub(crate) fn fit(&mut self, bounds: Bounds<Pixels>, narrow: bool) -> bool {
         let page = Page::new(bounds, self.style.vertical, self.style.font_size, narrow);
         if self.page == Some(page) {
             return false;
         }
-        let head = self.editor.head();
-        self.reveal |= self.page.is_none_or(|old| {
-            let caret = self.range_bounds(head..head);
-            caret.is_some_and(|caret| old.bounds.intersects(&caret))
-        });
+        let started = Instant::now();
+        let held = self.caret_block();
+        self.reveal |= self.page.is_none() || held.is_some();
         self.page = Some(page);
+        self.drop_bar();
         report(self.editor.set_metrics(page.metrics()));
+        if let Some(block) = held {
+            report(self.editor.hold_caret(block));
+        }
         self.settle();
+        self.probe.fit = milliseconds(started);
         true
+    }
+
+    /// 見えているカーソルの行の、表示の先頭からのずれ。
+    fn caret_block(&mut self) -> Option<f32> {
+        let page = self.page?;
+        let index = self.editor.document().locate(self.editor.head()).0;
+        let visible = self.visible();
+        let start = visible.iter().find(|(shown, _)| *shown == index)?.1;
+        let line = report(self.editor.caret())?.line;
+        let block = start + line as f32 * page.pitch();
+        let (from, to) = page.visible();
+        (block + page.font_size > from && block < to).then_some(block)
     }
 
     /// 見えている段落の番号と、表示の先頭からのずれ。余白にかかる前の段落も入れる。
@@ -887,5 +938,7 @@ impl EditorView {
         place("caret", self.probe.caret);
         place("marked", self.probe.marked);
         place("tools", self.probe.tools);
+        place("bar", self.probe.bar.map(|bar| bar.center()));
+        place("menu", self.menu.as_ref().map(|menu| menu.at));
     }
 }

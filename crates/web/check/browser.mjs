@@ -1,6 +1,6 @@
 // 試験で使うサーバーとブラウザ、画面の操作。
 import { createReadStream } from 'node:fs'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { extname, join } from 'node:path'
@@ -18,28 +18,53 @@ const types = {
 
 // dev のページと同じ決まりで読めるかも、一緒に確かめる
 const caddy = await readFile(new URL('../../../deploy/Caddyfile', import.meta.url), 'utf8')
-const policy = caddy.match(/Content-Security-Policy "(.+)"/)[1]
+const [, policy] = caddy.match(/Content-Security-Policy "(.+)"/)
+const [, checked] = caddy.match(/\?Cache-Control "(.+)"/)
+const [, kept] = caddy.match(/@fonts Cache-Control "(.+)"/)
 
+/**
+ * `asked` に、頼まれたファイルの名前が順に入る。
+ * `answer(name)` が返すもので、応答を変える：'hold'（`held` に入れて待たせる。送るか切るかは試験が決める）、
+ * 数（その状態で失敗）、文字列（別の中身）、ほか（ふつうに配る）
+ */
 export const serve = async () => {
+  const state = { asked: [], held: [], answer: () => undefined }
   const server = createServer((request, response) => {
     const { pathname } = new URL(request.url, 'http://localhost')
     const name = pathname === '/' ? 'index.html' : pathname.slice(1)
-    createReadStream(join(dist, name))
-      .on('open', () => {
-        const type = types[extname(name)] ?? 'application/octet-stream'
-        response.writeHead(200, { 'content-type': type, 'content-security-policy': policy })
-      })
-      .on('error', () => response.writeHead(404).end())
-      .pipe(response)
+    state.asked.push(name)
+    const headers = {
+      'content-type': types[extname(name)] ?? 'application/octet-stream',
+      'content-security-policy': policy,
+      'cache-control': checked,
+    }
+    const send = () =>
+      createReadStream(join(dist, name))
+        .on('open', () => response.writeHead(200, name.startsWith('fonts/') ? { ...headers, 'cache-control': kept } : headers))
+        .on('error', () => response.writeHead(404).end())
+        .pipe(response)
+    const answer = state.answer(name)
+    if (answer === 'hold') state.held.push({ send, cut: () => response.destroy() })
+    else if (typeof answer === 'number') response.writeHead(answer).end()
+    else if (typeof answer === 'string') response.writeHead(200, headers).end(answer)
+    else send()
   })
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
-  return server
+  const { port } = server.address()
+  return Object.assign(state, {
+    port,
+    url: `http://127.0.0.1:${port}`,
+    fonts: () => state.asked.filter((name) => name.startsWith('fonts/')),
+    parts: () => state.asked.filter((name) => name.startsWith('fonts/part-')),
+    reset: () => Object.assign(state, { asked: [], held: [], answer: () => undefined }),
+    close: () => server.close(),
+  })
 }
 
 /** 保存したものがディスクに残るブラウザ。 */
-export const launch = async (options = {}) => {
+export const launch = async ({ args = [], ...options } = {}) => {
   const path = await mkdtemp(join(process.env.PROFILE_DIR ?? tmpdir(), 'fuminel-web-'))
-  const context = await chromium.launchPersistentContext(path, {
+  const start = () => chromium.launchPersistentContext(path, {
     channel: 'chromium',
     viewport: { width: 900, height: 640 },
     permissions: ['clipboard-read', 'clipboard-write'],
@@ -50,13 +75,55 @@ export const launch = async (options = {}) => {
       '--disable-features=WebGPU',
       // https でも localhost でもないアドレス。名前を手元のサーバーに向けるだけで、外へは開かない
       '--host-resolver-rules=MAP insecure.test 127.0.0.1',
+      ...args,
     ],
   })
+  let context = await start()
+  /** ブラウザを閉じて、同じ端末で開き直す。 */
+  const restart = async () => {
+    await context.close()
+    return (context = await start())
+  }
   const close = async () => {
     await context.close()
     await rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }
-  return { context, close }
+  return { context, restart, close }
+}
+
+/**
+ * 画面の拡大率を決めて開くブラウザ。
+ *
+ * Playwright の `deviceScaleFactor` は拡大率を装うだけで、canvas の実寸が変わらず、本物と違う崩れ方をする（#47）。
+ * 途中で変えるには、ブラウザの拡大・縮小を使う。ページからは変えられないので、試験のときだけ拡張機能を入れる。
+ */
+export const launchScaled = async (scale) => {
+  const extension = await mkdtemp(join(tmpdir(), 'fuminel-zoom-'))
+  const manifest = { manifest_version: 3, name: 'zoom', version: '1', background: { service_worker: 'zoom.js' } }
+  await writeFile(join(extension, 'manifest.json'), JSON.stringify(manifest))
+  await writeFile(join(extension, 'zoom.js'), '')
+  const { context, close } = await launch({
+    viewport: null,
+    args: [
+      `--force-device-scale-factor=${scale}`,
+      '--window-size=900,700',
+      `--disable-extensions-except=${extension}`,
+      `--load-extension=${extension}`,
+    ],
+  })
+  const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker'))
+  const zoom = (rate) =>
+    worker.evaluate(async (rate) => {
+      for (const { id } of await chrome.tabs.query({})) await chrome.tabs.setZoom(id, rate)
+    }, rate)
+  return {
+    context,
+    zoom,
+    close: async () => {
+      await close()
+      await rm(extension, { recursive: true, force: true })
+    },
+  }
 }
 
 /** 画面1つ。`url` に `?check` を付けて開く。 */
@@ -163,3 +230,25 @@ export const tell = (screen, message) =>
 /** `tell` で何か伝えると、裏の処理が止まる。 */
 export const killable = `${channel}
   channel.onmessage = () => { throw new Error('試験のために止める') }`
+
+/** キーボードで見えている範囲が狭くなったまねをする。本物のキーボードは、試験のブラウザでは出せない。 */
+export const fakeKeyboard = () => {
+  const seen = Object.assign(new EventTarget(), {
+    offsetLeft: 0, offsetTop: 0, pageLeft: 0, pageTop: 0, scale: 1, hidden: 0,
+  })
+  Object.defineProperty(seen, 'width', { get: () => innerWidth / seen.scale })
+  Object.defineProperty(seen, 'height', { get: () => (innerHeight - seen.hidden) / seen.scale })
+  Object.defineProperty(window, 'visualViewport', { value: seen })
+  window.keyboard = (hidden, top = 0) => {
+    seen.hidden = hidden
+    seen.offsetTop = top
+    seen.dispatchEvent(new Event('resize'))
+  }
+}
+/** 見えている範囲の下 `hidden` を隠す。 */
+export const keyboard = async (screen, hidden, top) => {
+  await screen.page.evaluate(([hidden, top]) => window.keyboard(hidden, top), [hidden, top])
+  // 組み直しは間を空けて行われるので、落ち着くまで待つ
+  await new Promise((done) => setTimeout(done, 200))
+  await screen.settle()
+}

@@ -61,6 +61,12 @@ pub struct Decorations {
     pub takes_ruby: bool,
 }
 
+/// 見積もった、本文の長さと段落の位置。組んである段落は正しい長さ、ほかは字の数から出した長さを使う。
+pub struct Outline {
+    /// 段落のはじめの位置。最後に、全体の長さを足してある
+    starts: Vec<f32>,
+}
+
 /// 本文の写しと、カーソル・選択・変換中の範囲・表示の位置。
 pub struct Editor {
     /// 画面に出す本文。変換の途中の文字のほかは、`model` の本文と同じ
@@ -146,13 +152,25 @@ impl Editor {
         self.typesetter.metrics()
     }
 
-    /// 版面を変える。見ている段落は保つ。
+    /// 版面を変える。表示の先頭には、今の先頭の行にある文字を残す。
     pub fn set_metrics(&mut self, metrics: Metrics) -> Result<(), LayoutError> {
         if metrics != self.typesetter.metrics() {
+            let (paragraph, offset) = self.top;
+            let line = (offset / self.metrics().line_pitch + 0.001).floor() as usize;
+            let first = match line {
+                0 => 0,
+                line => self.layout(paragraph)?.hit(line, 0.).0,
+            };
             self.typesetter.set_metrics(metrics)?;
             self.layouts.fill_with(|| None);
-            self.top.1 = 0.;
             self.goal = None;
+            self.top.1 = match first {
+                0 => 0.,
+                first => {
+                    let layout = self.layout(paragraph)?;
+                    layout.caret(first, Affinity::Downstream).line as f32 * metrics.line_pitch
+                }
+            };
         }
         Ok(())
     }
@@ -994,10 +1012,89 @@ impl Editor {
         Ok(())
     }
 
-    /// 割合（0〜1）の段落へ飛ぶ。
-    pub fn scroll_to_fraction(&mut self, fraction: f32) {
+    /// 段落ごとの、見積もった長さ。
+    fn estimates(&self) -> impl Iterator<Item = f32> {
+        let metrics = self.metrics();
+        let letters = metrics.line_extent / metrics.font_size;
+        let paragraphs = self.document.paragraphs().iter();
+        paragraphs
+            .zip(&self.layouts)
+            .map(move |(paragraph, layout)| {
+                let lines = match layout {
+                    Some(layout) => layout.line_count() as f32,
+                    None => paragraph.estimated_lines(letters),
+                };
+                lines * metrics.line_pitch
+            })
+    }
+
+    /// 表示の先頭の位置と、本文全体の長さ。どちらも見積もり。
+    pub fn position(&self) -> (f32, f32) {
+        let mut total = 0.;
+        let mut position = self.top.1;
+        for (index, extent) in self.estimates().enumerate() {
+            if index < self.top.0 {
+                position += extent;
+            }
+            total += extent;
+        }
+        (position, total)
+    }
+
+    pub fn outline(&self) -> Outline {
+        let mut starts = Vec::with_capacity(self.layouts.len() + 1);
+        starts.push(0.);
+        for extent in self.estimates() {
+            starts.push(starts[starts.len() - 1] + extent);
+        }
+        Outline { starts }
+    }
+
+    /// 割合の所へ送る。0 で先頭、1 で末尾の行が面のおわりに来る。
+    ///
+    /// 同じ `outline` を使う限り、割合を増やせば必ず先へ進む。本文が変わったら作り直す。
+    pub fn scroll_to(
+        &mut self,
+        outline: &Outline,
+        fraction: f32,
+        view_extent: f32,
+    ) -> Result<(), LayoutError> {
         let last = self.layouts.len() - 1;
-        self.top = ((fraction.clamp(0., 1.) * last as f32).round() as usize, 0.);
+        let starts = &outline.starts;
+        if starts.len() != last + 2 {
+            return Ok(());
+        }
+        if fraction >= 1. {
+            self.top = (last, self.extent(last)?);
+        } else {
+            let target = fraction.max(0.) * (starts[last + 1] - view_extent).max(0.);
+            let index = starts.partition_point(|&start| start <= target) - 1;
+            let index = index.min(last);
+            // 見積もりと組んだ長さが違っても、段落の中の同じくらいの所を見せる
+            let within = (target - starts[index]) / (starts[index + 1] - starts[index]);
+            self.top = (index, within.min(1.) * self.extent(index)?);
+        }
+        // 末尾より先まで送らない
+        let visible = self.visible(view_extent)?;
+        let end = match visible.last() {
+            Some(&(index, start)) if index == last => start + self.extent(last)?,
+            Some(_) => return Ok(()),
+            None => 0.,
+        };
+        if end < view_extent {
+            self.scroll_by(end - view_extent)?;
+        }
+        Ok(())
+    }
+
+    /// カーソルのある行を、表示の先頭から `block` の所に置く。本文の先頭より前へは送らない。
+    pub fn hold_caret(&mut self, block: f32) -> Result<(), LayoutError> {
+        let line = self.caret()?.line as f32;
+        self.top = (
+            self.document.locate(self.head).0,
+            line * self.metrics().line_pitch,
+        );
+        self.scroll_by(-block)
     }
 
     /// カーソルのある行が見える位置まで動かす。

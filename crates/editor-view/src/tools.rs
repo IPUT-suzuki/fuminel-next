@@ -63,7 +63,7 @@ impl EditorView {
     pub(crate) fn shows_tools(&self) -> bool {
         let selection = self.editor.selection();
         let choosing = self.is_dragging() || self.editor.marked().is_some();
-        selection.start != selection.end && !choosing
+        selection.start != selection.end && !choosing && self.menu.is_none()
     }
 
     /// 読みを入れる欄を開く。ルビがあれば、今の読みを入れておく。
@@ -161,11 +161,22 @@ impl EditorView {
         let colors = ui::palette(cx);
         let on = colors.float_hover;
         if self.can_type() {
-            let ruby = ui::tools_button("ruby", "ルビ", window, cx)
-                .disabled(!now.takes_ruby)
-                .when(!now.rubies.is_empty(), |this| this.bg(on))
-                .on_click(cx.listener(|view, _, window, cx| view.open_reading(window, cx)));
-            bar.add(ruby, button_width("ルビ"));
+            if !now.takes_ruby && !now.rubies.is_empty() {
+                // 段落をまたいで付けることはできないが、まとめて外すことはできる
+                let remove = ui::tools_button("ruby-remove", "ルビを外す", window, cx).on_click(
+                    cx.listener(|view, _, window, cx| {
+                        view.ruby(String::new(), window, cx);
+                        view.focus(window, cx);
+                    }),
+                );
+                bar.add(remove, button_width("ルビを外す"));
+            } else {
+                let ruby = ui::tools_button("ruby", "ルビ", window, cx)
+                    .disabled(!now.takes_ruby)
+                    .when(!now.rubies.is_empty(), |this| this.bg(on))
+                    .on_click(cx.listener(|view, _, window, cx| view.open_reading(window, cx)));
+                bar.add(ruby, button_width("ルビ"));
+            }
             let emphasis = now.emphasis;
             let emphasize = ui::tools_button("emphasis", "傍点", window, cx)
                 .when(emphasis, |this| this.bg(on))
@@ -211,10 +222,12 @@ impl EditorView {
             .filter(|band| page.bounds.intersects(band))
             .collect();
         let (first, last) = (*bands.first()?, *bands.last()?);
-        // 読みの欄は、縦書きでも横に並べる
-        let stacked = page.vertical && self.tools.reading.is_none();
         let bar = self.items(window, cx);
-        let size = bar.size(stacked, ui::control_height(window));
+        let height = ui::control_height(window);
+        // 読みの欄と、縦に積むと入らない低い画面では、縦書きでも横に並べる
+        let fits = bar.size(true, height).height <= page.bounds.size.height;
+        let stacked = page.vertical && self.tools.reading.is_none() && fits;
+        let size = bar.size(stacked, height);
         let at = beside(&page, first, last, size);
         self.probe.tools = Some(page.bounds.origin + at);
         Some(

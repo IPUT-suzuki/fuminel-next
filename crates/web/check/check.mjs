@@ -1,11 +1,11 @@
 // dist/ を Chromium で開き、書く画面を確かめる。
 // 使い方：../build.sh && pnpm install && pnpm run check [試験の名前の一部]
 import assert from 'node:assert/strict'
-import { channel, faulty, killable, launch, Screen, serve, tell } from './browser.mjs'
+import { channel, fakeKeyboard, faulty, keyboard, killable, launch, launchScaled, Screen, serve, tell } from './browser.mjs'
+import { checkFonts } from './fonts.mjs'
 
 const server = await serve()
-const { port } = server.address()
-const url = `http://127.0.0.1:${port}`
+const { port, url } = server
 
 const SAMPLE = `　吾輩は猫である。名前はまだ無い。
 　どこで生れたかとんと見当がつかぬ。何でも薄暗いじめじめした所でニャーニャー泣いていた事だけは記憶している。吾輩はここで始めて人間というものを見た。
@@ -16,30 +16,34 @@ const SAMPLE = `　吾輩は猫である。名前はまだ無い。
 const results = []
 const only = process.argv[2]
 /** 試験ごとに、何も保存していないブラウザで開く。 */
-const check = async (name, run, options) => {
+const check = async (name, run, options, start = launch) => {
   if (only && !name.includes(only)) return
-  const { context, close } = await launch(options)
+  server.reset()
+  const browser = await start(options)
+  let { context } = browser
+  const { zoom } = browser
+  const restart = async () => (context = await browser.restart())
   const open = (init, at = url) => Screen.open(context, at, init)
   try {
-    const note = await run({ context, open })
+    const note = await run({ context, open, restart, zoom })
     results.push([true, name, note])
   } catch (error) {
     results.push([false, name, error.stack.split('\n').slice(0, 14).join('\n')])
   }
   console.log(`${results.at(-1)[0] ? '成功' : '失敗'}　${name}${results.at(-1)[2] ? `\n　　${results.at(-1)[2]}` : ''}`)
-  await close()
+  await browser.close()
 }
 const wait = (time) => new Promise((done) => setTimeout(done, time))
 
 /** 「開き直す」を押すと、確認を挟まずに読み直されるのを見る。 */
-const reopens = async (screen, ...keys) => {
+const reopens = async (screen, act) => {
   const asked = []
   screen.page.on('dialog', (dialog) => {
     asked.push(dialog.type())
     return dialog.accept()
   })
   await screen.page.evaluate(() => (window.before = true))
-  await screen.press(...keys)
+  await act()
   await screen.page.waitForFunction(() => !window.before && window.fuminel, undefined, { timeout: 5000 })
   await screen.ready()
   assert.deepEqual(asked, [], '離れる前の確認が出た')
@@ -150,6 +154,52 @@ for (const [name, init] of [['縦書き'], ['横書き', horizontal]]) {
     }
     return `書く向きのずれは最大 ${most.toFixed(2)}px`
   })
+}
+
+for (const scale of [1, 1.25, 1.5, 2]) {
+  await check(`画面の拡大率 ${scale}倍：行の長さが画面の高さに合い、途中で拡大率を変えても崩れない`, async ({ open, zoom }) => {
+    const screen = await open()
+    await screen.commit('あ'.repeat(200))
+    const lines = []
+    const look = async (rate) => {
+      const now = () =>
+        screen.page.evaluate(() => {
+          const { width, height } = document.querySelector('canvas')
+          return { wide: innerWidth, high: innerHeight, dpr: devicePixelRatio, width, height }
+        })
+      let size = await now()
+      for (let i = 0; i < 100 && Math.abs(size.dpr - scale * rate) > 0.01; i++) {
+        await wait(20)
+        size = await now()
+      }
+      assert.ok(Math.abs(size.dpr - scale * rate) < 0.01, `拡大率が ${size.dpr} のまま`)
+      await screen.settle() // 組み直す前に行末へ動かすと、前の長さの行末になる
+      await screen.press('Control+Home', 'End')
+      const { head, caretX, caretY } = await screen.probe()
+      size = await now()
+      const place = `${scale}×${rate}：${JSON.stringify({ ...size, head, caretX, caretY })}`
+      // 窓の端数は切り捨てられるので、1px ずれることがある
+      assert.ok(Math.abs(size.width - size.wide * size.dpr) <= size.dpr, place)
+      assert.ok(Math.abs(size.height - size.high * size.dpr) <= size.dpr, place)
+      // 帯48px と、行頭・行末の余白を除いた高さに入るだけの字が、1行に並ぶ
+      const room = size.height / size.dpr - 48
+      const margins = (size.wide > 620 ? [36, 30] : [24, 24]).map((side) => Math.min(side, room / 12))
+      const fits = Math.floor((room - margins[0] - margins[1]) / 18 + 0.001)
+      assert.equal(head, fits, place)
+      assert.ok(Math.abs(caretY - (48 + margins[0] + fits * 18)) < 1, place)
+      // 指した所の字にカーソルが置かれる
+      await screen.page.mouse.click(caretX - 36, 48 + margins[0] + 5 * 18 + 2)
+      assert.equal((await screen.probe()).head, fits + 5, place)
+      lines.push(`${size.dpr.toFixed(2)}倍 ${fits}字`)
+    }
+    await look(1)
+    for (const rate of [1.25, 2, 0.8, 1.5, 1]) {
+      await zoom(rate)
+      await look(rate)
+    }
+    assert.deepEqual(screen.errors, [])
+    return lines.join('、')
+  }, scale, launchScaled)
 }
 
 await check('矢印は書く向きに合わせて動く', async ({ open }) => {
@@ -298,6 +348,123 @@ await check('コピーと切り取りに失敗したら知らせ、本文を消�
   assert.deepEqual(screen.errors, [])
 })
 
+/** 本文の (x, y) を右クリックして、メニューを開く。 */
+const rightClick = async (screen, x, y) => {
+  await screen.page.mouse.click(x, y, { button: 'right' })
+  const now = await screen.probe()
+  assert.deepEqual([now.menuX, now.menuY], [x, y], 'メニューが開かない')
+  return now
+}
+/** 開いているメニューの index 番目（切り取り・コピー・貼り付け・すべて選択）を押す。 */
+const choose = async (screen, index) => {
+  const { menuX, menuY } = await screen.probe()
+  // 端では、画面に収まる所まで寄る
+  const left = Math.min(menuX, screen.page.viewportSize().width - 8 - 176)
+  await screen.page.mouse.click(left + 60, menuY + 22 + index * 32)
+  await screen.settle()
+  await wait(150) // クリップボードとのやりとりは、画面の状態に出ない
+}
+const clipboard = (screen) => screen.page.evaluate(() => navigator.clipboard.readText())
+
+await check('右クリックのメニューから、切り取り・コピー・貼り付け・すべて選択ができる', async ({ open }) => {
+  const screen = await open()
+  await sample(screen, 1)
+  await screen.press('Shift+ArrowDown', 'Shift+ArrowDown')
+  const { caretX, caretY, toolsX } = await screen.probe()
+  assert.equal(caretX, undefined)
+  assert.ok(toolsX > 0)
+  // 選んだ文字の上なら、選択はそのまま。1行目の2〜3文字目
+  const [x, y] = [834, 48 + 36 + 18 * 2]
+  const opened = await rightClick(screen, x, y)
+  assert.deepEqual([opened.start, opened.end, opened.toolsX], [1, 3, undefined])
+  await choose(screen, 1)
+  assert.equal(await clipboard(screen), '吾輩')
+  assert.equal((await screen.probe()).menuX, undefined)
+  await rightClick(screen, x, y)
+  await choose(screen, 0)
+  const cut = SAMPLE.replace('吾輩', '')
+  assert.equal(await screen.text(), cut)
+  // 選んだ文字の外なら、カーソルがそこへ移る
+  const moved = await rightClick(screen, x, y + 18 * 3)
+  assert.deepEqual([moved.start, moved.end], [5, 5])
+  assert.ok(moved.caretY > 0, '貼り付ける所が見えない')
+  await choose(screen, 0) // 選んでいないので、切り取りは押せない
+  assert.equal(await screen.text(), cut)
+  assert.equal((await screen.probe()).menuX, x)
+  await choose(screen, 2)
+  const pasted = `${cut.slice(0, 5)}吾輩${cut.slice(5)}`
+  assert.equal(await screen.text(), pasted)
+  await screen.page.keyboard.type('a')
+  assert.equal(await screen.text(), `${cut.slice(0, 5)}吾輩a${cut.slice(5)}`, '続けて打てない')
+  await screen.press('Control+z')
+  assert.equal(await screen.text(), pasted)
+  await screen.press('Control+z')
+  assert.equal(await screen.text(), cut)
+  await rightClick(screen, x, y)
+  await choose(screen, 3)
+  const all = await screen.probe()
+  assert.deepEqual([all.start, all.end], [0, all.length])
+  // キーでも選べる。Esc と、外を押すと閉じる
+  await rightClick(screen, x, y)
+  await screen.press('ArrowDown', 'ArrowDown', 'Enter')
+  await wait(150)
+  assert.equal(await clipboard(screen), cut)
+  await rightClick(screen, x, y)
+  await screen.press('Escape')
+  assert.equal((await screen.probe()).menuX, undefined)
+  await rightClick(screen, x, y)
+  await screen.page.mouse.click(300, 300)
+  assert.equal((await screen.probe()).menuX, undefined)
+  await screen.press('Control+End')
+  await screen.page.keyboard.type('z')
+  assert.equal(await screen.text(), `${cut}z`)
+  assert.deepEqual(screen.errors, [])
+})
+
+await check('クリップボードを読めなければ、本文を変えずに知らせる', async ({ open }) => {
+  const screen = await open(() => {
+    navigator.clipboard.read = () => window.answer()
+  })
+  await sample(screen, 3)
+  const paste = async (answer) => {
+    await screen.page.evaluate(answer)
+    await rightClick(screen, 834, 200)
+    await choose(screen, 2)
+    const { toast } = await screen.until((now) => now.toast)
+    assert.equal(await screen.text(), SAMPLE)
+    return toast
+  }
+  const no = await paste(() => (window.answer = () => Promise.reject(new DOMException('denied', 'NotAllowedError'))))
+  assert.equal(no, '貼り付けできませんでした。Ctrl+V なら貼り付けられます。')
+  assert.equal(await paste(() => (window.answer = async () => [])), '貼り付けられる文字がありません。')
+  await screen.page.keyboard.type('a')
+  assert.equal((await screen.text()).length, SAMPLE.length + 1)
+})
+
+await check('読むだけのときは、右クリックのメニューから切り取りと貼り付けを選べない', async ({ open }) => {
+  const first = await open()
+  await sample(first)
+  await first.saved()
+  const second = await open()
+  await second.page.evaluate(() => navigator.clipboard.writeText('前の中身'))
+  await second.press('Control+a')
+  await rightClick(second, 834, 160 + 48)
+  for (const index of [0, 2]) {
+    await choose(second, index)
+    assert.ok((await second.probe()).menuX, '押せないはずのものを押すと、メニューが閉じた')
+  }
+  assert.equal(await clipboard(second), '前の中身')
+  await choose(second, 1)
+  assert.equal(await clipboard(second), SAMPLE)
+  assert.equal(await second.text(), SAMPLE)
+  await second.press('Escape')
+  await rightClick(second, 834, 160 + 48)
+  await choose(second, 3)
+  const now = await second.probe()
+  assert.deepEqual([now.start, now.end], [0, now.length])
+  assert.deepEqual(second.errors, [])
+})
+
 /** 道具の帯の index 番目（0から）を押す。帯は、縦書きでは縦に並ぶ。 */
 const tool = async (screen, index) => {
   const { toolsX, toolsY } = await screen.probe()
@@ -351,6 +518,42 @@ await check('ルビと傍点を付け、直し、外せる。元に戻せて、�
   await screen.page.reload()
   await screen.ready()
   assert.equal((await screen.probe()).marks, '吾輩《わがはい》')
+  assert.deepEqual(screen.errors, [])
+})
+
+await check('段落をまたいで選ぶと、ルビをまとめて外せて、1回で元に戻る。ルビが無ければ押せない', async ({ open }) => {
+  const screen = await open()
+  await sample(screen)
+  const [first] = SAMPLE.split('\n')
+  const spell = async (at, reading) => {
+    await go(screen, at)
+    await screen.press('Shift+ArrowDown', 'Shift+ArrowDown')
+    await tool(screen, 0)
+    await screen.commit(reading)
+    await screen.press('Enter')
+  }
+  await spell(1, 'わがはい')
+  await spell(first.length + 2, 'なに')
+  const both = (await screen.probe()).marks
+  assert.equal(both, '吾輩《わがはい》、どこ《なに》')
+  // 1つ目のルビの途中から、2つ目のルビの途中まで
+  await go(screen, 2)
+  await screen.press(...Array(first.length + 1).fill('Shift+ArrowDown'))
+  const { start, end } = await screen.probe()
+  const off = await tool(screen, 0)
+  assert.equal(off.marks, '')
+  assert.deepEqual([off.start, off.end], [start, end], '選択が変わった')
+  assert.equal(await screen.text(), SAMPLE)
+  // もうルビが無いので、押しても何も起きない
+  await tool(screen, 0)
+  await screen.press('Control+z')
+  assert.equal((await screen.probe()).marks, both)
+  await screen.press('Control+y')
+  assert.equal((await screen.probe()).marks, '')
+  // 帯の先頭は押せない「ルビ」に戻り、読みの欄も開かない
+  await tool(screen, 0)
+  await screen.page.keyboard.type('a')
+  assert.equal(await screen.text(), SAMPLE.slice(0, start) + 'a' + SAMPLE.slice(end))
   assert.deepEqual(screen.errors, [])
 })
 
@@ -871,7 +1074,7 @@ await check('保存の処理が止まったら、書いた文をコピーして�
   await screen.press('Shift+Tab', 'Enter')
   await wait(200)
   assert.equal(await screen.page.evaluate(() => navigator.clipboard.readText()), '保存した文まだの文')
-  await reopens(screen, 'Tab', 'Enter')
+  await reopens(screen, () => screen.press('Tab', 'Enter'))
   assert.equal(await screen.text(), '保存した文')
 })
 
@@ -882,7 +1085,7 @@ await check('保存の処理が止まっても、文が残っていれば、ふ�
   await screen.saved()
   await tell(screen, 'die')
   assert.equal((await screen.until((now) => now.dialog)).dialog, '画面が止まりました')
-  await reopens(screen, 'Tab', 'Enter')
+  await reopens(screen, () => screen.press('Tab', 'Enter'))
   assert.equal(await screen.text(), '保存した文')
 })
 
@@ -902,7 +1105,7 @@ await check('保存した文章が壊れていたら、新しい作品として�
   const broken = await open()
   const now = await broken.probe()
   assert.deepEqual([now.access, now.dialog], ['Stopped', '文章を読めませんでした'])
-  await reopens(broken, 'Tab', 'Enter')
+  await reopens(broken, () => broken.press('Tab', 'Enter'))
   assert.equal((await broken.probe()).dialog, '文章を読めませんでした')
   await broken.page.close()
   await context.unroute('**/worker.js')
@@ -912,16 +1115,24 @@ await check('保存した文章が壊れていたら、新しい作品として�
 await check('端末に保存できないブラウザでは、そう知らせる', async ({ open }) => {
   const screen = await open(undefined, `http://insecure.test:${port}`)
   assert.equal((await screen.probe()).dialog, 'このブラウザでは開けません')
-  await reopens(screen, 'Tab', 'Enter')
+  await reopens(screen, () => screen.press('Tab', 'Enter'))
   assert.equal((await screen.probe()).dialog, 'このブラウザでは開けません')
 })
 
+const PHONE = { viewport: { width: 390, height: 720 }, hasTouch: true, isMobile: true }
+const touching = (screen) => (type, ...points) =>
+  screen.cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y]) => ({ x, y })) })
+const tap = async (screen, x, y) => {
+  const touch = touching(screen)
+  await touch('touchStart', [x, y])
+  await touch('touchEnd')
+  await screen.settle()
+}
 await check('スマホ：押して書く所を決め、長押しで単語を選び、なぞって送る', async ({ open }) => {
   const screen = await open()
   await screen.paste(Array(6).fill(SAMPLE).join('\n'))
   await screen.press('Control+Home')
-  const touch = (type, ...points) =>
-    screen.cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y]) => ({ x, y })) })
+  const touch = touching(screen)
   const { caretX, caretY } = await screen.probe()
   await touch('touchStart', [caretX, caretY + 40])
   await touch('touchEnd')
@@ -941,7 +1152,143 @@ await check('スマホ：押して書く所を決め、長押しで単語を選�
   const after = await screen.probe()
   assert.ok((after.caretX ?? 999) > before.caretX + 60, `${before.caretX} → ${after.caretX}`)
   assert.deepEqual(screen.errors, [])
-}, { viewport: { width: 390, height: 720 }, hasTouch: true, isMobile: true })
+}, PHONE)
+
+/** 見えない入力欄が、キーボードを出す状態で選ばれているか。 */
+const asksKeyboard = (screen) =>
+  screen.page.evaluate(() => {
+    const field = document.activeElement
+    return field.tagName === 'TEXTAREA' && field.inputMode === 'text'
+  })
+
+await check('スマホ：本文を押すと、いつもキーボードを出す', async ({ open }) => {
+  const screen = await open()
+  await screen.paste(SAMPLE)
+  await screen.press('Control+Home')
+  const { caretX, caretY } = await screen.probe()
+  const places = { 字の上: [caretX, caretY + 60], 行の後ろの余白: [caretX, 690], 本文の後ろの余白: [30, 400] }
+  for (const [name, [x, y]] of Object.entries(places)) {
+    // 押す前の状態に戻す。キーボードを閉じると、次に指を置いたときに止まる
+    await touching(screen)('touchStart', [200, 400])
+    assert.equal(await asksKeyboard(screen), false, `${name}：指を置いただけで出た`)
+    await touching(screen)('touchCancel')
+    await tap(screen, x, y)
+    assert.ok(await asksKeyboard(screen), `${name}：出ない`)
+  }
+  for (let i = 0; i < 4; i++) {
+    await tap(screen, caretX, caretY + 60)
+    assert.ok(await asksKeyboard(screen), `続けて${i + 1}回押した：出ない`)
+  }
+  await screen.commit('字')
+  assert.ok((await screen.text()).includes('字'))
+  assert.deepEqual(screen.errors, [])
+}, PHONE)
+
+await check('スマホ：なぞって送ったときと、読むだけのときは、キーボードを出さない', async ({ open }) => {
+  const first = await open()
+  await first.paste(Array(20).fill(SAMPLE).join('\n'))
+  await first.press('Control+Home')
+  const touch = touching(first)
+  const swipe = async () => {
+    await touch('touchStart', [60, 400])
+    for (let x = 60; x <= 300; x += 30) await touch('touchMove', [x, 400])
+    await touch('touchEnd')
+  }
+  await swipe()
+  assert.equal(await asksKeyboard(first), false, '送ったら出た')
+  // 勢いで送られている途中に指を置いて、止める
+  await swipe()
+  const { paints } = await first.probe()
+  await wait(60)
+  assert.ok((await first.probe()).paints > paints, '勢いで送られていない')
+  await tap(first, 200, 400)
+  assert.equal(await asksKeyboard(first), false, '止めたら出た')
+  assert.equal((await first.probe()).head, 0)
+  await first.saved()
+
+  const second = await open()
+  await second.until((now) => now.mode === 'ReadOnly')
+  await tap(second, 200, 400)
+  assert.equal(await asksKeyboard(second), false, '読むだけなのに出た')
+  assert.deepEqual([...first.errors, ...second.errors], [])
+}, PHONE)
+
+for (const vertical of [true, false]) {
+  const name = vertical ? '縦書き' : '横書き'
+  await check(`スマホ・${name}：書いている所がキーボードに隠れず、閉じると元に戻る`, async ({ open }) => {
+    const screen = await open(`(${fakeKeyboard})(); ${vertical ? '' : `(${horizontal})()`}`)
+    await screen.paste(`${'あ'.repeat(120)}\n${Array(4).fill(SAMPLE).join('\n')}`)
+    const fits = async () => {
+      await screen.press('Control+Home', 'End')
+      return (await screen.probe()).head
+    }
+    const whole = await fits()
+    await screen.press('Control+End')
+    const visible = (now, top, bottom, when) => {
+      const inside = now.caretX > 0 && now.caretX < 390 && now.caretY > top && now.caretY < bottom
+      assert.ok(inside, `${when}：カーソルが (${now.caretX}, ${now.caretY})`)
+    }
+    // iPhone では、見えている範囲が下へずれることもある
+    for (const top of [0, 120]) {
+      await keyboard(screen, 360, top)
+      visible(await screen.probe(), top + 48, top + 360, '出した直後')
+      for (let i = 1; i <= 45; i++) {
+        await screen.commit('かな漢字'[i % 4])
+        visible(await screen.probe(), top + 48, top + 360, `${i}字目`)
+      }
+    }
+    const short = await fits()
+    assert.ok(vertical ? short < whole / 2 : short === whole, `1行が ${whole}字から${short}字になった`)
+
+    // 途中を見ているときに出し入れしても、同じ所が見える
+    await screen.press('Control+End')
+    await keyboard(screen, 0)
+    const before = await screen.probe()
+    visible(before, 48, 720, '閉じた後')
+    await keyboard(screen, 360)
+    visible(await screen.probe(), 48, 360, 'もう1度出した後')
+    await keyboard(screen, 0)
+    const after = await screen.probe()
+    visible(after, 48, 720, 'もう1度閉じた後')
+    if (vertical) assert.deepEqual([after.caretX, after.caretY], [before.caretX, before.caretY])
+    assert.equal(await fits(), whole)
+    assert.deepEqual(screen.errors, [])
+  }, PHONE)
+}
+
+await check('スマホ：横向きでキーボードを出しても、書いている所と道具が見える', async ({ open }) => {
+  const screen = await open(`(${fakeKeyboard})()`)
+  await screen.paste(SAMPLE)
+  await screen.settle()
+  await keyboard(screen, 190)
+  for (let i = 0; i < 20; i++) {
+    await screen.commit('字')
+    const { caretX, caretY } = await screen.probe()
+    assert.ok(caretX > 0 && caretX < 780 && caretY > 48 && caretY < 170, `${i + 1}字目：(${caretX}, ${caretY})`)
+  }
+  assert.deepEqual(screen.errors, [])
+}, { ...PHONE, viewport: { width: 780, height: 360 } })
+
+await check('スマホ：スクロールバーを指でつかんで動かせる', async ({ open }) => {
+  const screen = await open()
+  await screen.paste(Array(60).fill(SAMPLE).join('\n'))
+  await screen.press('Control+Home')
+  const touch = touching(screen)
+  const { barX } = await screen.probe()
+  assert.ok(barX > 340, `${barX}`)
+  await touch('touchStart', [barX, 708])
+  for (let x = barX; x >= 195; x -= 5) {
+    await touch('touchMove', [x, 708])
+    const now = await screen.probe()
+    if (x < barX - 20) assert.ok(Math.abs(now.barX - x) < 1, `バーが指から離れた：${now.barX} と ${x}`)
+  }
+  await touch('touchEnd')
+  await touch('touchStart', [300, 300])
+  await touch('touchEnd')
+  const { head, length } = await screen.probe()
+  assert.ok(head / length > 0.4 && head / length < 0.6, `${head / length}`)
+  assert.deepEqual(screen.errors, [])
+}, PHONE)
 
 const summary = (values) => {
   const sorted = [...values].sort((a, b) => a - b)
@@ -959,12 +1306,145 @@ await check('何もしていないときに描かない', async ({ open }) => {
   assert.equal((await screen.probe()).paints, before)
 })
 
-await check('20万字：打鍵とスクロールが速く、開き直しても残る', async ({ open }) => {
-  const screen = await open()
-  // 段落ごとに違う文にして、欠けや入れ替わりに気づけるようにする
+/** 段落ごとに違う文にして、欠けや入れ替わりに気づけるようにした、20万字の文章。 */
+const longText = () => {
   const lines = SAMPLE.split('\n')
   let long = ''
   for (let i = 0; long.length < 200_000; i++) long += `${lines[i % lines.length]}${i}\n`
+  return long
+}
+
+for (const [name, init] of [['縦書き'], ['横書き', horizontal]]) {
+  await check(`20万字・${name}：スクロールバーをつかんで、先頭・中ほど・末尾へ動ける`, async ({ open }) => {
+    const screen = await open(init)
+    await screen.until((now) => now.status === '保存済み')
+    assert.equal((await screen.probe()).barX, undefined, '収まる文章で、バーが出た')
+    await screen.paste(longText())
+    await screen.saved()
+    await screen.press('Control+Home')
+    const { mouse } = screen.page
+    const bar = async () => {
+      const now = await screen.probe()
+      return init ? { ...now, along: now.barY - 48, whole: 640 - 48 } : { ...now, along: 900 - now.barX, whole: 900 }
+    }
+    const go = (along) => (init ? mouse.move(892, 48 + along) : mouse.move(900 - along, 632))
+    // 見えている所のはじめの行を押し、そこが全体のどこかを返す
+    const shown = async () => {
+      await (init ? mouse.click(200, 48 + 36 + 20) : mouse.click(834, 200))
+      const now = await screen.probe()
+      return now.head / now.length
+    }
+    const start = await bar()
+    assert.ok(start.along < 40, `先頭なのに、バーが端に無い：${start.along}`)
+
+    const hold = 5 // つまみの真ん中から外れた所をつかむ
+    await go(start.along + hold)
+    await mouse.down()
+    const held = await bar()
+    assert.ok(Math.abs(held.along - start.along) < 0.5, 'つかんだだけで動いた')
+    const costs = []
+    const drag = async (from, to, steps) => {
+      for (let i = 1; i <= steps; i++) {
+        const along = from + ((to - from) * i) / steps
+        await go(along + hold)
+        const now = await bar()
+        assert.ok(Math.abs(now.along - along) < 1, `バーが指から離れた：${now.along} と ${along}`)
+        costs.push(now.scrollMs + now.paintMs)
+      }
+    }
+    const { whole } = start
+    await drag(start.along, whole / 2, 60)
+    await mouse.up()
+    const released = await bar()
+    assert.ok(Math.abs(released.along - whole / 2) < whole * 0.03, `離したらバーが動いた：${released.along}`)
+    const middle = await shown()
+    assert.ok(middle > 0.45 && middle < 0.55, `中ほどに居ない：${middle}`)
+
+    // 端の外まで動かしても、末尾で止まる
+    const again = await bar()
+    await go(again.along + hold)
+    await mouse.down()
+    await drag(again.along, whole - start.along, 60)
+    await go(whole + 200)
+    const pushed = await bar()
+    assert.ok(Math.abs(pushed.along - (whole - start.along)) < 1, `${pushed.along}`)
+    await mouse.up()
+    const last = await bar()
+    assert.ok(Math.abs(last.along - (whole - start.along)) < 1, '末尾なのに、バーが端に無い')
+    assert.ok((await shown()) > 0.99)
+    await (init ? mouse.click(700, 640 - 36 - 18) : mouse.click(48 + 18, 600))
+    const end = await screen.probe()
+    assert.equal(end.head, end.length, '末尾の行が、面のおわりに無い')
+
+    // つまみの外を押すと、そこへ動く
+    await go(start.along)
+    await mouse.down()
+    await mouse.up()
+    assert.ok((await shown()) < 0.02)
+    await go(whole / 4)
+    await mouse.down()
+    await mouse.up()
+    const quarter = await shown()
+    assert.ok(quarter > 0.2 && quarter < 0.3, `${quarter}`)
+    // 動かしている間も、文字はそのまま打てる
+    const { length } = await screen.probe()
+    await screen.page.keyboard.type('a')
+    assert.equal((await screen.probe()).length, length + 1)
+
+    await mouse.move(400, 300)
+    await mouse.wheel(0, 300)
+    await screen.until((now) => now.status === '保存済み')
+    await wait(1200)
+    const { paints } = await screen.probe()
+    await wait(2000)
+    assert.equal((await screen.probe()).paints, paints, '動かし終えたあとも描いている')
+    const cost = summary(costs)
+    // 1回動かすたびに、まだ組んでいない画面を丸ごと組む。1コマ（16.7ms）に収まればよい
+    assert.ok(cost.middle <= 8 && cost.high <= 16, cost.text)
+    assert.deepEqual(screen.errors, [])
+    return `つかんで動かす1コマ ${cost.text}`
+  })
+}
+
+await check('20万字・スマホ：キーボードの出し入れが重くならない', async ({ open }) => {
+  const notes = []
+  for (const init of [undefined, horizontal]) {
+    const screen = await open(`(${fakeKeyboard})(); ${init ? `(${init})()` : ''}`)
+    if (init) await screen.until((now) => now.mode === 'ReadOnly').then(() => tap(screen, 350, 72))
+    await screen.until((now) => now.mode === 'Writable')
+    if (!init) await screen.paste(longText())
+    await screen.saved()
+    await screen.press('Control+End')
+    const costs = []
+    for (let i = 0; i < 20; i++) {
+      await keyboard(screen, i % 2 ? 0 : 360)
+      const now = await screen.probe()
+      costs.push(now.fitMs + now.paintMs)
+    }
+    const cost = summary(costs)
+    assert.ok(cost.middle <= 8 && cost.high <= 16, cost.text)
+
+    // 少しずつせり上がる間は、組み直しを間引き、最後の高さには必ず合わせる
+    await screen.page.evaluate(async () => {
+      for (let hidden = 0; hidden <= 360; hidden += 24) {
+        window.keyboard(hidden)
+        await new Promise((done) => requestAnimationFrame(done))
+      }
+    })
+    await wait(400)
+    const { caretX, caretY, ...after } = await screen.probe()
+    assert.ok(caretX > 0 && caretX < 390 && caretY > 48 && caretY < 360, `(${caretX}, ${caretY})`)
+    await wait(300)
+    assert.equal((await screen.probe()).paints, after.paints, '出し終えたあとも描いている')
+    assert.deepEqual(screen.errors, [])
+    notes.push(`${init ? '横書き' : '縦書き'} ${cost.text}`)
+  }
+  return `出し入れの1回 ${notes.join('、')}`
+}, PHONE)
+
+await check('20万字：打鍵とスクロールが速く、開き直しても残る', async ({ open }) => {
+  const screen = await open()
+  const long = longText()
   let start = Date.now()
   await screen.paste(long)
   const pasted = Date.now() - start
@@ -981,7 +1461,8 @@ await check('20万字：打鍵とスクロールが速く、開き直しても�
   await screen.page.mouse.move(400, 400)
   for (let i = 0; i < 150; i++) {
     await screen.page.mouse.wheel(0, 120)
-    scrolls.push((await screen.probe()).paintMs)
+    const now = await screen.probe()
+    scrolls.push(now.scrollMs + now.paintMs)
   }
   await screen.press('Control+End')
   await screen.commit('終')
@@ -1000,6 +1481,8 @@ await check('20万字：打鍵とスクロールが速く、開き直しても�
   assert.deepEqual(screen.errors, [])
   return note
 })
+
+await checkFonts({ check, server, reopens, asks })
 
 server.close()
 const failed = results.filter(([ok]) => !ok).length

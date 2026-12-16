@@ -11,7 +11,7 @@ ttf-parser = "0.25"
 [target.'cfg(target_family = "wasm")'.dependencies]
 anyhow = "1"
 async-channel = "2"
-gpui = { git = "https://github.com/IPUT-suzuki/fuminel-gpui", rev = "0daa5195ae59addfccca2243ab078f7d323549bb", default-features = false }
+gpui.workspace = true
 js-sys = "0.3"
 log = "0.4"
 wasm-bindgen = "0.2"
