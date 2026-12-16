@@ -2267,7 +2267,7 @@ await check('スマホ・縦書きで書く：作品の始め・終わり・空�
   assert.deepEqual(screen.errors, [])
 }, PHONE)
 
-await check('スマホ・縦書きで書く：変換中は変換の終わりに合わせ、候補を選び直しても行ったり来たりしない', async ({ open }) => {
+await check('スマホ・縦書きで書く：変換中の文字が右の面にあり、候補を選び直しても行ったり来たりしない', async ({ open }) => {
   const screen = await open(SPLIT)
   await screen.paste(Array(8).fill(SAMPLE.repeat(2)).join('\n'))
   await splitUp(screen)
