@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# 暗号の計測用の Web 版を、target/crypto-bench/ に作る。
+# 暗号と同期の計測ページ（dev の `/measure/`）を、target/crypto-bench/ に作る。
 # rustup の wasm32-unknown-unknown と、Cargo.lock の wasm-bindgen と同じ版の wasm-bindgen-cli が要る。
 #
 #   ./build.sh            全部入りを作る（target/crypto-bench/full/）
@@ -15,8 +15,8 @@ build() { # 名前 cargo の機能の指定…
   local name="$1"; shift
   cargo build -j "${JOBS:-3}" --release --target wasm32-unknown-unknown -p crypto-bench "$@"
   rm -rf "$out/$name" && mkdir -p "$out/$name"
-  wasm-bindgen --target web --out-dir "$out/$name" "$target/wasm32-unknown-unknown/release/crypto_bench.wasm"
-  cp spikes/crypto-bench/www/index.html "$out/$name/"
+  wasm-bindgen --target web --no-typescript --out-dir "$out/$name" "$target/wasm32-unknown-unknown/release/crypto_bench.wasm"
+  cp spikes/crypto-bench/www/* "$out/$name/"
 }
 
 build full
