@@ -8,6 +8,7 @@ description = "画面から呼ぶ操作と、端末の機能の窓口"
 [dependencies]
 model = { path = "../model" }
 sync = { path = "../sync" }
+unicode-segmentation = "1"
 
 [lints]
 workspace = true

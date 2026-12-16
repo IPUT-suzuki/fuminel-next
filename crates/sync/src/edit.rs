@@ -3,7 +3,9 @@
 use std::ops::Range;
 
 pub use model::Pos;
-use model::{Change, Content, Edit, Home, Mark, Op, OpId, Order, ParaId, State, Version};
+use model::{
+    Change, Content, Edit, Home, Mark, Op, OpId, Order, ParaId, State, Version, difference,
+};
 
 use crate::{Error, Replica};
 
@@ -76,6 +78,82 @@ pub fn edit(author: &mut impl Author, home: Home, edit: &Edit) -> Result<Pos, Er
         }
     }
     Ok(end)
+}
+
+/// 1つの段落を、`content` の文字と飾りに書き換える。書いたあとの版を返す。
+///
+/// 文字は [`model::difference`] の違う所だけを書き、飾りは足りないものを足し、余るものを外す。
+/// 目印は外さず、`content` の目印は見ない。`seen` が今の版と違えば、何も書かずに [`Error::Stale`] を返す。
+pub fn rewrite(
+    author: &mut impl Author,
+    para: ParaId,
+    seen: Version,
+    content: &Content,
+) -> Result<Version, Error> {
+    let now = shown(author, para, seen)?;
+    let hunk = difference(&now.text, &content.text);
+    let hunks: Vec<_> = hunk.into_iter().collect();
+    rewrite_by(author, para, seen, &hunks, content)
+}
+
+/// [`rewrite`] の、文字を書く場所を指定するもの。`hunks` は今の文字の、重ならない範囲と入れる文字。
+///
+/// 範囲の間の文字にかかる目印を、まとめて消さないために使う。書いたあとの文字が `content` と違えば、
+/// 何も書かずに [`Error::Malformed`] を返す。
+pub fn rewrite_by(
+    author: &mut impl Author,
+    para: ParaId,
+    seen: Version,
+    hunks: &[(Range<usize>, &str)],
+    content: &Content,
+) -> Result<Version, Error> {
+    let mut now = shown(author, para, seen)?;
+    let mut changes = Vec::new();
+    let mut ordered: Vec<_> = hunks.iter().collect();
+    ordered.sort_by_key(|(range, _)| range.start);
+    if ordered.windows(2).any(|w| w[0].0.end > w[1].0.start) {
+        return Err(Error::Malformed);
+    }
+    for (range, insert) in ordered.into_iter().rev() {
+        let change = Change::Splice {
+            at: range.start,
+            delete: range.len(),
+            insert: (*insert).to_owned(),
+        };
+        if !now.change(&change) {
+            return Err(Error::Malformed);
+        }
+        changes.push(change);
+    }
+    if now.text != content.text {
+        return Err(Error::Malformed);
+    }
+    let wanted = content.without_anchors();
+    changes.extend(self::changes(&now, &wanted));
+    if changes.is_empty() {
+        return Ok(seen);
+    }
+    author.push(Op::Edit {
+        para,
+        from: seen,
+        changes,
+    })?;
+    Ok(main(author, para)?.0)
+}
+
+/// 本文に出している中身。段落が無い、本文に出していない、ロックされている、版が違うときはエラー。
+fn shown(author: &impl Author, para: ParaId, seen: Version) -> Result<Content, Error> {
+    let view = author.view();
+    let home = view.home(para).ok_or(Error::Malformed)?;
+    if view.is_locked(home) {
+        return Err(Error::Locked);
+    }
+    let main = view.paragraph(para).and_then(|p| p.main.as_ref());
+    let main = main.ok_or(Error::Malformed)?;
+    if main.version != seen {
+        return Err(Error::Stale);
+    }
+    Ok((*main.content).clone())
 }
 
 /// 範囲にかかる飾りを `wanted` にしたもの。文字に合わない飾りは付けない。
