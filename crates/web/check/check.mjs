@@ -2,10 +2,10 @@
 // 使い方：../build.sh && pnpm install && pnpm run check [試験の名前の一部]
 import assert from 'node:assert/strict'
 import { channel, fakeKeyboard, faulty, keyboard, killable, launch, launchScaled, Screen, serve, tell } from './browser.mjs'
+import { checkFonts } from './fonts.mjs'
 
 const server = await serve()
-const { port } = server.address()
-const url = `http://127.0.0.1:${port}`
+const { port, url } = server
 
 const SAMPLE = `　吾輩は猫である。名前はまだ無い。
 　どこで生れたかとんと見当がつかぬ。何でも薄暗いじめじめした所でニャーニャー泣いていた事だけは記憶している。吾輩はここで始めて人間というものを見た。
@@ -18,28 +18,32 @@ const only = process.argv[2]
 /** 試験ごとに、何も保存していないブラウザで開く。 */
 const check = async (name, run, options, start = launch) => {
   if (only && !name.includes(only)) return
-  const { context, close, zoom } = await start(options)
+  server.reset()
+  const browser = await start(options)
+  let { context } = browser
+  const { zoom } = browser
+  const restart = async () => (context = await browser.restart())
   const open = (init, at = url) => Screen.open(context, at, init)
   try {
-    const note = await run({ context, open, zoom })
+    const note = await run({ context, open, restart, zoom })
     results.push([true, name, note])
   } catch (error) {
     results.push([false, name, error.stack.split('\n').slice(0, 14).join('\n')])
   }
   console.log(`${results.at(-1)[0] ? '成功' : '失敗'}　${name}${results.at(-1)[2] ? `\n　　${results.at(-1)[2]}` : ''}`)
-  await close()
+  await browser.close()
 }
 const wait = (time) => new Promise((done) => setTimeout(done, time))
 
 /** 「開き直す」を押すと、確認を挟まずに読み直されるのを見る。 */
-const reopens = async (screen, ...keys) => {
+const reopens = async (screen, act) => {
   const asked = []
   screen.page.on('dialog', (dialog) => {
     asked.push(dialog.type())
     return dialog.accept()
   })
   await screen.page.evaluate(() => (window.before = true))
-  await screen.press(...keys)
+  await act()
   await screen.page.waitForFunction(() => !window.before && window.fuminel, undefined, { timeout: 5000 })
   await screen.ready()
   assert.deepEqual(asked, [], '離れる前の確認が出た')
@@ -1070,7 +1074,7 @@ await check('保存の処理が止まったら、書いた文をコピーして�
   await screen.press('Shift+Tab', 'Enter')
   await wait(200)
   assert.equal(await screen.page.evaluate(() => navigator.clipboard.readText()), '保存した文まだの文')
-  await reopens(screen, 'Tab', 'Enter')
+  await reopens(screen, () => screen.press('Tab', 'Enter'))
   assert.equal(await screen.text(), '保存した文')
 })
 
@@ -1081,7 +1085,7 @@ await check('保存の処理が止まっても、文が残っていれば、ふ�
   await screen.saved()
   await tell(screen, 'die')
   assert.equal((await screen.until((now) => now.dialog)).dialog, '画面が止まりました')
-  await reopens(screen, 'Tab', 'Enter')
+  await reopens(screen, () => screen.press('Tab', 'Enter'))
   assert.equal(await screen.text(), '保存した文')
 })
 
@@ -1101,7 +1105,7 @@ await check('保存した文章が壊れていたら、新しい作品として�
   const broken = await open()
   const now = await broken.probe()
   assert.deepEqual([now.access, now.dialog], ['Stopped', '文章を読めませんでした'])
-  await reopens(broken, 'Tab', 'Enter')
+  await reopens(broken, () => broken.press('Tab', 'Enter'))
   assert.equal((await broken.probe()).dialog, '文章を読めませんでした')
   await broken.page.close()
   await context.unroute('**/worker.js')
@@ -1111,7 +1115,7 @@ await check('保存した文章が壊れていたら、新しい作品として�
 await check('端末に保存できないブラウザでは、そう知らせる', async ({ open }) => {
   const screen = await open(undefined, `http://insecure.test:${port}`)
   assert.equal((await screen.probe()).dialog, 'このブラウザでは開けません')
-  await reopens(screen, 'Tab', 'Enter')
+  await reopens(screen, () => screen.press('Tab', 'Enter'))
   assert.equal((await screen.probe()).dialog, 'このブラウザでは開けません')
 })
 
@@ -1477,6 +1481,8 @@ await check('20万字：打鍵とスクロールが速く、開き直しても�
   assert.deepEqual(screen.errors, [])
   return note
 })
+
+await checkFonts({ check, server, reopens, asks })
 
 server.close()
 const failed = results.filter(([ok]) => !ok).length

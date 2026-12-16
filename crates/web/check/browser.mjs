@@ -18,28 +18,53 @@ const types = {
 
 // dev のページと同じ決まりで読めるかも、一緒に確かめる
 const caddy = await readFile(new URL('../../../deploy/Caddyfile', import.meta.url), 'utf8')
-const policy = caddy.match(/Content-Security-Policy "(.+)"/)[1]
+const [, policy] = caddy.match(/Content-Security-Policy "(.+)"/)
+const [, checked] = caddy.match(/\?Cache-Control "(.+)"/)
+const [, kept] = caddy.match(/@fonts Cache-Control "(.+)"/)
 
+/**
+ * `asked` に、頼まれたファイルの名前が順に入る。
+ * `answer(name)` が返すもので、応答を変える：'hold'（`held` に入れて待たせる。送るか切るかは試験が決める）、
+ * 数（その状態で失敗）、文字列（別の中身）、ほか（ふつうに配る）
+ */
 export const serve = async () => {
+  const state = { asked: [], held: [], answer: () => undefined }
   const server = createServer((request, response) => {
     const { pathname } = new URL(request.url, 'http://localhost')
     const name = pathname === '/' ? 'index.html' : pathname.slice(1)
-    createReadStream(join(dist, name))
-      .on('open', () => {
-        const type = types[extname(name)] ?? 'application/octet-stream'
-        response.writeHead(200, { 'content-type': type, 'content-security-policy': policy })
-      })
-      .on('error', () => response.writeHead(404).end())
-      .pipe(response)
+    state.asked.push(name)
+    const headers = {
+      'content-type': types[extname(name)] ?? 'application/octet-stream',
+      'content-security-policy': policy,
+      'cache-control': checked,
+    }
+    const send = () =>
+      createReadStream(join(dist, name))
+        .on('open', () => response.writeHead(200, name.startsWith('fonts/') ? { ...headers, 'cache-control': kept } : headers))
+        .on('error', () => response.writeHead(404).end())
+        .pipe(response)
+    const answer = state.answer(name)
+    if (answer === 'hold') state.held.push({ send, cut: () => response.destroy() })
+    else if (typeof answer === 'number') response.writeHead(answer).end()
+    else if (typeof answer === 'string') response.writeHead(200, headers).end(answer)
+    else send()
   })
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
-  return server
+  const { port } = server.address()
+  return Object.assign(state, {
+    port,
+    url: `http://127.0.0.1:${port}`,
+    fonts: () => state.asked.filter((name) => name.startsWith('fonts/')),
+    parts: () => state.asked.filter((name) => name.startsWith('fonts/part-')),
+    reset: () => Object.assign(state, { asked: [], held: [], answer: () => undefined }),
+    close: () => server.close(),
+  })
 }
 
 /** 保存したものがディスクに残るブラウザ。 */
 export const launch = async ({ args = [], ...options } = {}) => {
   const path = await mkdtemp(join(process.env.PROFILE_DIR ?? tmpdir(), 'fuminel-web-'))
-  const context = await chromium.launchPersistentContext(path, {
+  const start = () => chromium.launchPersistentContext(path, {
     channel: 'chromium',
     viewport: { width: 900, height: 640 },
     permissions: ['clipboard-read', 'clipboard-write'],
@@ -53,11 +78,17 @@ export const launch = async ({ args = [], ...options } = {}) => {
       ...args,
     ],
   })
+  let context = await start()
+  /** ブラウザを閉じて、同じ端末で開き直す。 */
+  const restart = async () => {
+    await context.close()
+    return (context = await start())
+  }
   const close = async () => {
     await context.close()
     await rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
   }
-  return { context, close }
+  return { context, restart, close }
 }
 
 /**

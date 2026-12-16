@@ -4,6 +4,7 @@ use std::time::Duration;
 
 use app::{Access, Problem, StorageError};
 use editor_view::{EditorEvent, EditorView, Mode};
+use fonts::Fonts;
 use gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FontWeight,
     InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, ParentElement as _, Pixels,
@@ -80,6 +81,7 @@ struct TitleField {
 
 pub struct Screen {
     book: Book,
+    fonts: Fonts,
     editor: Entity<EditorView>,
     settings: Settings,
     /// 作品を開けるか、開けないと分かったら1度だけ呼ぶ
@@ -99,6 +101,8 @@ pub struct Screen {
     room: Option<Room>,
     /// 組み直したばかりで、次に `room` を変えるのを待っている
     resting: Option<Task<()>>,
+    /// 新しい版を開くために、保存が済むのを待っている
+    renewing: bool,
     /// ブラウザに、データを消さないよう頼んだ
     kept: bool,
     _edited: Subscription,
@@ -126,12 +130,7 @@ impl Room {
 }
 
 impl Screen {
-    pub fn new(
-        font: Vec<u8>,
-        ready: Function,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) -> Self {
+    pub fn new(fonts: Fonts, ready: Function, window: &mut Window, cx: &mut Context<Self>) -> Self {
         let settings = Settings::load();
         ui::set_dark(settings.dark, cx);
         let changed = Self::from_outside(window, cx, |screen, (), window, cx| {
@@ -140,13 +139,15 @@ impl Screen {
         let closing = Self::from_outside(window, cx, Self::on_closing);
         let book = Book::open(move || changed(()), closing);
         let manuscript = book.clone();
-        let editor = cx.new(|cx| EditorView::new(font, manuscript, settings.style(), cx));
+        let editor =
+            cx.new(|cx| EditorView::new(fonts.core().to_vec(), manuscript, settings.style(), cx));
         let edited = cx.subscribe_in(&editor, window, Self::on_editor_event);
         editor.update(cx, |editor, cx| editor.focus(window, cx));
         // 保存の機能が無いブラウザでは、開く前に分かる
         cx.on_next_frame(window, Self::on_work_changed);
         Self {
             book,
+            fonts,
             editor,
             settings,
             ready: Some(ready),
@@ -161,6 +162,7 @@ impl Screen {
             leaving: false,
             room: None,
             resting: None,
+            renewing: false,
             kept: false,
             _edited: edited,
         }
@@ -237,6 +239,10 @@ impl Screen {
                 }
                 editor.set_mode(next, window, cx);
             });
+            if first {
+                // 見えていない所の字も先に頼み、動かした先で四角が出にくいようにする
+                self.fonts.prepare(&self.editor.read(cx).text());
+            }
             self.returning = (next == Mode::Waiting).then(|| self.give_up_later(window, cx));
             self.sort_title(window, cx);
         }
@@ -256,6 +262,7 @@ impl Screen {
             self.kept = true;
             platform_web::keep_data();
         }
+        self.renew(window, cx);
         self.settle(cx);
         cx.notify();
     }
@@ -271,6 +278,7 @@ impl Screen {
                             editor.set_mode(Mode::ReadOnly, window, cx);
                         });
                         screen.sort_title(window, cx);
+                        screen.renew(window, cx);
                         cx.notify();
                     }
                 })
@@ -478,6 +486,41 @@ impl Screen {
         .detach();
     }
 
+    /// 新しい版を開くと決めていれば、書いたものを保存し、済んだら開き直す。
+    ///
+    /// 保存できないなど、ほかに知らせることができたら、開き直すのをやめる。
+    fn renew(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.renewing {
+            return;
+        }
+        if self.book.access() == Access::Stopped || self.urgent_notice(cx).is_some() {
+            self.renewing = false;
+            return cx.notify();
+        }
+        // 編集を移す途中の文字は、移るか戻るかが決まるまで保存できない
+        if self.editor.read(cx).mode() == Mode::Waiting {
+            return;
+        }
+        self.editor
+            .update(cx, |editor, cx| editor.take_in(window, cx));
+        if self.finish_title(cx) && self.book.is_saved() {
+            self.renewing = false;
+            Self::reload(cx);
+        } else {
+            self.book.save_now();
+        }
+    }
+
+    fn reload(cx: &mut Context<Self>) {
+        // 離れる前の確認がこの中で呼ばれても画面を見られるよう、gpui から出てから開き直す
+        cx.spawn(async move |_, _| {
+            if let Some(window) = web_sys::window() {
+                let _ = window.location().reload();
+            }
+        })
+        .detach();
+    }
+
     // --- 描く ---
 
     fn render_title(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -676,7 +719,8 @@ impl Screen {
             })
     }
 
-    fn notice(&self, cx: &App) -> Option<&'static str> {
+    /// 保存と編集の移動の知らせ。新しい版の案内より先に出す。
+    fn urgent_notice(&self, cx: &App) -> Option<&'static str> {
         if !self.opened || self.book.access() == Access::Stopped {
             return None;
         }
@@ -691,8 +735,25 @@ impl Screen {
         }))
     }
 
+    fn notice(&self, cx: &App) -> Option<&'static str> {
+        let working = self.opened && self.book.access() != Access::Stopped;
+        let outdated = working && self.fonts.is_outdated();
+        let renewal = outdated.then_some(messages::NEW_VERSION);
+        self.urgent_notice(cx).or(renewal)
+    }
+
     fn render_notice(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         let text = self.notice(cx)?;
+        let renew = self.urgent_notice(cx).is_none().then(|| {
+            ui::outlined("renew", window, cx)
+                .disabled(self.renewing)
+                .on_click(cx.listener(|screen, _, window, cx| {
+                    screen.renewing = true;
+                    screen.renew(window, cx);
+                    cx.notify();
+                }))
+                .child("開き直す")
+        });
         let reading = self.editor.read(cx).mode() == Mode::ReadOnly;
         let moving = self.book.access() == Access::TakingOver;
         let take = reading.then(|| {
@@ -706,7 +767,8 @@ impl Screen {
                 }))
                 .child("このタブで書く")
         });
-        Some(ui::notice(text, cx).children(take).into_any_element())
+        let notice = ui::notice(text, cx).children(take).children(renew);
+        Some(notice.into_any_element())
     }
 
     /// 今出す窓。作品を開いたことがなければ、開けない理由を出す。
@@ -763,13 +825,7 @@ impl Screen {
             Answer::Ask => self.rescue = Rescue::Confirming,
             Answer::Reopen | Answer::Discard => {
                 self.leaving = true;
-                // 離れる前の確認がこの中で呼ばれても画面を見られるよう、gpui から出てから開き直す
-                cx.spawn(async move |_, _| {
-                    if let Some(window) = web_sys::window() {
-                        let _ = window.location().reload();
-                    }
-                })
-                .detach();
+                Self::reload(cx);
             }
         }
         cx.notify();
@@ -802,6 +858,10 @@ impl Screen {
     }
 
     // --- 試験のための口 ---
+
+    pub fn font(&self) -> &'static [u8] {
+        self.fonts.core()
+    }
 
     pub fn text(&self, cx: &App) -> String {
         self.editor.read(cx).text()
@@ -836,6 +896,7 @@ impl Screen {
         set("fitMs", probe.fit.into());
         set("paints", probe.paints.into());
         set("glyphs", (probe.glyphs as f64).into());
+        set("layout", format!("{:016x}", probe.layout).into());
         editor.probe_positions(&mut |key, value| set(key, value.into()));
     }
 }

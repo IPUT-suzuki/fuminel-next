@@ -46,15 +46,18 @@ impl<F: Copy> Parts<F> {
 }
 
 /// 読めるまでやり直す。通信が無い間も諦めず、間を空けて試す。
+///
+/// `is_gone` が真の失敗は、待っても直らないので、やり直さずに返す。
 pub async fn load<T, E>(
     read: impl AsyncFn() -> Result<T, E>,
+    is_gone: impl Fn(&E) -> bool,
     rest: impl AsyncFn(Duration, E),
-) -> T {
+) -> Result<T, E> {
     let mut wait = Duration::from_secs(1);
     loop {
         match read().await {
-            Ok(value) => return value,
-            Err(error) => rest(wait, error).await,
+            Err(error) if !is_gone(&error) => rest(wait, error).await,
+            done => return done,
         }
         wait = (wait * 2).min(Duration::from_secs(30));
     }
@@ -89,7 +92,21 @@ mod tests {
             }
         };
         let rest = async |wait: Duration, _| waits.borrow_mut().push(wait.as_secs());
-        assert_eq!(pollster::block_on(load(read, rest)), "輪郭");
+        let loaded = pollster::block_on(load(read, |_| false, rest));
+        assert_eq!(loaded, Ok("輪郭"));
         assert_eq!(*waits.borrow(), [1, 2, 4, 8, 16, 30, 30]);
+    }
+
+    #[test]
+    fn a_file_gone_from_the_server_is_not_requested_again() {
+        let (tries, rests) = (Cell::new(0), Cell::new(0));
+        let read = async || {
+            tries.set(tries.get() + 1);
+            Err::<(), _>(if tries.get() == 1 { 503 } else { 404 })
+        };
+        let rest = async |_, _| rests.set(rests.get() + 1);
+        let loaded = pollster::block_on(load(read, |status| *status == 404, rest));
+        assert_eq!(loaded, Err(404));
+        assert_eq!((tries.get(), rests.get()), (2, 1));
     }
 }

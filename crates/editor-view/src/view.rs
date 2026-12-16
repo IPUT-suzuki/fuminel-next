@@ -79,6 +79,8 @@ pub struct Probe {
     pub fit: f64,
     pub paints: u32,
     pub glyphs: usize,
+    /// 描いた字形の番号と位置から作る指紋。1つでも動くと変わる
+    pub layout: u64,
     /// 描いたときの位置。カーソル、変換中の文字のはじめ、道具の帯の左上
     pub(crate) caret: Option<Point<Pixels>>,
     pub(crate) marked: Option<Point<Pixels>>,

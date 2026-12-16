@@ -18,7 +18,7 @@ export const story = `　その手紙が届いたのは、十二月の、風の�
 　誰に言うともなく、老人はつぶやいた。霧の向こうで、誰も鳴らしていないはずの霧笛が、ひとつ鳴った。`
 
 const server = await serve()
-const url = `http://127.0.0.1:${server.address().port}`
+const { url } = server
 for (const width of [900, 390]) {
   for (const theme of ['light', 'dark']) {
     for (const direction of ['vertical', 'horizontal']) {
@@ -99,6 +99,16 @@ for (const width of [900, 390]) {
       await last.page.waitForSelector('#stopped:not([hidden])')
       await last.page.screenshot({ path: join(folder, `${width}-${theme}-${direction}-6-stopped.png`) })
       await last.page.close()
+
+      // 前の版を開いたままのとき。核に無い字は四角で出る
+      server.answer = (name) => (name.startsWith('fonts/part-') ? 404 : undefined)
+      const old = await Screen.open(context, url)
+      await old.commit('鬱蒼たる竈の鱻、')
+      await old.until((now) => now.notice)
+      await old.until((now) => now.status === '保存済み')
+      await shot(old, '9-new-version')
+      await old.page.close()
+      server.reset()
 
       // 最初の行にルビと傍点の両方を付ける。外側に出る傍点が、面の端で切れないことを見る
       await context.addInitScript(() => localStorage.setItem('fuminel-size', '21'))

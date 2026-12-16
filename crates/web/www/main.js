@@ -1,3 +1,4 @@
+import { read } from './fonts.js'
 import init, * as app from './web.js'
 
 const find = (id) => document.getElementById(id)
@@ -25,15 +26,9 @@ addEventListener('beforeunload', (event) => {
   if (started && !stopped && app.has_unsaved()) event.preventDefault()
 })
 
-/** 本文のフォント。組版と描画の両方で使うので、読み終わってから始める。 */
-const loadFont = async () => {
-  const response = await fetch('./NotoSerifJP-Regular.otf')
-  if (!response.ok) throw new Error(`フォントを読めない（${response.status}）`)
-  return new Uint8Array(await response.arrayBuffer())
-}
-
 try {
-  const [font] = await Promise.all([loadFont(), init()])
+  // 組版と描画の両方で使うので、フォントの核を読み終わってから始める。名前は build.sh が書き込む
+  const [font] = await Promise.all([read('CORE_FONT'), init()])
   started = true
   app.start(font, () => find('loading')?.remove())
   if (new URLSearchParams(location.search).has('check')) window.fuminel = app

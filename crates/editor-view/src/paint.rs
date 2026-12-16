@@ -1,4 +1,7 @@
-use std::f32::consts::FRAC_PI_2;
+use std::{
+    f32::consts::FRAC_PI_2,
+    hash::{DefaultHasher, Hash as _, Hasher as _},
+};
 
 use gpui::{
     Bounds, Context, CursorStyle, ElementInputHandler, GlyphId, InteractiveElement as _,
@@ -40,6 +43,7 @@ impl EditorView {
         let (from, to) = page.visible();
         let edges = from - page.pitch()..to + page.pitch();
         let mut glyphs = 0;
+        let mut layout_hash = DefaultHasher::new();
         for (index, start) in self.visible() {
             let Some(layout) = report(self.editor.layout(index)) else {
                 continue;
@@ -54,8 +58,11 @@ impl EditorView {
                     GlyphKind::Upright => 0.,
                     GlyphKind::Rotated => FRAC_PI_2,
                 };
+                let origin = page.to_screen(block, glyph.inline);
+                let place = [origin.x, origin.y, px(glyph.size)].map(|at| f32::from(at).to_bits());
+                (glyph.id, place).hash(&mut layout_hash);
                 let painted = window.paint_glyph_rotated(
-                    page.to_screen(block, glyph.inline),
+                    origin,
                     font_id,
                     GlyphId(glyph.id),
                     px(glyph.size),
@@ -93,6 +100,7 @@ impl EditorView {
         self.probe.marked = marked.map(|bounds| bounds.center());
         self.probe.glyphs = glyphs;
         self.paint_bar(window, cx);
+        self.probe.layout = layout_hash.finish();
         self.probe.paints += 1;
         self.probe.scroll = std::mem::take(&mut self.scrolling);
         self.probe.paint = milliseconds(started);
