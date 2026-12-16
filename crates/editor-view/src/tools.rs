@@ -2,8 +2,8 @@
 
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ParentElement as _, Pixels, Size, Styled as _, Subscription, Window, div,
-    prelude::FluentBuilder as _, px, size,
+    KeyDownEvent, ParentElement as _, Pixels, Point, Size, Styled as _, Subscription, Window, div,
+    point, prelude::FluentBuilder as _, px, size,
 };
 use ui::{InputEvent, InputState};
 
@@ -18,11 +18,18 @@ const READING_WIDTH: Pixels = px(150.);
 pub(crate) struct Tools {
     /// ルビの読みを入れる欄。開いている間は、ほかの道具の代わりに出す
     reading: Option<(Entity<InputState>, Subscription)>,
+    /// 選んでいないとき、指でカーソルの所をもう一度押す・字の無い所を長押しすると出す帯（貼り付け、すべて選択）
+    pub(crate) bare: bool,
+    /// 描いた帯の、ボタンの中心。試験が押す所
+    pub(crate) buttons: Vec<Point<Pixels>>,
+    /// 描いた帯の大きさ
+    pub(crate) size: Option<Size<Pixels>>,
 }
 
 impl Tools {
     pub fn close(&mut self) {
         self.reading = None;
+        self.bare = false;
     }
 }
 
@@ -36,6 +43,23 @@ impl Bar {
     fn add(&mut self, item: impl IntoElement, width: Pixels) {
         self.items.push(item.into_any_element());
         self.widths.push(width);
+    }
+
+    /// 帯の左上が `origin` のときの、ボタンの中心。
+    fn centers(&self, stacked: bool, height: Pixels, origin: Point<Pixels>) -> Vec<Point<Pixels>> {
+        let frame = px(4.);
+        let mut along = frame;
+        let mut centers = Vec::new();
+        for width in &self.widths {
+            if stacked {
+                centers.push(origin + point(frame + *width / 2., along + height / 2.));
+                along += height;
+            } else {
+                centers.push(origin + point(along + *width / 2., frame + height / 2.));
+                along += *width;
+            }
+        }
+        centers
     }
 
     fn size(&self, stacked: bool, height: Pixels) -> Size<Pixels> {
@@ -63,7 +87,13 @@ impl EditorView {
     pub(crate) fn shows_tools(&self) -> bool {
         let selection = self.editor.selection();
         let choosing = self.is_dragging() || self.editor.marked().is_some();
-        selection.start != selection.end && !choosing && self.menu.is_none()
+        let wanted = selection.start != selection.end || self.tools.bare;
+        wanted && !choosing && self.menu.is_none()
+    }
+
+    fn is_selecting(&self) -> bool {
+        let selection = self.editor.selection();
+        selection.start != selection.end
     }
 
     /// 読みを入れる欄を開く。ルビがあれば、今の読みを入れておく。
@@ -138,7 +168,37 @@ impl EditorView {
         bar
     }
 
+    /// 選んでいないときの帯。貼り付けと、すべて選択。
+    fn bare_items(&mut self, window: &Window, cx: &mut Context<Self>) -> Bar {
+        let mut bar = Bar {
+            items: Vec::new(),
+            widths: Vec::new(),
+        };
+        if self.can_type() {
+            let paste = ui::tools_button("paste", "貼り付け", window, cx).on_click(cx.listener(
+                |view, _, window, cx| {
+                    view.paste(window, cx);
+                    view.focus(window, cx);
+                },
+            ));
+            bar.add(paste, button_width("貼り付け"));
+        }
+        if self.editor.document().utf16_len() > 0 {
+            let all = ui::tools_button("select-all", "すべて選択", window, cx).on_click(
+                cx.listener(|view, _, window, cx| {
+                    view.select_all(window, cx);
+                    view.focus(window, cx);
+                }),
+            );
+            bar.add(all, button_width("すべて選択"));
+        }
+        bar
+    }
+
     fn items(&mut self, window: &Window, cx: &mut Context<Self>) -> Bar {
+        if !self.is_selecting() {
+            return self.bare_items(window, cx);
+        }
         let now = report(self.editor.decorations()).unwrap_or_default();
         let reading = self.tools.reading.as_ref().map(|(input, _)| input.clone());
         if let Some(input) = reading.filter(|_| self.can_type()) {
@@ -201,8 +261,27 @@ impl EditorView {
                 },
             ));
             bar.add(cut, button_width("切り取り"));
+            // 指には右クリックが無いので、メニューの代わりに、ここから貼り付ける
+            if self.finger {
+                let paste = ui::tools_button("paste", "貼り付け", window, cx).on_click(
+                    cx.listener(|view, _, window, cx| {
+                        view.paste(window, cx);
+                        view.focus(window, cx);
+                    }),
+                );
+                bar.add(paste, button_width("貼り付け"));
+            }
         }
         bar
+    }
+
+    /// 本文に描いたカーソルの四角。見えていなければ `None`。
+    fn caret_box(&mut self, page: &crate::geometry::Page) -> Option<gpui::Bounds<Pixels>> {
+        let index = self.editor.document().locate(self.editor.head()).0;
+        let visible = self.visible();
+        let start = visible.iter().find(|(shown, _)| *shown == index)?.1;
+        let caret = page.caret(start, report(self.editor.caret())?);
+        page.bounds.intersects(&caret).then_some(caret)
     }
 
     pub(crate) fn render_tools(
@@ -211,27 +290,42 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) -> Option<impl IntoElement> {
         self.probe.tools = None;
+        self.tools.buttons.clear();
+        self.tools.size = None;
         if !self.shows_tools() {
             return None;
         }
         let page = self.page?;
-        let spans = self.spans(self.editor.selection());
-        let bands: Vec<_> = spans
-            .into_iter()
-            .map(|(start, span)| page.band(start, span))
-            .filter(|band| page.bounds.intersects(band))
-            .collect();
-        let (first, last) = (*bands.first()?, *bands.last()?);
+        let (first, last) = if self.is_selecting() {
+            let spans = self.spans(self.editor.selection());
+            let bands: Vec<_> = spans
+                .into_iter()
+                .map(|(start, span)| page.band(start, span))
+                .filter(|band| page.bounds.intersects(band))
+                .collect();
+            (*bands.first()?, *bands.last()?)
+        } else {
+            let caret = self.caret_box(&page)?;
+            (caret, caret)
+        };
         let bar = self.items(window, cx);
+        if bar.items.is_empty() {
+            // 読むだけの空の作品など、出せるものが無い
+            return None;
+        }
         let height = ui::control_height(window);
         // 読みの欄と、縦に積むと入らない低い画面では、縦書きでも横に並べる
         let fits = bar.size(true, height).height <= self.area.size.height;
-        let stacked = page.vertical && self.tools.reading.is_none() && fits;
+        // 横書きでも、1列に入らない幅なら、縦に積む
+        let narrow = bar.size(false, height).width > self.area.size.width - px(16.);
+        let stacked = (page.vertical || narrow) && self.tools.reading.is_none() && fits;
         let size = bar.size(stacked, height);
         // 分けているときは、右の面の幅に縛らず、左右を合わせた全体に収める
         let area = self.area;
         let at = beside(area, page.vertical, first, last, size);
         self.probe.tools = Some(area.origin + at);
+        self.tools.buttons = bar.centers(stacked, height, area.origin + at);
+        self.tools.size = Some(size);
         Some(
             ui::tools(cx)
                 .absolute()
@@ -240,5 +334,49 @@ impl EditorView {
                 .when(stacked, |this| this.flex_col())
                 .children(bar.items),
         )
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn bar(widths: &[f32]) -> Bar {
+        let mut bar = Bar {
+            items: Vec::new(),
+            widths: Vec::new(),
+        };
+        for &width in widths {
+            bar.add(div(), px(width));
+        }
+        bar
+    }
+
+    #[test]
+    fn buttons_stay_inside_the_bar_in_a_row_and_in_a_stack() {
+        let bar = bar(&[46., 46., 59., 72., 72.]);
+        let height = px(34.);
+        for stacked in [false, true] {
+            let size = bar.size(stacked, height);
+            let origin = point(px(100.), px(50.));
+            let centers = bar.centers(stacked, height, origin);
+            assert_eq!(centers.len(), 5);
+            for (center, width) in centers.iter().zip(&bar.widths) {
+                // ボタンの四角が、帯の枠の内側に収まる
+                let (half_width, half_height) = (*width / 2., height / 2.);
+                assert!(center.x - half_width >= origin.x + px(4.) - px(0.01));
+                assert!(center.y - half_height >= origin.y + px(4.) - px(0.01));
+                assert!(center.x + half_width <= origin.x + size.width - px(4.) + px(0.01));
+                assert!(center.y + half_height <= origin.y + size.height - px(4.) + px(0.01));
+            }
+        }
+    }
+
+    #[test]
+    fn a_stack_is_as_wide_as_its_widest_button() {
+        let bar = bar(&[46., 72., 59.]);
+        let height = px(34.);
+        assert_eq!(bar.size(true, height), size(px(80.), px(110.)));
+        assert_eq!(bar.size(false, height), size(px(185.), px(42.)));
     }
 }

@@ -43,8 +43,10 @@ pub struct Style {
 pub enum EditorEvent {
     Edited,
     CopyFailed,
-    /// クリップボードを読めなかった。ブラウザか利用者が断ったときなど
-    PasteFailed,
+    /// クリップボードを読めなかった。ブラウザか利用者が断ったときなど。`finger` は、指で押したか
+    PasteFailed {
+        finger: bool,
+    },
     /// クリップボードに文字が無かった
     NothingToPaste,
 }
@@ -198,6 +200,13 @@ pub struct EditorView {
     /// ドラッグで端の外に出て、送り続けている
     rolling: bool,
     pub(crate) tools: Tools,
+    /// 最後に本文を押したのが指か。指なら、道具の帯に貼り付けなど、メニューの代わりを出す
+    pub(crate) finger: bool,
+    /// クリップボードの答えを待っている。待つ間にもう一度押しても、2回は貼らない・切らない
+    pub(crate) pasting: bool,
+    cutting: bool,
+    /// キーボードが出ているか。閉じたら、選んでいないときの帯を消す
+    keyboard: bool,
     pub(crate) menu: Option<Menu>,
     pub(crate) bar: Bar,
     /// 前に描いてから、送るのにかかった時間（ミリ秒）
@@ -263,6 +272,10 @@ impl EditorView {
             dragging: None,
             rolling: false,
             tools: Tools::default(),
+            finger: false,
+            pasting: false,
+            cutting: false,
+            keyboard: false,
             menu: None,
             bar: Bar::default(),
             scrolling: 0.,
@@ -311,6 +324,15 @@ impl EditorView {
             self.split = hidden;
             cx.notify();
         }
+    }
+
+    /// キーボードが出ているかを受ける。閉じたら、選んでいないときの帯を消す。
+    pub fn set_keyboard(&mut self, open: bool, cx: &mut Context<Self>) {
+        if self.keyboard && !open && self.tools.bare {
+            self.tools.close();
+            cx.notify();
+        }
+        self.keyboard = open;
     }
 
     /// 今、左右に分けるなら、隠れた高さ。
@@ -723,6 +745,8 @@ impl EditorView {
     }
 
     /// コピーできたと分かってから消す。できなかったり、待つ間に選択や本文が変わったりしたら消さない。
+    ///
+    /// 答えを待つ間にもう一度頼まれても、2回は切らない。
     pub(crate) fn cut(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_type() {
             return self.copy(cx);
@@ -730,15 +754,17 @@ impl EditorView {
         let Some(text) = self.selected_text() else {
             return;
         };
+        if std::mem::replace(&mut self.cutting, true) {
+            return;
+        }
         let selection = self.editor.selection();
         let written = Self::write_clipboard(text.clone(), cx);
         cx.spawn_in(window, async move |view, cx| {
-            if !written.await {
-                return;
-            }
+            let written = written.await;
             view.update_in(cx, |view, window, cx| {
+                view.cutting = false;
                 let same = view.editor.selection() == selection;
-                if same && view.selected_text().as_ref() == Some(&text) {
+                if written && same && view.selected_text().as_ref() == Some(&text) {
                     view.delete(false, window, cx);
                 }
             })
@@ -775,6 +801,9 @@ impl EditorView {
     ) {
         window.focus(&self.focus, cx);
         self.land();
+        self.finger = window.last_input_was_touch();
+        // 指で、カーソルのある所をもう一度軽く押したら、貼り付けなどの帯を出す
+        let again = self.finger && event.click_count == 1 && self.hits_caret(event.position);
         if self.can_type() {
             // 面を送ると止まるので、押すたびに頼む。iPhone では、指を離した処理の中で頼まないと出ない
             window.request_virtual_keyboard();
@@ -804,6 +833,21 @@ impl EditorView {
             }
         }
         self.touched(window, cx);
+        self.tools.bare = again && event.click_count == 1 && !event.modifiers.shift;
+    }
+
+    /// 選んでいなくて、`position` がカーソルのある所か。
+    fn hits_caret(&mut self, position: Point<Pixels>) -> bool {
+        let Some(page) = self.page else {
+            return false;
+        };
+        let selection = self.editor.selection();
+        if selection.start != selection.end || self.editor.marked().is_some() || self.converting {
+            return false;
+        }
+        let (block, inline) = page.to_text(position);
+        let hit = report(self.editor.hit(block, inline));
+        hit.is_some_and(|(pos, _)| pos == self.editor.head())
     }
 
     /// 指を長く置いたら、その単語を選ぶ。動かすと選ぶ範囲が伸びる。
@@ -817,10 +861,14 @@ impl EditorView {
             gpui::TouchPhase::Started => {
                 window.prevent_default();
                 window.focus(&self.focus, cx);
+                self.finger = true;
                 self.confirm(window, cx);
                 self.click(event.start_position, false);
                 self.select_word();
                 self.touched(window, cx);
+                // 選べる単語が無い所（空の作品、空の段落、行の無い所）では、貼り付けなどの帯を出す
+                let selection = self.editor.selection();
+                self.tools.bare = selection.start == selection.end;
             }
             gpui::TouchPhase::Moved => {
                 self.dragging = Some(event.position);
@@ -890,6 +938,7 @@ impl EditorView {
             return;
         };
         if event.source == ScrollSource::Touch {
+            self.finger = true;
             // 送りの勢いを指で止めただけのときに、押したとみなしてキーボードを出さない
             window.prevent_default();
         }
@@ -909,6 +958,7 @@ impl EditorView {
         let slid = !left && event.source == ScrollSource::Touch && self.slide(-y);
         if block != 0. || slid {
             self.close_menu(window, cx);
+            self.tools.bare = false;
             let started = Instant::now();
             if block != 0. {
                 report(self.editor.scroll_by(block));
@@ -1293,8 +1343,16 @@ impl EditorView {
         place("caret", self.probe.caret);
         place("marked", self.probe.marked);
         place("tools", self.probe.tools);
+        for (index, button) in self.tools.buttons.iter().enumerate() {
+            place(&format!("tool{index}"), Some(*button));
+        }
         place("bar", self.probe.bar.map(|bar| bar.center()));
         place("menu", self.menu.as_ref().map(|menu| menu.at));
+        set("toolCount", self.tools.buttons.len() as f64);
+        if let Some(size) = self.tools.size {
+            set("toolsW", f32::from(size.width).into());
+            set("toolsH", f32::from(size.height).into());
+        }
         set("split", self.pull_base.is_some().into());
         set("shift", self.shift.into());
         set("position", f64::from(self.editor.position().0));

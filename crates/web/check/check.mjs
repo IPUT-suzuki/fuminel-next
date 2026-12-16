@@ -3,6 +3,7 @@
 import assert from 'node:assert/strict'
 import * as suite from '../../../scripts/browser/suite.mjs'
 import { borrow, channel, fakeKeyboard, faulty, keyboard, killable, launchScaled, Screen, serve, tell } from './browser.mjs'
+import { checkFingerTools } from './finger-tools.mjs'
 import { checkFonts } from './fonts.mjs'
 
 const { slack } = suite
@@ -1786,7 +1787,8 @@ await check('スマホ・縦書き：長押しで選んだ文をコピーでき�
   const chosen = await screen.probe()
   assert.ok(chosen.end > chosen.start, '長押しで選べない')
   const word = (await screen.text()).slice(chosen.start, chosen.end)
-  await screen.press('Control+c')
+  // スマホにはキーが無いので、帯の「コピー」（左から3つ目）を指で押す
+  await tap(screen, chosen.tool2X, chosen.tool2Y)
   await wait(200)
   assert.equal(await screen.page.evaluate(() => navigator.clipboard.readText()), word)
   // 勢いで動いている所を指で止めても、キーボードは出ない
@@ -2942,5 +2944,6 @@ for (const [name, make] of [['改行あり', () => longText()], ['改行なし',
 }
 
 await checkFonts({ check, server, reopens, asks })
+await checkFingerTools({ check, PHONE, SAMPLE, DIRECTION, touching, tap, flick, asksKeyboard })
 
 suite.finish()
