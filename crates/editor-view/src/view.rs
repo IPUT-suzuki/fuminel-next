@@ -849,8 +849,10 @@ impl EditorView {
         window.focus(&self.focus, cx);
         self.land();
         self.finger = window.last_input_was_touch();
-        // 指で、カーソルのある所をもう一度軽く押したら、貼り付けなどの帯を出す
+        // 指で、カーソルのある所をもう一度軽く押したら、貼り付けなどの帯を出す。出ていれば消す。
+        // 空の作品ではどこを押してもカーソルの所になるので、消さないと、押しても帯が残り続ける
         let again = self.finger
+            && !self.tools.bare
             && event.click_count == 1
             && self.hits_caret(event.position)
             && (self.keyboard || self.placed == Some(self.editor.head()));

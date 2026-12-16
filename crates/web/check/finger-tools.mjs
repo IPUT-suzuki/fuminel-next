@@ -292,6 +292,12 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
       await tap(screen, ...onCaret(await screen.probe(), pitch))
       const second = await screen.until((now) => now.toolCount > 0)
       assert.equal(second.toolCount, 2, '2回目で出ない')
+      // 3回目で消え、4回目でまた出る
+      for (const [times, count] of [['3', 0], ['4', 2]]) {
+        await wait(600)
+        await tap(screen, ...onCaret(await screen.probe(), pitch))
+        assert.equal((await screen.probe()).toolCount, count, `${times}回目`)
+      }
       // カーソルを置き直すと、また1回目は出ない
       await wait(600)
       await tap(screen, ...after(await screen.probe(), pitch, 8))
@@ -320,8 +326,14 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
       assert.equal((await screen.probe()).toolCount, 0, '空の作品を1回押しただけで帯が出た')
       await wait(600)
       await tap(screen, now.caretX, now.caretY)
+      assert.equal((await screen.until((now) => now.toolCount > 0)).toolCount, 1)
+      // 空の作品では、離れた所もカーソルの所になる。押せば消える
+      await wait(600)
+      await tap(screen, 200, 600)
+      assert.equal((await screen.probe()).toolCount, 0, '離れた所を押しても、帯が残る')
+      await wait(600)
+      await tap(screen, now.caretX, now.caretY)
       const bare = await screen.until((now) => now.toolCount > 0)
-      assert.equal(bare.toolCount, 1)
       await press(screen, bare, 0)
       assert.equal(await screen.text(), PASTED)
       assert.deepEqual(screen.errors, [])
