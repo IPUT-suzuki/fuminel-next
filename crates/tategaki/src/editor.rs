@@ -218,6 +218,11 @@ impl Editor {
         Ok(&*layout)
     }
 
+    /// 段落の、今ある組んだ結果。組んでいなければ `None`。見える所は [`Self::visible`] が組む。
+    pub fn laid(&self, paragraph: usize) -> Option<&ParagraphLayout> {
+        self.layouts.get(paragraph)?.as_ref()
+    }
+
     /// 組み残しのある、カーソルと表示の先頭の段落を、少しだけ組む。`stop` は組む前に呼び、`true` を
     /// 返したら止める。組み残しがまだあれば `true` を返す。
     ///

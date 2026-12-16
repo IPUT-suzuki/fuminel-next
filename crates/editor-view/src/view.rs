@@ -1,4 +1,4 @@
-use std::{collections::VecDeque, ops::Range, sync::Arc};
+use std::{collections::VecDeque, ops::Range, sync::Arc, time::Duration};
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, FontId,
@@ -64,6 +64,9 @@ enum Waiting {
     Undo,
     Redo,
 }
+
+/// 長い段落の組み残りを、1コマに組む時間の上限。1つ組むたびに測るので、少し超えることがある。
+const REST_BUDGET: Duration = Duration::from_millis(4);
 
 /// 自動の試験と計測が読む値。時間はミリ秒。
 #[derive(Clone, Copy, Debug, Default)]
@@ -804,6 +807,17 @@ impl EditorView {
         }
     }
 
+    /// 長い段落の組み残りを、1コマの間に少しだけ組む。
+    pub(crate) fn lay_more(&mut self, cx: &mut Context<Self>) {
+        let started = Instant::now();
+        report(
+            self.editor
+                .lay_rest(|| started.elapsed() >= REST_BUDGET),
+        );
+        // 組み終えたら、行の数が確かになったバーなどを描き直す
+        cx.notify();
+    }
+
     /// 面の大きさや組み方が変わったら組み直す。
     ///
     /// カーソルの行が見えていたら、画面の同じ所に残す。キーボードを出して閉じると、元の所に戻る。
@@ -877,7 +891,7 @@ impl EditorView {
         let span = if range.start == range.end && range.end == self.editor.head() {
             report(self.editor.caret())?
         } else {
-            let layout = report(self.editor.layout(index))?;
+            let layout = self.editor.laid(index)?;
             if range.start == range.end {
                 layout.caret(from, Affinity::Downstream)
             } else {
@@ -906,7 +920,7 @@ impl EditorView {
             let length = self.editor.document().paragraphs()[index].text().len();
             let from = if index == first { from } else { 0 };
             let to = if index == last { to } else { length };
-            let Some(layout) = report(self.editor.layout(index)) else {
+            let Some(layout) = self.editor.laid(index) else {
                 continue;
             };
             if length == 0 && index < last {

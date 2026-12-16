@@ -8,7 +8,7 @@ use gpui::{
     IntoElement, LongPressEvent, MouseButton, MouseMoveEvent, ParentElement as _, Pixels, Render,
     Styled as _, TextAlign, TextRun, TouchDragEvent, Window, canvas, div, fill, font, px, radians,
 };
-use tategaki::{Affinity, GlyphKind};
+use tategaki::{Affinity, GlyphKind, Goal};
 use web_time::Instant;
 
 use crate::{
@@ -45,10 +45,10 @@ impl EditorView {
         let (mut glyphs, mut notdef) = (0, 0);
         let mut layout_hash = DefaultHasher::new();
         for (index, start) in self.visible() {
-            let Some(layout) = report(self.editor.layout(index)) else {
+            let Some(layout) = self.editor.laid(index) else {
                 continue;
             };
-            for glyph in layout.glyphs() {
+            for glyph in layout.glyphs_between(edges.start - start, edges.end - start) {
                 let block = start + glyph.block;
                 if !edges.contains(&block) {
                     continue;
@@ -122,7 +122,7 @@ impl EditorView {
         } else {
             vec![EMPTY.to_owned()]
         };
-        let Some(layout) = report(self.editor.layout(0)) else {
+        let Some(layout) = report(self.editor.layout_to(0, Goal::Line(0))) else {
             return;
         };
         let mut span = layout.caret(0, Affinity::Downstream);
@@ -198,6 +198,10 @@ impl Render for EditorView {
                     }
                     view.listen(bounds, window, cx);
                     view.paint(window, cx);
+                    if view.editor.has_rest() {
+                        // 長い段落の組み残しは、1コマに少しずつ組む。組み終えたら止まる
+                        cx.on_next_frame(window, |view, _, cx| view.lay_more(cx));
+                    }
                 });
             },
         );
