@@ -669,6 +669,65 @@ fn counts_match_the_editor_and_recount_only_what_changed() {
 }
 
 #[test]
+fn counts_stay_right_while_typing() {
+    let mut rig = Rig::new();
+    let mut random = Random(0x9e37_79b9_7f4a_7c15);
+    let chapter = rig.make(Kind::Chapter, None, None, "章");
+    let scenes = [(); 2].map(|()| rig.make(Kind::Scene, Some(chapter), None, "場面"));
+    for scene in scenes {
+        for _ in 0..3 {
+            text(&mut rig, scene, "初め の文");
+        }
+    }
+    let mut counts = Counts::default();
+    let (mut joined, mut at) = (0, (scenes[0], 0));
+    for step in 0..3000 {
+        // 同じ段落に続けて打つと、1つの変更にまとまる
+        if random.next(6) == 0 {
+            at = (scenes[random.next(2)], random.next(3));
+        }
+        let shown = |rig: &Rig| {
+            let paragraph = rig.state().body(body(at.0))[at.1].clone();
+            let main = paragraph.main.clone().unwrap();
+            (paragraph.id, main.version, main.content.text.clone())
+        };
+        let (para, version, before) = shown(&rig);
+        let edges: Vec<usize> = before.char_indices().map(|(byte, _)| byte).collect();
+        let end = before.len();
+        let start = match random.next(4) {
+            // 終わりの字を消す
+            0 => edges.last().copied().unwrap_or(0),
+            _ => end,
+        };
+        let typed = ["", "あ", "か き", "　"][random.next(4)];
+        let pos = |byte| sync::Pos { para, byte };
+        rig.work
+            .replace(body(at.0), pos(start), pos(end), typed, NOW)
+            .unwrap();
+        let (_, now, after) = shown(&rig);
+        joined += usize::from(now == version && after != before);
+        if random.next(40) == 0 {
+            rig.save();
+        }
+        counts.update(rig.state());
+        assert!(
+            counts.recounted() <= if step == 0 { 6 } else { 1 },
+            "変えた段落だけ数え直す（{step} 番目）"
+        );
+        let mut fresh = Counts::default();
+        fresh.update(rig.state());
+        for node in [chapter, scenes[0], scenes[1]] {
+            assert_eq!(
+                counts.characters(node),
+                fresh.characters(node),
+                "{step} 番目"
+            );
+        }
+    }
+    assert!(joined > 500, "1つにまとまった書き換えが十分ある: {joined}");
+}
+
+#[test]
 fn recounting_after_one_paragraph_changes_is_quick() {
     let mut rig = Rig::new();
     let scene = rig.make(Kind::Scene, None, None, "長編");
