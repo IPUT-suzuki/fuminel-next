@@ -1231,7 +1231,7 @@ const touching = (screen) => (type, ...points) =>
 /**
  * 指で速くなぞって離す。指の速さは、ページの時計（`performance.now`）で決まる。
  * 混んだ機械では動きの間が空き、ゆっくりなぞったことになって勢いが付かないので、
- * なぞる間は時計を止め、指が動くたびに 12 ミリ秒ずつ進める。離したら、続きから普通に進む。
+ * なぞる間は時計を止め、指が動くたびに 24 ミリ秒ずつ進める。離したら、続きから普通に進む。
  * `hold` を渡すと、離したあとも時計を止めておく。`window.clock.pass(ms)` で進め、`window.clock.run()` で動かす。
  */
 const flick = async (screen, [x, y], [dx, dy], hold = false) => {
@@ -1249,7 +1249,7 @@ const flick = async (screen, [x, y], [dx, dy], hold = false) => {
       performance.now = () => real() + ahead
       stop()
     }
-    const moved = () => pass(12)
+    const moved = () => pass(24)
     const left = () => {
       stop()
       if (!hold) setTimeout(run)
@@ -1264,7 +1264,7 @@ const flick = async (screen, [x, y], [dx, dy], hold = false) => {
   }, hold)
   const touch = touching(screen)
   const down = touch('touchStart', [x, y])
-  for (let i = 1; i <= 10; i++) await touch('touchMove', [x + (dx * i) / 10, y + (dy * i) / 10])
+  for (let i = 1; i <= 5; i++) await touch('touchMove', [x + (dx * i) / 5, y + (dy * i) / 5])
   await down
   await touch('touchEnd')
 }
@@ -2039,7 +2039,8 @@ const within = (x, y, box, slack = 0) =>
 const drag = async (screen, [x, y], [dx, dy]) => {
   const touch = touching(screen)
   const down = touch('touchStart', [x, y])
-  for (let i = 1; i <= 12; i++) {
+  // 最初に半分まで動かす。少しずつだと、混んだ機械では動いたと見なされる前に 0.5 秒たち、長押しになる
+  for (let i = 6; i <= 12; i++) {
     await touch('touchMove', [x + (dx * i) / 12, y + (dy * i) / 12])
     await wait(16)
   }
