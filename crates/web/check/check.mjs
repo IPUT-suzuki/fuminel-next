@@ -1404,7 +1404,6 @@ await check('スマホ：スクロールバーを指でつかんで動かせる'
   assert.deepEqual(screen.errors, [])
 }, PHONE)
 
-
 const summary = (values) => {
   const sorted = [...values].sort((a, b) => a - b)
   const at = (rate) => sorted[Math.min(sorted.length - 1, Math.floor(sorted.length * rate))]
@@ -1521,13 +1520,12 @@ for (const [name, init] of [['縦書き'], ['横書き', horizontal]]) {
   })
 }
 
-await check('20万字・スマホ：キーボードの出し入れが重くならない', async ({ open }) => {
-  const notes = []
-  for (const init of [undefined, horizontal]) {
-    const screen = await open(`(${fakeKeyboard})(); ${init ? `(${init})()` : ''}`)
-    if (init) await screen.until((now) => now.mode === 'ReadOnly').then(() => tap(screen, 350, 72))
+for (const vertical of [true, false]) {
+  const name = vertical ? '狭い窓・縦書き' : 'スマホ・横書き'
+  await check(`20万字・${name}：キーボードの出し入れが重くならない`, async ({ open }) => {
+    const screen = await open(`(${fakeKeyboard})()`)
     await screen.until((now) => now.mode === 'Writable')
-    if (!init) await screen.paste(longText())
+    await screen.paste(longText())
     await screen.saved()
     await screen.press('Control+End')
     const costs = []
@@ -1552,10 +1550,9 @@ await check('20万字・スマホ：キーボードの出し入れが重くな�
     await wait(300)
     assert.equal((await screen.probe()).paints, after.paints, '出し終えたあとも描いている')
     assert.deepEqual(screen.errors, [])
-    notes.push(`${init ? '横書き' : '縦書き'} ${cost.text}`)
-  }
-  return `出し入れの1回 ${notes.join('、')}`
-}, PHONE)
+    return `出し入れの1回 ${cost.text}`
+  }, vertical ? NARROW : PHONE)
+}
 
 /** 画面の `box` の中で、地の色と違う点の数。 */
 const inked = async (screen, box) => {
@@ -1626,7 +1623,7 @@ const startReading = async (screen) => {
   await screen.page.mouse.click(350, 24)
   await screen.settle()
   await screen.page.mouse.click(307, 109)
-  // 同じ所をもう1度押して閉じる。外を押すと、本文を押したことになる
+  // 同じ所をもう1度押して閉じる
   await screen.page.mouse.click(350, 24)
   await screen.settle()
   return screen.until((now) => now.reading)
@@ -1783,6 +1780,35 @@ await check('スマホ：読む画面のなぞる・長押しでは切り替わ�
   assert.deepEqual(screen.errors, [])
 }, PHONE)
 
+await check('スマホ：読む画面でメニューの外を押すと、閉じるだけで切り替わらない', async ({ open }) => {
+  const screen = await open()
+  await screen.paste(Array(20).fill(SAMPLE).join('\n'))
+  await screen.press('Control+Home')
+  await tap(screen, 350, 24)
+  await tap(screen, 307, 109)
+  await screen.until((now) => now.reading)
+  await tap(screen, 80, 500)
+  await wait(300)
+  assert.equal((await screen.probe()).reading, true, 'メニューを閉じたら切り替わった')
+  await tap(screen, 80, 500)
+  await screen.until((now) => !now.reading)
+  assert.deepEqual(screen.errors, [])
+}, PHONE)
+
+await check('スマホ：別のタブが書いている間は、読む画面を押しても切り替わらない', async ({ open }) => {
+  const first = await open()
+  await first.paste(SAMPLE)
+  await first.saved()
+  const second = await open()
+  await second.until((now) => now.mode === 'ReadOnly')
+  await startReading(second)
+  await tap(second, 200, 400)
+  await wait(300)
+  assert.equal((await second.probe()).reading, true)
+  assert.equal(await asksKeyboard(second), false)
+  assert.deepEqual([...first.errors, ...second.errors], [])
+}, PHONE)
+
 await check('スマホ：「書く」ボタンで、見ていた所のまま横書きに戻る。キーボードは出ない', async ({ open }) => {
   const screen = await open()
   await screen.paste(Array(60).fill(SAMPLE).join('\n'))
@@ -1832,7 +1858,6 @@ await check('20万字・スマホ：中ほどで読む画面と書く画面を�
   inside(back, '見えているカーソル')
   assert.deepEqual(screen.errors, [])
 }, PHONE)
-
 
 await check('20万字：打鍵とスクロールが速く、開き直しても残る', async ({ open }) => {
   const screen = await open()

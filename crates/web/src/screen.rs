@@ -317,13 +317,13 @@ impl Screen {
         cx: &mut Context<Self>,
     ) {
         match event {
+            // 別のタブが書いている間は、替えても書けない
+            EditorEvent::WriteHere if self.editor.read(cx).mode() == Mode::ReadOnly => {}
             EditorEvent::WriteHere => {
                 // 押した所にカーソルを置いてある。向きを替えて組み直す時間が入っても、
                 // 指を離した処理の中で頼まないと、iPhone ではキーボードが出ない
                 self.change_settings(|settings| settings.vertical = false, window, cx);
-                if self.editor.read(cx).mode() != Mode::ReadOnly {
-                    window.request_virtual_keyboard();
-                }
+                window.request_virtual_keyboard();
             }
             EditorEvent::Edited => {
                 self.settle(cx);
@@ -978,7 +978,17 @@ impl Render for Screen {
             .on_action(cx.listener(|screen, _: &Save, _, _| screen.book.save_now()))
             .child(self.render_bar(window, cx))
             .children(self.render_notice(window, cx))
-            .child(div().flex_1().min_h_0().child(self.editor.clone()))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.editor.clone())
+                    // 読む画面でメニューの外を押したときは、メニューを閉じるだけにし、書く画面に替えない
+                    .when(self.menu_open && self.settings.reading(), |this| {
+                        this.child(div().absolute().inset_0().occlude())
+                    }),
+            )
             .when_some(toast, |this, text| {
                 this.child(
                     div()
