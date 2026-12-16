@@ -280,15 +280,17 @@ export const checkMisuse = async ({ check, server }) => {
       }
       await screen.saved()
       assert.equal(await menuOpen(screen, env, true), false, '押す前から開いている')
-      // 1回押すと開き、もう1回で閉じる。10回の連打は偶数なので、閉じて終わる
+      // 1回押すと開き、もう1回で閉じる
       await tap(...env.view)
       assert.equal(await menuOpen(screen, env), true, '押しても開かない')
       await tap(...env.view)
       assert.equal(await menuOpen(screen, env), false, '2回目で閉じない')
+      // 10回の連打のあと、開いているか閉じているかは問わない（描き直しより速い押しは、1回に数えられることがある）。次の1回で、必ず入れ替わる
       await mash(env.view, 10)
-      assert.equal(await menuOpen(screen, env), false, '10回押して、開いたまま')
+      const mashed = await menuOpen(screen, env)
       await tap(...env.view)
-      if (!(await menuOpen(screen, env))) await tap(...env.view)
+      assert.equal(await menuOpen(screen, env), !mashed, '連打のあと、押しても入れ替わらない')
+      if (mashed) await tap(...env.view)
       assert.equal(await menuOpen(screen, env), true)
       // 外を押すと閉じる。Esc でも閉じる（パソコン）
       await tap(...BLANK)
@@ -989,6 +991,58 @@ export const checkMisuse = async ({ check, server }) => {
         assert.deepEqual([...first.errors, ...second.errors], [])
       }, env.options)
     }
+
+    // --- 描き直しの遅い端末 ---
+    await check(`変な操作：描き直しが遅い端末で、消えたはずのメニューや帯を続けて押しても、効くのは1回だけ・${env.name}`, async ({ open }) => {
+      // 次の描き直しまで、`window.slow` ミリ秒待たせる
+      const slow = `(() => {
+        window.slow = 0
+        const request = window.requestAnimationFrame.bind(window)
+        window.requestAnimationFrame = (run) => (window.slow ? setTimeout(() => request(run), window.slow) : request(run))
+      })()`
+      const screen = await open(`${slow};${init()}`)
+      await prepare(screen)
+      const { tap } = hand(screen, env)
+      const lag = (ms) => screen.page.evaluate((ms) => (window.slow = ms), ms)
+      /** 描き直しを遅らせて、0.1秒おきに `times` 回押す。 */
+      const press = async (spot, times) => {
+        await lag(700)
+        for (let i = 0; i < times; i++) {
+          await tap(...spot)
+          await wait(100)
+        }
+        await lag(0)
+        await wait(900)
+        await calm(screen)
+      }
+      await screen.page.evaluate(() => navigator.clipboard.writeText('貼る字'))
+      const pasted = SAMPLE.replace('吾輩', '貼る字')
+      let now = await choose(screen, env)
+      if (env.phone) {
+        await press([now.tool4X, now.tool4Y], 3)
+      } else {
+        await screen.page.mouse.click(now.bandX, now.bandY, { button: 'right' })
+        await calm(screen)
+        now = await screen.probe()
+        // 右端では、メニューが画面に収まる所へずれる
+        const left = Math.min(now.menuX, screen.page.viewportSize().width - 8 - 176)
+        await press([left + 60, now.menuY + 22 + 2 * 32], 3)
+      }
+      assert.equal(await screen.text(), pasted, '貼り付けが1回でない')
+      // 受けなかった押しのあとも、本文を押し直さずに、キーボードが効く
+      if (env.phone) await tap(...env.undo)
+      else await screen.press('Control+z')
+      await calm(screen)
+      assert.equal(await screen.text(), SAMPLE, '1回で戻らない')
+      // 傍点は、2回で付いて外れ、3回で付く
+      now = await choose(screen, env)
+      await press(toolSpot(now, env, 1), 2)
+      assert.equal((await screen.probe()).marks, '', '傍点を2回押して、外れていない')
+      await press(toolSpot(now, env, 1), 3)
+      assert.equal((await screen.probe()).marks, '《《吾輩》》', '傍点を3回押して、付いていない')
+      await tap(...env.undo)
+      await ordinary(screen, env)
+    }, env.options)
 
     // --- 右クリックのメニュー（パソコンだけ。スマホには右クリックが無い） ---
     if (!env.phone) {
