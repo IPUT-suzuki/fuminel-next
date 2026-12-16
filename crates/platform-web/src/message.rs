@@ -15,6 +15,7 @@ pub enum Command {
     Release,
     Refuse,
     TakeOver,
+    Read,
 }
 
 /// 裏の処理から、画面の処理へ。
@@ -23,6 +24,8 @@ pub enum Reply {
         writable: bool,
         body: Option<Vec<u8>>,
     },
+    Changed,
+    Read(Option<Vec<u8>>),
     Saved,
     SaveFailed(StorageError),
     Asked {
@@ -84,6 +87,7 @@ impl Command {
             Self::Release => Packet::new("release"),
             Self::Refuse => Packet::new("refuse"),
             Self::TakeOver => Packet::new("take-over"),
+            Self::Read => Packet::new("read"),
         }
     }
 
@@ -95,6 +99,7 @@ impl Command {
             "release" => Self::Release,
             "refuse" => Self::Refuse,
             "take-over" => Self::TakeOver,
+            "read" => Self::Read,
             _ => return None,
         })
     }
@@ -105,6 +110,14 @@ impl Reply {
         match self {
             Self::Opened { writable, body } => {
                 let packet = Packet::new("opened").value(*writable);
+                match body {
+                    Some(body) => packet.bytes(body),
+                    None => packet,
+                }
+            }
+            Self::Changed => Packet::new("changed"),
+            Self::Read(body) => {
+                let packet = Packet::new("read");
                 match body {
                     Some(body) => packet.bytes(body),
                     None => packet,
@@ -128,11 +141,16 @@ impl Reply {
                     Ok(stored) => Event::Opened {
                         writable: message.get(1).is_truthy(),
                         stored,
-                        at: (js_sys::Date::now() * 1000.) as u64,
+                        at: now(),
                     },
                     Err(error) => Event::Stopped(error),
                 }
             }
+            "changed" => Event::Changed,
+            "read" => Event::Read {
+                stored: bytes(&message.get(1)).and_then(|body| slots::unpack(&body).ok()),
+                at: now(),
+            },
             "saved" => Event::Saved,
             "save-failed" => Event::SaveFailed(error(message)?),
             // 画面の処理が止まっていた間に、頼んだタブが諦めていることがある
@@ -142,6 +160,11 @@ impl Reply {
             _ => return None,
         })
     }
+}
+
+/// 1970年からのマイクロ秒。
+fn now() -> u64 {
+    (js_sys::Date::now() * 1000.) as u64
 }
 
 fn bytes(value: &JsValue) -> Option<Vec<u8>> {

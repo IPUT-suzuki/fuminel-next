@@ -155,24 +155,35 @@ impl Editor {
     /// 版面を変える。表示の先頭には、今の先頭の行にある文字を残す。
     pub fn set_metrics(&mut self, metrics: Metrics) -> Result<(), LayoutError> {
         if metrics != self.typesetter.metrics() {
-            let (paragraph, offset) = self.top;
-            let line = (offset / self.metrics().line_pitch + 0.001).floor() as usize;
-            let first = match line {
-                0 => 0,
-                line => self.layout(paragraph)?.hit(line, 0.).0,
-            };
+            let first = self.first_shown();
             self.typesetter.set_metrics(metrics)?;
             self.layouts.fill_with(|| None);
             self.goal = None;
-            self.top.1 = match first {
-                0 => 0.,
-                first => {
-                    let layout = self.layout(paragraph)?;
-                    // 行の先頭の字は、`Downstream` だと1つ前の行として返る。その行を先頭にする
-                    layout.caret(first, Affinity::Upstream).line as f32 * metrics.line_pitch
-                }
-            };
+            self.top.1 = 0.;
+            if let Some((first, _)) = first {
+                self.show_first(first, 0.)?;
+            }
         }
+        Ok(())
+    }
+
+    /// 表示の先頭の行のはじめの文字と、行の途中まで送ってある長さ。段落のはじめの行なら `None`。
+    fn first_shown(&self) -> Option<(Pos, f32)> {
+        let (paragraph, offset) = self.top;
+        let pitch = self.metrics().line_pitch;
+        let line = (offset / pitch + 0.001).floor();
+        let layout = self.layouts[paragraph].as_ref().filter(|_| line > 0.)?;
+        let byte = layout.hit(line as usize, 0.).0;
+        Some((self.document.at(paragraph, byte), offset - line * pitch))
+    }
+
+    /// `first` のある行を、表示の先頭にする。
+    fn show_first(&mut self, first: Pos, offset: f32) -> Result<(), LayoutError> {
+        let (paragraph, byte) = self.document.locate(first);
+        let pitch = self.metrics().line_pitch;
+        // 行が折り返す所では、`Downstream` だと前の行の終わりになる
+        let line = self.layout(paragraph)?.caret(byte, Affinity::Upstream).line;
+        self.top = (paragraph, line as f32 * pitch + offset);
         Ok(())
     }
 
@@ -720,7 +731,7 @@ impl Editor {
 
     /// ほかの端末の変更を取り込む。`body` は今の本文。
     ///
-    /// 変わった段落だけを組み直し、カーソルと選択は同じ文字の所に残す。変換の途中なら、変換が終わるまで
+    /// 変わった段落だけを組み直し、カーソルと選択、表示の先頭は同じ文字の所に残す。変換の途中なら、変換が終わるまで
     /// 取っておく。
     pub fn refresh(&mut self, body: &[Arc<model::Paragraph>]) {
         let new = shown(body);
@@ -896,6 +907,8 @@ impl Editor {
         let [selection_seen, range_seen] = seen.map_or([None, None], |seen| seen.map(Some));
         let selection = ends(selection);
         let range = range.map(ends);
+        let first = self.first_shown();
+        let first = first.map(|(pos, offset)| (moved(pos, Side::After), offset));
         self.put(changed, new);
         let place =
             |pos: Result<Pos, usize>| pos.unwrap_or_else(|flat| self.document.pos_at_flat(flat));
@@ -916,10 +929,19 @@ impl Editor {
         };
         let Range { start, end } = place(selection, selection_seen);
         let range = range.map(|range| place(range, range_seen));
+        let first = first.map(|(pos, offset)| {
+            let pos = pos.unwrap_or_else(|flat| self.document.pos_at_flat(flat));
+            (pos, offset)
+        });
         (self.anchor, self.head) = if reversed { (end, start) } else { (start, end) };
         if !hunks.is_empty() {
             self.goal = None;
             self.history.rebase(&hunks, conflicted);
+        }
+        if let Some((first, offset)) = first
+            && self.show_first(first, offset).is_err()
+        {
+            self.top.1 = 0.; // 組めない段落は、描くときに知らせる
         }
         range
     }

@@ -233,9 +233,9 @@ impl EditorView {
 
     /// 持ち主の側で変わった本文を取り込む。
     pub fn refresh(&mut self, cx: &mut Context<Self>) {
-        self.drop_bar();
         let editor = &mut self.editor;
         self.manuscript.read(&mut |body| editor.refresh(body));
+        self.renew_bar();
         self.count = count(&self.text());
         cx.emit(EditorEvent::Edited);
         cx.notify();

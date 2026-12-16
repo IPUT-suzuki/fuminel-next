@@ -3,8 +3,8 @@
 use std::{collections::BTreeMap, sync::Arc};
 
 use model::{
-    Dead, Home, Kind, Last, Loose, Node, NodeId, OpId, Order, ParaId, Paragraph, State, Variant,
-    Why, Work,
+    Content, Dead, Home, Kind, Last, Loose, Node, NodeId, OpId, Order, ParaId, Paragraph, State,
+    Variant, Why, Work,
 };
 
 use crate::{
@@ -158,7 +158,11 @@ impl Snapshot {
         }
         for (plugin, paragraphs) in &groups {
             let kind = PartKind::Paragraphs(plugin.map(str::to_owned));
-            for chunk in chunks(paragraphs, &kind, old) {
+            let starts = old
+                .iter()
+                .filter(|part| part.entry.kind == kind)
+                .filter_map(|part| part.entry.start.as_ref());
+            for chunk in chunks(paragraphs, starts, paragraph_reached, paragraph_size) {
                 let (home, first) = chunk[0];
                 let start = (home, first.order.clone(), first.id);
                 builder.add(kind.clone(), Some(start), write_paragraphs(chunk));
@@ -178,11 +182,23 @@ impl Snapshot {
             write_nodes(&mut w, &nodes);
             builder.add(PartKind::Items(plugin.to_owned()), None, w.bytes);
         }
-        if !state.loose.is_empty() {
-            builder.add(PartKind::Trash, None, write_trash(state));
+        let loose: Vec<_> = state.loose.iter().collect();
+        let starts = builder.starts(&PartKind::Trash, first_loose);
+        for chunk in chunks(&loose, starts, loose_reached, loose_size) {
+            builder.add(PartKind::Trash, None, write_trash(chunk));
         }
-        if !state.history.is_empty() || !state.dead.is_empty() {
-            builder.add(PartKind::Recent, None, write_recent(state));
+        let history = state
+            .history
+            .iter()
+            .map(|(key, kept)| Recent::History(key, kept));
+        let dead = state
+            .dead
+            .iter()
+            .map(|(para, dead)| Recent::Dead(para, dead));
+        let recent: Vec<_> = history.chain(dead).collect();
+        let starts = builder.starts(&PartKind::Recent, first_recent);
+        for chunk in chunks(&recent, starts, recent_reached, recent_size) {
+            builder.add(PartKind::Recent, None, write_recent(chunk));
         }
 
         let Builder { parts, stamp, .. } = builder;
@@ -262,21 +278,10 @@ impl Snapshot {
                     }
                 }
                 PartKind::Items(_) => state.nodes.extend(r.list(read_node)?),
-                PartKind::Trash => {
-                    state.loose = r.list(read_loose)?.into_iter().collect();
-                }
+                PartKind::Trash => state.loose.extend(r.list(read_loose)?),
                 PartKind::Recent => {
-                    let history = r.list(|r| {
-                        let key = (r.para()?, r.id()?);
-                        Ok((key, (Arc::new(r.content()?), r.number()?)))
-                    })?;
-                    state.history = history.into_iter().collect();
-                    let dead = r.list(|r| {
-                        let para = r.para()?;
-                        let (home, order, at) = (r.home()?, r.order()?, r.number()?);
-                        Ok((para, Dead { home, order, at }))
-                    })?;
-                    state.dead = dead.into_iter().collect();
+                    state.history.extend(r.list(read_history)?);
+                    state.dead.extend(r.list(read_dead)?);
                 }
             }
         }
@@ -294,6 +299,12 @@ struct Builder<'a> {
 }
 
 impl Builder<'_> {
+    /// 前の同じ種類の部分の切れ目。`first` は、部分の中身から最初の項目の鍵を読む。
+    fn starts<K>(&self, kind: &PartKind, first: fn(&[u8]) -> Option<K>) -> impl Iterator<Item = K> {
+        let parts = self.old.iter().filter(|part| part.entry.kind == *kind);
+        parts.filter_map(move |part| first(&part.raw))
+    }
+
     fn add(&mut self, kind: PartKind, start: Option<Key>, raw: Vec<u8>) {
         let same = self
             .old
@@ -313,36 +324,30 @@ impl Builder<'_> {
     }
 }
 
-/// 段落を部分に分ける。前の切れ目を保ち、直した所の近くだけが変わるようにする。
-fn chunks<'a, 'b>(
-    paragraphs: &'b [(Home, &'a Arc<Paragraph>)],
-    kind: &PartKind,
-    old: &[Part],
-) -> Vec<&'b [(Home, &'a Arc<Paragraph>)]> {
-    let size = |(_, paragraph): &(Home, &Arc<Paragraph>)| {
-        let text = |v: &Variant| v.content.text.len() + v.content.marks.len() * 16;
-        24 + paragraph.variants().map(text).sum::<usize>()
-    };
-    let mut cuts = old
-        .iter()
-        .filter(|part| part.entry.kind == *kind)
-        .filter_map(|part| part.entry.start.as_ref())
-        .peekable();
+/// 並んだ項目を部分に分ける。前の切れ目を保ち、直した所の近くだけが変わるようにする。
+///
+/// `starts` は前の部分の最初の項目の鍵。鍵の順に並んでいる前提で使うが、
+/// 並んでいなくても、止まったり項目を落としたりはしない。
+/// `reached(鍵, 項目)` は、項目が鍵の位置かその後ろにあるとき真。
+/// `size` は項目の大きさ（圧縮する前の見積もり）。1項目は途中で分けない。
+fn chunks<T, K>(
+    items: &[T],
+    starts: impl IntoIterator<Item = K>,
+    reached: impl Fn(&K, &T) -> bool,
+    size: impl Fn(&T) -> usize,
+) -> Vec<&[T]> {
+    let mut cuts = starts.into_iter().peekable();
     // (始まり, 大きさ)
     let mut pieces: Vec<(usize, usize)> = Vec::new();
-    for (index, item) in paragraphs.iter().enumerate() {
-        let key = (item.0, &item.1.order, item.1.id);
+    for (index, item) in items.iter().enumerate() {
         let mut cut = pieces.is_empty();
-        while cuts
-            .next_if(|(home, order, id)| (*home, order, *id) <= key)
-            .is_some()
-        {
+        while cuts.next_if(|start| reached(start, item)).is_some() {
             cut = true;
         }
         if cut {
             pieces.push((index, 0));
         }
-        pieces.last_mut().expect("最初の段落で必ず作る").1 += size(item);
+        pieces.last_mut().expect("最初の項目で必ず作る").1 += size(item);
     }
 
     let mut starts: Vec<(usize, usize)> = Vec::new();
@@ -355,9 +360,9 @@ fn chunks<'a, 'b>(
         }
         starts.push((*start, *total));
         if *total > LARGEST {
-            let end = pieces.get(at + 1).map_or(paragraphs.len(), |next| next.0);
+            let end = pieces.get(at + 1).map_or(items.len(), |next| next.0);
             let mut filled = 0;
-            for (index, item) in (*start..end).zip(&paragraphs[*start..end]) {
+            for (index, item) in (*start..end).zip(&items[*start..end]) {
                 if filled >= TARGET {
                     starts.last_mut().expect("直前に足した").1 = filled;
                     starts.push((index, 0));
@@ -369,12 +374,94 @@ fn chunks<'a, 'b>(
         }
     }
     let ends = starts.iter().skip(1).map(|(start, _)| *start);
-    let ends = ends.chain([paragraphs.len()]);
+    let ends = ends.chain([items.len()]);
     let ranges = starts.iter().zip(ends);
     ranges
-        .map(|((start, _), end)| &paragraphs[*start..end])
+        .map(|((start, _), end)| &items[*start..end])
         .filter(|chunk| !chunk.is_empty())
         .collect()
+}
+
+type Paragraphed<'a> = (Home, &'a Arc<Paragraph>);
+
+fn paragraph_reached((home, order, id): &&Key, (at, paragraph): &Paragraphed) -> bool {
+    (*home, order, *id) <= (*at, &paragraph.order, paragraph.id)
+}
+
+fn paragraph_size((_, paragraph): &Paragraphed) -> usize {
+    24 + paragraph
+        .variants()
+        .map(|v| content_size(&v.content))
+        .sum::<usize>()
+}
+
+/// 文字のバイト数と、飾り1つ16バイト。
+fn content_size(content: &Content) -> usize {
+    content.text.len() + content.marks.len() * 16
+}
+
+type LooseKey = (ParaId, OpId);
+
+fn loose_reached(start: &LooseKey, (key, _): &(&LooseKey, &Loose)) -> bool {
+    start <= *key
+}
+
+fn loose_size((_, loose): &(&LooseKey, &Loose)) -> usize {
+    48 + content_size(&loose.content)
+}
+
+/// 前の `Trash` の部分の、最初の項目の鍵。読めなければ、切れ目は無いものとする。
+fn first_loose(raw: &[u8]) -> Option<LooseKey> {
+    let mut r = Reader::new(raw);
+    if r.number::<usize>().ok()? == 0 {
+        return None;
+    }
+    Some((r.para().ok()?, r.id().ok()?))
+}
+
+/// 少し前の版の並びの中の位置。`history` が先、`dead` が後。
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+enum Spot {
+    History(ParaId, OpId),
+    Dead(ParaId),
+}
+
+/// 少し前の版の部分の項目。
+enum Recent<'a> {
+    History(&'a LooseKey, &'a (Arc<Content>, u64)),
+    Dead(&'a ParaId, &'a Dead),
+}
+
+impl Recent<'_> {
+    fn spot(&self) -> Spot {
+        match self {
+            Recent::History((para, version), _) => Spot::History(*para, *version),
+            Recent::Dead(para, _) => Spot::Dead(**para),
+        }
+    }
+}
+
+fn recent_reached(start: &Spot, item: &Recent) -> bool {
+    *start <= item.spot()
+}
+
+fn recent_size(item: &Recent) -> usize {
+    match item {
+        Recent::History(_, (content, _)) => 48 + content_size(content),
+        Recent::Dead(..) => 48,
+    }
+}
+
+/// 前の `Recent` の部分の、最初の項目の位置。読めなければ、切れ目は無いものとする。
+fn first_recent(raw: &[u8]) -> Option<Spot> {
+    let mut r = Reader::new(raw);
+    if r.number::<usize>().ok()? > 0 {
+        return Some(Spot::History(r.para().ok()?, r.id().ok()?));
+    }
+    if r.number::<usize>().ok()? > 0 {
+        return Some(Spot::Dead(r.para().ok()?));
+    }
+    None
 }
 
 // --- 部分の形 ---
@@ -549,10 +636,10 @@ fn read_paragraph(r: &mut Reader) -> Result<Paragraph, Error> {
     })
 }
 
-fn write_trash(state: &State) -> Vec<u8> {
+fn write_trash(items: &[(&LooseKey, &Loose)]) -> Vec<u8> {
     let mut w = Writer::new();
-    w.size(state.loose.len());
-    for ((para, version), loose) in &state.loose {
+    w.size(items.len());
+    for ((para, version), loose) in items {
         w.id(para.0);
         w.id(*version);
         w.home(loose.home);
@@ -574,21 +661,85 @@ fn read_loose(r: &mut Reader) -> Result<((ParaId, OpId), Loose), Error> {
     Ok((key, loose))
 }
 
-fn write_recent(state: &State) -> Vec<u8> {
+/// `history` の項目、`dead` の項目の順に並んだ項目を書く。片方が0個でもよい。
+fn write_recent(items: &[Recent]) -> Vec<u8> {
+    let history = items
+        .iter()
+        .filter(|item| matches!(item, Recent::History(..)));
+    let dead = items.iter().filter(|item| matches!(item, Recent::Dead(..)));
     let mut w = Writer::new();
-    w.size(state.history.len());
-    for ((para, version), (content, at)) in &state.history {
-        w.id(para.0);
-        w.id(*version);
-        w.content(content);
-        w.number(*at);
+    w.size(history.clone().count());
+    for item in history {
+        if let Recent::History((para, version), (content, at)) = item {
+            w.id(para.0);
+            w.id(*version);
+            w.content(content);
+            w.number(*at);
+        }
     }
-    w.size(state.dead.len());
-    for (para, dead) in &state.dead {
-        w.id(para.0);
-        w.home(dead.home);
-        w.order(&dead.order);
-        w.number(dead.at);
+    w.size(dead.clone().count());
+    for item in dead {
+        if let Recent::Dead(para, dead) = item {
+            w.id(para.0);
+            w.home(dead.home);
+            w.order(&dead.order);
+            w.number(dead.at);
+        }
     }
     w.bytes
+}
+
+fn read_history(r: &mut Reader) -> Result<(LooseKey, (Arc<Content>, u64)), Error> {
+    let key = (r.para()?, r.id()?);
+    Ok((key, (Arc::new(r.content()?), r.number()?)))
+}
+
+fn read_dead(r: &mut Reader) -> Result<(ParaId, Dead), Error> {
+    let para = r.para()?;
+    let (home, order, at) = (r.home()?, r.order()?, r.number()?);
+    Ok((para, Dead { home, order, at }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn cut(starts: &[u32], count: u32, size: usize) -> Vec<Vec<u32>> {
+        let items: Vec<u32> = (0..count).collect();
+        let parts = chunks(&items, starts.iter().copied(), |s, i| s <= i, |_| size);
+        parts.into_iter().map(<[u32]>::to_vec).collect()
+    }
+
+    /// 前の切れ目が順に並んでいなくても、止まらず、項目を落とさず、重ねもしない。
+    #[test]
+    fn chunks_keep_every_item_when_the_old_cuts_are_out_of_order() {
+        for starts in [
+            vec![],
+            vec![30, 10, 20],
+            vec![90, 5, 5, 1000],
+            vec![0, 0, 0],
+            vec![99, 98, 97, 0],
+        ] {
+            for size in [1, 5_000, 70_000, 200_000] {
+                let parts = cut(&starts, 100, size);
+                let all: Vec<u32> = parts.concat();
+                assert_eq!(all, (0..100).collect::<Vec<_>>(), "{starts:?} {size}");
+                assert!(parts.iter().all(|part| !part.is_empty()));
+            }
+        }
+    }
+
+    #[test]
+    fn chunks_of_nothing_is_nothing() {
+        assert!(cut(&[1, 2], 0, 10).is_empty());
+    }
+
+    /// 読めない部分から、切れ目は読まない。
+    #[test]
+    fn a_broken_part_gives_no_cut() {
+        for raw in [&[][..], &[0], &[1], &[1, 0x80], &[0xff; 20], &[0, 3]] {
+            assert!(first_loose(raw).is_none(), "{raw:?}");
+            assert!(first_recent(raw).is_none(), "{raw:?}");
+        }
+    }
 }
