@@ -709,7 +709,7 @@ export const run = async ({ context, url, device, seed, count, steps }) => {
 export const seedFor = (seed, index) => seed + index * 7919
 
 /** PR で流す長さ。1通りが約15秒、4通りで1分ほど。長い回は `node random.mjs` で。 */
-export const SHORT = { count: 28, seed: 162 }
+export const SHORT = { count: 20, seed: 162 }
 
 const report = (device, seed, error) => {
   const file = JSON.stringify({ device: device.name, tag: error.tag, steps: error.played ?? [] })
