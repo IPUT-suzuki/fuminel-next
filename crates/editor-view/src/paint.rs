@@ -4,20 +4,30 @@ use std::{
 };
 
 use gpui::{
-    Bounds, Context, CursorStyle, ElementInputHandler, GlyphId, InteractiveElement as _,
-    IntoElement, LongPressEvent, MouseButton, MouseMoveEvent, ParentElement as _, Pixels, Render,
-    Styled as _, TextAlign, TextRun, TouchDragEvent, Window, canvas, div, fill, font, px, radians,
+    Bounds, ContentMask, Context, CursorStyle, ElementInputHandler, FontId, GlyphId,
+    InteractiveElement as _, IntoElement, LongPressEvent, MouseButton, MouseMoveEvent,
+    ParentElement as _, Pixels, Render, Styled as _, TextAlign, TextRun, TouchDragEvent, Window,
+    canvas, div, fill, font, point, px, radians, size,
 };
 use tategaki::{Affinity, GlyphKind, Goal};
 use web_time::Instant;
 
 use crate::{
+    geometry::Page,
     keys,
     view::{EditorView, milliseconds, report},
 };
 
 /// 何も書いていないときに、薄く出す文。
 const EMPTY: &str = "ここから書き始められます";
+
+/// 描いた字の数と、字形の指紋。面ごとに足していく。
+#[derive(Default)]
+struct Ink {
+    glyphs: usize,
+    notdef: usize,
+    hash: Option<DefaultHasher>,
+}
 
 impl EditorView {
     fn paint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -29,22 +39,105 @@ impl EditorView {
         let font_id = *self
             .font
             .get_or_insert_with(|| window.text_system().resolve_font(&font(ui::BODY)));
+        let mut ink = Ink {
+            hash: Some(DefaultHasher::new()),
+            ..Ink::default()
+        };
 
+        self.probe.pulled_caret = None;
+        if let Some((pull, visible)) = self.pull_view() {
+            self.paint_divider(window, &page, &pull, &colors);
+            self.paint_pane(window, &pull, &visible, font_id, &colors, &mut ink);
+        }
+        let visible = self.visible();
+        window.with_content_mask(
+            Some(ContentMask {
+                bounds: page.clip(),
+            }),
+            |window| {
+                self.paint_pane(window, &page, &visible, font_id, &colors, &mut ink);
+            },
+        );
+
+        if self.editor.document().utf16_len() == 0 && self.can_type() {
+            self.paint_empty(window, cx);
+        }
+        let marked = self.editor.marked();
+        let marked = marked.and_then(|marked| self.range_bounds(marked.start..marked.start));
+        self.probe.marked = marked.map(|bounds| bounds.center());
+        self.probe.glyphs = ink.glyphs;
+        self.probe.notdef = ink.notdef;
+        self.paint_bar(window, cx);
+        self.probe.layout = ink.hash.map_or(0, |hash| hash.finish());
+        self.probe.paints += 1;
+        self.probe.scroll = std::mem::take(&mut self.scrolling);
+        self.probe.paint = milliseconds(started);
+        if let Some(edited) = self.edited_at.take() {
+            self.probe.edit = milliseconds(edited);
+        }
+    }
+
+    /// 左右の面の間の線と、右に写っている所を左に示す塗り。
+    fn paint_divider(
+        &mut self,
+        window: &mut Window,
+        hold: &Page,
+        pull: &Page,
+        colors: &ui::Palette,
+    ) {
+        let line = Bounds::new(
+            point(pull.bounds.right(), pull.bounds.top()),
+            size(
+                hold.bounds.left() - pull.bounds.right(),
+                pull.bounds.size.height,
+            ),
+        );
+        window.paint_quad(fill(line, colors.line));
+        let shown = pull.region(hold.blocks(), (hold.along(), hold.along() + hold.window()));
+        let quad = fill(shown, colors.accent.opacity(0.16))
+            .border_widths(px(1.))
+            .border_color(colors.accent.opacity(0.55));
+        window.paint_quad(quad);
+    }
+
+    /// 本文を、`page` の位置に描く。選択の帯、変換中の線、字、カーソルの順。
+    fn paint_pane(
+        &mut self,
+        window: &mut Window,
+        page: &Page,
+        visible: &[(usize, f32)],
+        font_id: FontId,
+        colors: &ui::Palette,
+        ink: &mut Ink,
+    ) {
+        let own = !page.is_split() || page.scale() == 1.;
+        let pane = usize::from(!own);
+        self.probe.bands[pane] = None;
+        self.probe.lines[pane] = None;
+        // 左では、右に写っている所の青い塗りに重なるので、濃くする
+        let band_color = if own {
+            colors.selection
+        } else {
+            colors.accent.opacity(0.35)
+        };
         let selection = self.editor.selection();
-        for (start, span) in self.spans(selection) {
-            window.paint_quad(fill(page.band(start, span), colors.selection));
+        for (start, span) in self.spans_in(visible, selection) {
+            let band = page.band(start, span);
+            self.probe.bands[pane].get_or_insert(band.center());
+            window.paint_quad(fill(band, band_color));
         }
         if let Some(marked) = self.editor.marked() {
-            for (start, span) in self.spans(marked) {
-                window.paint_quad(fill(page.underline(start, span), colors.text));
+            for (start, span) in self.spans_in(visible, marked) {
+                let line = page.underline(start, span);
+                self.probe.lines[pane].get_or_insert(line.center());
+                window.paint_quad(fill(line, colors.text));
             }
         }
 
         let (from, to) = page.visible();
         let edges = from - page.pitch()..to + page.pitch();
-        let (mut glyphs, mut notdef) = (0, 0);
-        let mut layout_hash = DefaultHasher::new();
-        for (index, start) in self.visible() {
+        let scale = page.scale();
+        for &(index, start) in visible {
             let Some(layout) = self.editor.laid(index) else {
                 continue;
             };
@@ -53,33 +146,40 @@ impl EditorView {
                 if !edges.contains(&block) {
                     continue;
                 }
-                glyphs += 1;
-                notdef += usize::from(glyph.id == 0);
+                ink.glyphs += 1;
+                ink.notdef += usize::from(glyph.id == 0);
                 let rotation = match glyph.kind {
                     GlyphKind::Upright => 0.,
                     GlyphKind::Rotated => FRAC_PI_2,
                 };
                 let origin = page.to_screen(block, glyph.inline);
-                let place = [origin.x, origin.y, px(glyph.size)].map(|at| f32::from(at).to_bits());
-                (glyph.id, place).hash(&mut layout_hash);
-                let painted = window.paint_glyph_rotated(
-                    origin,
-                    font_id,
-                    GlyphId(glyph.id),
-                    px(glyph.size),
-                    colors.text,
-                    radians(rotation),
-                );
+                let place =
+                    [origin.x, origin.y, px(glyph.size * scale)].map(|at| f32::from(at).to_bits());
+                if let Some(hash) = &mut ink.hash {
+                    (glyph.id, place).hash(hash);
+                }
+                let mask = ContentMask {
+                    bounds: page.ink_clip(),
+                };
+                let painted = window.with_content_mask(Some(mask), |window| {
+                    window.paint_glyph_rotated(
+                        origin,
+                        font_id,
+                        GlyphId(glyph.id),
+                        px(glyph.size * scale),
+                        colors.text,
+                        radians(rotation),
+                    )
+                });
                 if let Err(error) = painted {
                     log::error!("文字を描けません：{error:#}");
                 }
             }
         }
 
-        if self.editor.document().utf16_len() == 0 && self.can_type() {
-            self.paint_empty(window, cx);
+        if own {
+            self.probe.caret = None;
         }
-        self.probe.caret = None;
         let choosing = self.editor.selection();
         let choosing = choosing.start != choosing.end;
         // メニューを開いている間も、貼り付ける所が分かるようにする
@@ -87,27 +187,16 @@ impl EditorView {
         if active && self.can_type() && !choosing {
             let head = self.editor.head();
             let index = self.editor.document().locate(head).0;
-            let shown = self.visible();
-            let start = shown.iter().find(|(shown, _)| *shown == index);
+            let start = visible.iter().find(|(shown, _)| *shown == index);
             if let (Some(&(_, start)), Some(span)) = (start, report(self.editor.caret())) {
                 let caret = page.caret(start, span);
-                self.probe.caret = Some(caret.center());
+                if own {
+                    self.probe.caret = Some(caret.center());
+                } else {
+                    self.probe.pulled_caret = Some(caret.center());
+                }
                 window.paint_quad(fill(caret, colors.accent));
             }
-        }
-
-        let marked = self.editor.marked();
-        let marked = marked.and_then(|marked| self.range_bounds(marked.start..marked.start));
-        self.probe.marked = marked.map(|bounds| bounds.center());
-        self.probe.glyphs = glyphs;
-        self.probe.notdef = notdef;
-        self.paint_bar(window, cx);
-        self.probe.layout = layout_hash.finish();
-        self.probe.paints += 1;
-        self.probe.scroll = std::mem::take(&mut self.scrolling);
-        self.probe.paint = milliseconds(started);
-        if let Some(edited) = self.edited_at.take() {
-            self.probe.edit = milliseconds(edited);
         }
     }
 
@@ -172,7 +261,13 @@ impl EditorView {
         });
         let view = cx.entity();
         window.on_mouse_event(move |event: &LongPressEvent, phase, window, cx| {
-            if phase.bubble() && bounds.contains(&event.start_position) {
+            if !phase.bubble() || !bounds.contains(&event.start_position) {
+                return;
+            }
+            if view.read(cx).in_pull(event.start_position) {
+                // 左の引きでの長押しは、何もしない。離したときに、押したことにもしない
+                window.prevent_default();
+            } else {
                 view.update(cx, |view, cx| view.on_long_press(event, window, cx));
             }
         });

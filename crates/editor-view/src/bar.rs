@@ -46,6 +46,10 @@ impl EditorView {
         if let Some(grab) = &self.bar.grab {
             return Some(grab.thumb);
         }
+        // 分けている間は、左の引きがスクロールバーの代わりになる
+        if self.is_split() {
+            return None;
+        }
         let (position, total) = self.editor.position();
         self.page?.thumb(position, total)
     }
