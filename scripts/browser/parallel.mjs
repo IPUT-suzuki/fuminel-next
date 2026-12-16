@@ -1,13 +1,17 @@
 // ブラウザの試験を、いくつかのプロセスで同時に進める。CI で使う。
-// 使い方：node scripts/browser/parallel.mjs <同時に動かす数> <check.mjs> [<check.mjs> …]
+// 使い方：node scripts/browser/parallel.mjs [--shard=<何台目>/<台数>] <同時に動かす数> <check.mjs> [<check.mjs> …]
 //
 // どのプロセスも試験を上から順に見ていき、まだ誰も始めていないものだけを引き受ける（suite.mjs）。
+// --shard を渡すと、上から数えて自分の番の試験だけを動かす。全部の台を合わせると、どの試験もちょうど1度動く。
 import { fork } from 'node:child_process'
 import { summarize } from './suite.mjs'
 
-const [count, ...files] = process.argv.slice(2)
+const args = process.argv.slice(2)
+const [, shard, shards] = (args[0]?.startsWith('--shard=') ? args.shift() : '--shard=1/1').match(/^--shard=(\d+)\/(\d+)$/).map(Number)
+const [count, ...files] = args
 const began = Date.now()
-const taken = new Set()
+/** 見た試験と、それが全体の何番目か。どのプロセスも上から順に見るので、番号はどの台でも同じになる。 */
+const seen = new Map(files.map((file) => [file, new Set()]))
 const results = []
 
 const run = (file) =>
@@ -20,12 +24,11 @@ const run = (file) =>
         running = undefined
       }
       if (!claim) return
-      const key = `${file}：${claim}`
-      const yours = !taken.has(key)
-      if (yours) {
-        taken.add(key)
-        running = claim
-      }
+      const names = seen.get(file)
+      const mine = names.size % shards === shard - 1
+      const yours = !names.has(claim) && mine
+      names.add(claim)
+      if (yours) running = claim
       child.send({ yours })
     })
     child.on('close', (code, signal) => {
