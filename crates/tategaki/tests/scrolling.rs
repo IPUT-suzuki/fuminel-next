@@ -182,3 +182,38 @@ fn 別の所で書かれても見ている位置が動かない() {
     write(&mut page, 5, 0, "後ろ\n");
     assert_eq!(see(&mut page), after);
 }
+
+#[test]
+fn 折り返した行の先頭の文字を見せるとその行が見える() {
+    let long = "　どこで生れたかとんと見当がつかぬ。".repeat(30);
+    let mut page = page(&[long.as_str(); 3].join("\n"));
+    let pitch = METRICS.line_pitch;
+    let count = page.layout(0).unwrap().line_count();
+    assert!(count > 12);
+    for line in [3, 7, count - 1] {
+        // 折り返した行の先頭の文字
+        let byte = layout_hit(&mut page, line);
+        let pos = page.document().at(0, byte);
+        // 行が表示の終わりの外にある所と、先頭より前にある所の両方から送る
+        for start in [0., (count as f32 - 1.) * pitch] {
+            page.scroll_by(-1e6).unwrap();
+            page.scroll_by(start).unwrap();
+            page.reveal(pos, VIEW).unwrap();
+            let shown = page.visible(VIEW).unwrap();
+            let (index, block) = shown[0];
+            assert_eq!(index, 0);
+            // 先頭から数えた、見えている範囲の行の数
+            let (top, rows) = (-block / pitch, VIEW / pitch);
+            let line = line as f32;
+            assert!(
+                line >= top - 0.01 && line + 1. <= top + rows + 0.01,
+                "{line} 行目が見えない（{top} 行目から {rows} 行）"
+            );
+        }
+    }
+}
+
+/// `line` 行目の先頭の文字のバイトの位置。
+fn layout_hit(page: &mut Page, line: usize) -> usize {
+    page.layout(0).unwrap().hit(line, 0.).0
+}
