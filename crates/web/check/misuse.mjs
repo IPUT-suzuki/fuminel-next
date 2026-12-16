@@ -1060,7 +1060,10 @@ export const checkMisuse = async ({ check, server }) => {
           return [left + 60, menuY + 22 + index * 32]
         }
         // メニューの上を10回続けて右クリックしても、メニューは動かず、1つのまま
-        for (let i = 0; i < 10; i++) {
+        // （描かれる前に次を押すと、あとに押した所に開く。1つだけ開くことは変わらない）
+        await right(300, 400)
+        await calm(screen)
+        for (let i = 1; i < 10; i++) {
           await right(300 + i * 10, 400)
           await wait(60)
         }
@@ -1075,6 +1078,8 @@ export const checkMisuse = async ({ check, server }) => {
         // 離れた2か所を交互に、0.06秒おきに10回右クリックしても、最後に押した所に1つだけ開く
         const places = [[150, 200], [620, 450]]
         for (let i = 0; i < 10; i++) {
+          // 最後だけ、前のメニューが描かれてから押す。描き直す前は、もう無いメニューの上を押したことになる
+          if (i === 9) await calm(screen)
           await right(...places[i % 2])
           await wait(i % 3 === 0 ? 0 : 60)
         }
@@ -1109,6 +1114,7 @@ export const checkMisuse = async ({ check, server }) => {
         // 「貼り付け」を10回押しても、貼るのは1回
         await screen.page.evaluate(() => navigator.clipboard.writeText('貼る字'))
         await right(...MIDDLE)
+        await calm(screen)
         await mash(await spot(2), 10)
         await calm(screen)
         await wait(150)
