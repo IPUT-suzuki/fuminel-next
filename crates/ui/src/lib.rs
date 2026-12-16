@@ -9,7 +9,7 @@ mod icon;
 mod popup;
 mod theme;
 
-pub use button::{button, filled, hint, outlined, segments};
+pub use button::{button, filled, hint, hinted, outlined, segments};
 pub use dialog::dialog;
 pub use field::field;
 pub use icon::Icon;

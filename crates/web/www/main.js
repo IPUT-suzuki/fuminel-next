@@ -5,6 +5,8 @@ const find = (id) => document.getElementById(id)
 const reload = () => location.reload()
 find('retry').onclick = reload
 find('reopen').onclick = reload
+// 最初の絵が出るまで、本文の入力欄の上に残る。ここを押したときに焦点が外れると、開き終えても打てない（#191）
+find('loading').onmousedown = (event) => event.preventDefault()
 
 let started = false
 let stopped = false
