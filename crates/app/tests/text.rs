@@ -275,3 +275,36 @@ fn 書けないときは何も足さない() {
     assert_eq!(result, Err(WriteError::NotWriting));
     assert_eq!(work.view(), None);
 }
+
+#[test]
+fn 置けない所には何も足さない() {
+    let mut work = opened();
+    let chapter = node(&mut work, None, Kind::Chapter, "章", 5);
+    let episode = work.add_episode(Some(chapter), "話", Vec::new(), NOW);
+    let episode = episode.unwrap();
+    let below = work.add_episode(Some(episode), "中", Vec::new(), NOW);
+    assert_eq!(below, Err(WriteError::Misplaced));
+    work.trash(chapter, NOW).unwrap();
+    let trashed = work.add_episode(Some(chapter), "中", Vec::new(), NOW);
+    assert_eq!(trashed, Err(WriteError::Trashed));
+    // 章・話・空の場面の3つのまま
+    assert_eq!(work.view().unwrap().nodes.len(), 3);
+}
+
+#[test]
+#[ignore = "時間を測る。cargo test --release -p app --test text -- --ignored --nocapture"]
+fn 長い文章を足す時間() {
+    let source =
+        "吾輩は猫である。名前はまだ無い。どこで生れたかとんと見当がつかぬ。何でも薄暗い所で\n"
+            .repeat(5_000);
+    let mut work = opened();
+    let began = std::time::Instant::now();
+    let scenes = import(&source, false);
+    let read = began.elapsed();
+    work.add_episode(None, "話", scenes, NOW).unwrap();
+    println!(
+        "{}字：読む {read:?}、足すまで {:?}",
+        source.chars().count(),
+        began.elapsed()
+    );
+}

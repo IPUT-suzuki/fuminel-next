@@ -231,8 +231,6 @@ pub(crate) fn milliseconds(since: Instant) -> f64 {
     since.elapsed().as_secs_f64() * 1000.
 }
 
-/// 入ってくる文の改行をそろえ、四角で出る制御文字を除く。
-/// 行区切り（U+000B・U+000C・U+0085・U+2028・U+2029）は改行にする。
 fn count(text: &str) -> usize {
     text.chars().filter(|ch| !ch.is_whitespace()).count()
 }
@@ -591,7 +589,7 @@ impl EditorView {
             report(self.editor.caret());
             self.probe.handle = milliseconds(edited);
         }
-        self.want(Follow::Center);
+        self.want(Follow::Typing);
         self.tools.close();
         self.drop_bar();
         window.notify_text_input_changed(&self.focus);
@@ -1007,7 +1005,14 @@ impl EditorView {
     ///
     /// 分けているときの `Center` は、決まった所に置く。それ以外は、見えていなければ見える所まで動かす。
     fn place_caret(&mut self, page: Page, rule: Follow) -> Option<()> {
-        if rule == Follow::Center && self.pull_base.is_some() {
+        if self.pull_base.is_some() && rule == Follow::Typing {
+            // かなになる前のローマ字は、無いものとして置く。次の行へ出ても、行を行き来しない
+            let (target, affinity) = self.editor.typing_target();
+            report(
+                self.editor
+                    .hold_caret_at(target, affinity, page.caret_block()),
+            )
+        } else if rule == Follow::Center && self.pull_base.is_some() {
             report(self.editor.hold_caret(page.caret_block()))
         } else {
             report(self.editor.reveal_caret(page.text_extent()))
@@ -1019,7 +1024,14 @@ impl EditorView {
         if self.pull_base.is_none() {
             return;
         }
-        let Some(caret) = report(self.editor.caret()) else {
+        let caret = match rule {
+            Follow::Typing => {
+                let (target, affinity) = self.editor.typing_target();
+                report(self.editor.caret_at(target, affinity))
+            }
+            _ => report(self.editor.caret()),
+        };
+        let Some(caret) = caret else {
             return;
         };
         let next = follow(

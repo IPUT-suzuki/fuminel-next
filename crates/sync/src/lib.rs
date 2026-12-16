@@ -11,7 +11,7 @@ mod record;
 mod replica;
 mod snapshot;
 
-pub use edit::{Author, Pos, anchor, append_paragraph, edit, replace};
+pub use edit::{Author, Pos, anchor, append_paragraph, edit, replace, rewrite, rewrite_by};
 pub use file::{Damaged, readable};
 pub use message::{Blob, ToDevice, ToServer, Upload};
 pub use pack::{CRYPTO_OVERHEAD, PADDING, sealed_size};
@@ -36,6 +36,8 @@ pub enum Error {
     IdentityReused,
     /// ロックした本文は書き換えられない
     Locked,
+    /// 見ていた段落の版が、今の版と違う
+    Stale,
     /// 端末のファイルの途中が壊れている
     Damaged(Damaged),
 }

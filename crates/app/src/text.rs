@@ -3,10 +3,15 @@
 //! 書き出しは節（章・話・場面）の木を読む順に1つの文字列にし、読み込みは文字列を段落の一覧にする。
 //! ルビと傍点の書き方は [`model::Style`]。
 
-use model::{Content, Kind, NodeId, Order, State, Style, clean, parse, write};
+use std::time::Duration;
 
-use crate::work::{Work, body};
-use crate::{Storage, WriteError};
+use model::{Content, Kind, NodeId, Op, Order, Place, State, Style, clean, parse, write};
+
+use crate::{
+    Storage, WriteError,
+    tree::{check_parent, push, siblings},
+    work::{Work, body},
+};
 
 /// 場面と場面の境目の書き方。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -222,47 +227,47 @@ fn paragraphs(lines: &[&str]) -> Vec<Content> {
 impl<S: Storage> Work<S> {
     /// 読み込んだ場面を、話として `parent`（章。`None` なら一番上）の最後に足す。話の節を返す。
     ///
-    /// 話の下に場面を1つずつ作る。書けないときは何も足さない（[`WriteError::NotWriting`]）。
+    /// 話の下に場面を1つずつ作る。`scenes` が空なら、空の場面を1つ作る。置けない所は
+    /// [`WriteError::Misplaced`]、親がゴミ箱にあれば [`WriteError::Trashed`] で、何も足さない。
     pub fn add_episode(
         &mut self,
         parent: Option<NodeId>,
         title: &str,
-        scenes: Vec<Vec<Content>>,
-        now: std::time::Duration,
+        mut scenes: Vec<Vec<Content>>,
+        now: Duration,
     ) -> Result<NodeId, WriteError> {
+        if scenes.is_empty() {
+            scenes.push(Vec::new());
+        }
         self.write_with(now, |replica| {
+            check_parent(replica.view(), &Kind::Episode, parent)?;
             let device = replica.device();
-            let last: Option<Order> = (replica.view().nodes.values())
-                .filter(|node| node.parent == parent)
-                .map(|node| node.order.clone())
-                .max();
-            let place = model::Place {
-                parent,
-                order: Order::between(last.as_ref(), None, device),
-            };
-            let create = model::Op::CreateNode {
-                kind: Kind::Episode,
-                place,
-                title: title.to_owned(),
-            };
-            let episode = NodeId(replica.push(create)?);
+            let siblings = siblings(replica.view(), parent, None);
+            let order = Order::between(siblings.last().map(|(order, _)| *order), None, device);
+            let episode = NodeId(push(
+                replica,
+                Op::CreateNode {
+                    kind: Kind::Episode,
+                    place: Place { parent, order },
+                    title: title.to_owned(),
+                },
+            )?);
             let mut before: Option<Order> = None;
             for scene in scenes {
                 let order = Order::between(before.as_ref(), None, device);
-                let place = model::Place {
-                    parent: Some(episode),
-                    order: order.clone(),
-                };
-                let create = model::Op::CreateNode {
+                before = Some(order.clone());
+                let create = Op::CreateNode {
                     kind: Kind::Scene,
-                    place,
+                    place: Place {
+                        parent: Some(episode),
+                        order,
+                    },
                     title: String::new(),
                 };
-                let home = body(NodeId(replica.push(create)?));
+                let home = body(NodeId(push(replica, create)?));
                 for content in scene {
-                    sync::append_paragraph(replica, home, content)?;
+                    sync::append_paragraph(replica, home, content).map_err(WriteError::Edit)?;
                 }
-                before = Some(order);
             }
             Ok(episode)
         })

@@ -62,6 +62,16 @@ pub enum WriteError {
     /// 今は書けない。[`Work::access`] を見る
     NotWriting,
     Edit(sync::Error),
+    /// 置けない所、または並べる基準の節が同じ親の下に無い。何も書いていない
+    Misplaced,
+    /// 節か文章が無い。何も書いていない
+    Missing,
+    /// 節か、その親がゴミ箱にある。何も書いていない
+    Trashed,
+    /// ゴミ箱に無い節を、戻すか完全に消そうとした。何も書いていない
+    NotTrashed,
+    /// ゴミ箱の文章の元の場面が使えない。置く所を渡して呼び直す。何も書いていない
+    NoHome,
 }
 
 pub(crate) fn body(node: NodeId) -> Home {
@@ -146,7 +156,7 @@ impl<S: Storage> Work<S> {
 
     /// 本文のエディタが作った置き換えを書く。終わりの位置を返す。
     pub fn edit(&mut self, home: Home, edit: &Edit, now: Duration) -> Result<Pos, WriteError> {
-        self.write_with(now, |replica| sync::edit(replica, home, edit))
+        self.write(now, |replica| sync::edit(replica, home, edit))
     }
 
     /// 本文の範囲を置き換える。終わりの位置を返す。
@@ -158,7 +168,7 @@ impl<S: Storage> Work<S> {
         text: &str,
         now: Duration,
     ) -> Result<Pos, WriteError> {
-        self.write_with(now, |replica| {
+        self.write(now, |replica| {
             sync::replace(replica, home, start, end, text)
         })
     }
@@ -170,25 +180,34 @@ impl<S: Storage> Work<S> {
         content: Content,
         now: Duration,
     ) -> Result<ParaId, WriteError> {
-        self.write_with(now, |replica| {
+        self.write(now, |replica| {
             sync::append_paragraph(replica, home, content)
         })
     }
 
     pub fn push(&mut self, op: Op, now: Duration) -> Result<OpId, WriteError> {
-        self.write_with(now, |replica| replica.push(op))
+        self.write(now, |replica| replica.push(op))
     }
 
-    pub(crate) fn write_with<T>(
+    fn write<T>(
         &mut self,
         now: Duration,
         edit: impl FnOnce(&mut Replica) -> Result<T, sync::Error>,
+    ) -> Result<T, WriteError> {
+        self.write_with(now, |replica| edit(replica).map_err(WriteError::Edit))
+    }
+
+    /// 書けるときだけ `edit` を呼ぶ。変更をいくつも書くときは、`edit` の中で、先に失敗する条件を全部確かめる。
+    pub(crate) fn write_with<T>(
+        &mut self,
+        now: Duration,
+        edit: impl FnOnce(&mut Replica) -> Result<T, WriteError>,
     ) -> Result<T, WriteError> {
         let replica = self.replica.as_mut();
         let replica = replica.filter(|_| self.access == Access::Writing);
         let result = edit(replica.ok_or(WriteError::NotWriting)?);
         self.schedule.edited(now);
-        result.map_err(WriteError::Edit)
+        result
     }
 
     // --- 保存する ---
