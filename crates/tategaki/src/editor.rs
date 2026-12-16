@@ -168,7 +168,8 @@ impl Editor {
                 0 => 0.,
                 first => {
                     let layout = self.layout(paragraph)?;
-                    layout.caret(first, Affinity::Downstream).line as f32 * metrics.line_pitch
+                    // 行の先頭の字は、`Downstream` だと1つ前の行として返る。その行を先頭にする
+                    layout.caret(first, Affinity::Upstream).line as f32 * metrics.line_pitch
                 }
             };
         }
