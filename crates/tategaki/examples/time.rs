@@ -29,6 +29,10 @@ fn main() {
             "ルビ10",
             plain.replace("見当", "見当《けんとう》").repeat(10),
         ),
+        // 飾りの数を2倍にしたとき、時間も2倍ほどに収まること（#96）
+        ("縦中横4千", "12あ".repeat(4_000)),
+        ("縦中横8千", "12あ".repeat(8_000)),
+        ("ルビ8千", "｜漢《かん》字は".repeat(8_000)),
     ] {
         let paragraph = &parse(&source)[0];
         let start = Instant::now();
