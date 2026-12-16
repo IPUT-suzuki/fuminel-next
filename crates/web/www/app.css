@@ -10,9 +10,22 @@ canvas { display: block; width: 100%; height: 100%; outline: none; touch-action:
 #status { margin: 0 24px; color: var(--muted); }
 #stopped { z-index: 2; padding: 16px; background: rgb(0 0 0 / 28%); }
 .card { box-sizing: border-box; width: min(400px, 100vw - 32px); padding: 22px 22px 18px; border-radius: 16px; background: var(--popup); box-shadow: 0 16px 50px rgb(0 0 0 / 28%); }
-.card h2 { margin: 0 0 6px; font-size: 15px; }
+.card h1, .card h2 { margin: 0 0 6px; font-size: 15px; }
 .card p { margin: 0 0 16px; color: var(--muted); }
 button { font: inherit; min-height: 34px; padding: 0 16px; border: 0; border-radius: 8px; background: var(--text); color: var(--background); cursor: pointer; }
 button:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
-.card button { display: block; margin-left: auto; }
-@media (max-width: 620px) { button { min-height: 40px; } }
+.buttons { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+button.outline { background: transparent; color: var(--text); box-shadow: inset 0 0 0 1px var(--muted); }
+/* 取り出しの画面。止まったときの窓と同じ見た目で、画面いっぱいに出す */
+#rescue { position: fixed; inset: 0; z-index: 2; display: flex; padding: 16px; overflow: auto; background: var(--background); }
+#rescue .card { width: min(480px, 100vw - 32px); margin: auto; overflow-wrap: anywhere; }
+#rescue-text, #rescue-result { color: var(--text); }
+#rescue #rescue-note { margin-top: -8px; }
+#rescue-result { min-height: 1.6em; margin: 12px 0 0; }
+#rescue-result:empty { display: none; }
+@media (max-width: 620px) {
+  button { min-height: 44px; }
+  .buttons { flex-direction: column; }
+  #stopped .buttons { flex-direction: column-reverse; }
+  .buttons button { width: 100%; }
+}

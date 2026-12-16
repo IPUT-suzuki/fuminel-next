@@ -80,7 +80,7 @@ PR を `dev` に取り込むと、Coolify が `Dockerfile` で組み立て、成
 dist/
   index.html        毎回確かめる。版の番号を持つのはここだけ
   boot.js           毎回確かめる。明るさを決め、index.html が指す版の main.js を読む
-  v/<番号>/         いつまでも残してよい（immutable）。main.js・web.js・web_bg.wasm・app.css・fonts.js・worker.js・storage-worker*・record.js・times.js・viewport.js
+  v/<番号>/         いつまでも残してよい（immutable）。main.js・web.js・web_bg.wasm・app.css・fonts.js・worker.js・storage-worker*・record.js・times.js・viewport.js・rescue.js
   fonts/            名前に中身の SHA-256 が入っている。いつまでも残してよい
 ```
 
