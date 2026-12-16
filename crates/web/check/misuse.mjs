@@ -991,8 +991,8 @@ export const checkMisuse = async ({ check, server }) => {
     }
 
     // --- 右クリックのメニュー（パソコンだけ。スマホには右クリックが無い） ---
-    if (!env.phone && !env.vertical) {
-      await check(`変な操作：右クリックのメニューの連打、ずらして離す、「表示」と同時に開く、窓の大きさを変える・${env.name}`, async ({ open }) => {
+    if (!env.phone) {
+      await check(`変な操作：右クリックのメニューの連打、外の右クリックで開き直す、ずらして離す、「表示」と同時に開く、窓の大きさを変える・${env.name}`, async ({ open }) => {
         const screen = await open(init())
         await prepare(screen)
         const { tap, mash, slide } = hand(screen, env)
@@ -1005,7 +1005,7 @@ export const checkMisuse = async ({ check, server }) => {
           const left = Math.min(menuX, screen.page.viewportSize().width - 8 - 176)
           return [left + 60, menuY + 22 + index * 32]
         }
-        // 10回続けて右クリックしても、メニューは1つ。開いているあいだの右クリックは、メニューを動かさない（そういうものとして、場所は問わない）
+        // メニューの上を10回続けて右クリックしても、メニューは動かず、1つのまま
         for (let i = 0; i < 10; i++) {
           await right(300 + i * 10, 400)
           await wait(60)
@@ -1013,12 +1013,45 @@ export const checkMisuse = async ({ check, server }) => {
         await screen.settle()
         let now = await screen.probe()
         assert.deepEqual([now.menuX, now.menuY], [300, 400], '開いているメニューが動いた')
+        // メニューの外を右クリックすると、今のメニューを閉じて、押した所に開き直す（#183）
+        await right(620, 250)
+        await calm(screen)
+        now = await screen.probe()
+        assert.deepEqual([now.menuX, now.menuY], [620, 250], '外を右クリックしても、押した所に開き直さない')
+        // 離れた2か所を交互に、0.06秒おきに10回右クリックしても、最後に押した所に1つだけ開く
+        const places = [[150, 200], [620, 450]]
+        for (let i = 0; i < 10; i++) {
+          await right(...places[i % 2])
+          await wait(i % 3 === 0 ? 0 : 60)
+        }
+        await calm(screen)
+        now = await screen.probe()
+        assert.deepEqual([now.menuX, now.menuY], places[1], '右クリックの連打のあと、最後に押した所に開いていない')
+        assert.equal(now.start, now.end, '右クリックで選ばれた')
+        await screen.press('Escape')
+        await calm(screen)
+        assert.equal((await screen.probe()).menuX, undefined, '1度閉じても、メニューが残った')
+        await right(300, 400)
+        await calm(screen)
         // 押したまま外へずらして離すと、「すべて選択」は選ばれない
         await slide(await spot(3), BLANK)
         await calm(screen)
         now = await screen.probe()
         assert.equal(now.start, now.end, 'ずらして離したのに、全部選ばれた')
         if (now.menuX !== undefined) await screen.press('Escape')
+        // 選んだ文の上で開いたメニューも、外の右クリックで開き直す
+        now = await choose(screen, env)
+        await right(now.bandX, now.bandY)
+        await calm(screen)
+        now = await screen.probe()
+        const first = [now.menuX, now.menuY]
+        for (const at of [[620, 250], [200, 150], [700, 500]]) {
+          await right(...at)
+          await calm(screen)
+          now = await screen.probe()
+          assert.deepEqual([now.menuX, now.menuY], at, `選んだ文のメニューのあと、${at}を右クリック ${first}`)
+        }
+        await screen.press('Escape')
         // 「貼り付け」を10回押しても、貼るのは1回
         await screen.page.evaluate(() => navigator.clipboard.writeText('貼る字'))
         await right(...MIDDLE)
