@@ -21,6 +21,10 @@ use crate::{
 /// 何も書いていないときに、薄く出す文。
 const EMPTY: &str = "ここから書き始められます";
 
+/// 左の引きで、右に写っている所を示す塗りと枠の濃さ。左で選んだ帯（0.35）と見分けられる範囲で薄くする
+const SHOWN_FILL: f32 = 0.10;
+const SHOWN_BORDER: f32 = 0.35;
+
 /// 描いた字の数と、字形の指紋。面ごとに足していく。
 #[derive(Default)]
 struct Ink {
@@ -32,9 +36,14 @@ struct Ink {
 impl EditorView {
     fn paint(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let started = Instant::now();
-        let Some(page) = self.page else {
+        // 位置が決まったあとの面と、寄せている間の、いま描く面
+        let Some((page, gliding)) = self.shown_page() else {
             return;
         };
+        self.probe.gliding = gliding;
+        if gliding {
+            cx.on_next_frame(window, |_, _, cx| cx.notify());
+        }
         let colors = ui::palette(cx).clone();
         let font_id = *self
             .font
@@ -45,11 +54,11 @@ impl EditorView {
         };
 
         self.probe.pulled_caret = None;
-        if let Some((pull, visible)) = self.pull_view() {
+        if let Some((pull, visible)) = self.pull_view(&page) {
             self.paint_divider(window, &page, &pull, &colors);
             self.paint_pane(window, &pull, &visible, font_id, &colors, &mut ink);
         }
-        let visible = self.visible();
+        let visible = self.visible_in(&page);
         window.with_content_mask(
             Some(ContentMask {
                 bounds: page.clip(),
@@ -94,9 +103,9 @@ impl EditorView {
         );
         window.paint_quad(fill(line, colors.line));
         let shown = pull.region(hold.blocks(), (hold.along(), hold.along() + hold.window()));
-        let quad = fill(shown, colors.accent.opacity(0.16))
+        let quad = fill(shown, colors.accent.opacity(SHOWN_FILL))
             .border_widths(px(1.))
-            .border_color(colors.accent.opacity(0.55));
+            .border_color(colors.accent.opacity(SHOWN_BORDER));
         window.paint_quad(quad);
     }
 

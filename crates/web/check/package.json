@@ -6,7 +6,8 @@
     "check": "node check.mjs",
     "bench": "node bench.mjs",
     "photo": "node photo.mjs",
-    "photo-split": "node photo-split.mjs"
+    "photo-split": "node photo-split.mjs",
+    "photo-follow": "node photo-follow.mjs"
   },
   "devDependencies": { "playwright": "1.65.1" }
 }
