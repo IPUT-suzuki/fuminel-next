@@ -16,8 +16,11 @@ const SAMPLE = `　吾輩は猫である。名前はまだ無い。
 「え、12月25日!?　それは本当ですか」
 　彼は Rust と gpui で書かれたエディタを、ゆっくりと開いた。「速い……」——そう呟いた。`
 
-/** 試験ごとに、何も保存していないブラウザで開く。`start` に `launch` を渡すと、閉じて開き直せる。 */
-const check = (name, run, options, start = borrow) =>
+/**
+ * 試験ごとに、何も保存していないブラウザで開く。`start` に `launch` を渡すと、閉じて開き直せる。
+ * 速さの上限を見る試験は、`options` に `alone: true` を入れる（suite.mjs）。
+ */
+const check = (name, run, { alone, ...options } = {}, start = borrow) =>
   suite.check(name, async () => {
     server.reset()
     const browser = await start(options)
@@ -34,7 +37,7 @@ const check = (name, run, options, start = borrow) =>
     } finally {
       await browser.close()
     }
-  })
+  }, { alone })
 const wait = (time) => new Promise((done) => setTimeout(done, time))
 
 /** 「開き直す」を押すと、確認を挟まずに読み直されるのを見る。 */
@@ -1560,7 +1563,7 @@ for (const [name, init] of [['縦書き'], ['横書き', horizontal]]) {
     assert.ok(cost.middle <= 8 * slack && cost.high <= 16 * slack, cost.text)
     assert.deepEqual(screen.errors, [])
     return `つかんで動かす1コマ ${cost.text}`
-  })
+  }, { alone: true })
 }
 
 for (const vertical of [true, false]) {
@@ -1594,7 +1597,7 @@ for (const vertical of [true, false]) {
     assert.equal((await screen.probe()).paints, after.paints, '出し終えたあとも描いている')
     assert.deepEqual(screen.errors, [])
     return `出し入れの1回 ${cost.text}`
-  }, vertical ? NARROW : PHONE)
+  }, { alone: true, ...vertical ? NARROW : PHONE })
 }
 
 /** 画面の `box` の中で、地の色と違う点の数。 */
@@ -1877,7 +1880,7 @@ await check('20万字：打鍵とスクロールが速く、開き直しても�
   assert.ok(edit.middle <= 4 * slack && edit.high <= 8 * slack && scroll.high <= 8 * slack, note)
   assert.deepEqual(screen.errors, [])
   return note
-})
+}, { alone: true })
 
 /** 改行の無い20万字。文の並びが毎回ずれるようにして、行の切れ目が元に戻らないようにする。 */
 const oneParagraph = () => {
@@ -1950,7 +1953,7 @@ await check('20万字・改行なし：中ほどで打つ計算が速く、打�
   assert.equal((await screen.probe()).paints, rest, '組み終えたあとも描いている')
   assert.deepEqual(screen.errors, [])
   return `打鍵の計算 ${edit.text}　変換中 ${compose.text}`
-})
+}, { alone: true })
 
 
 // --- スマホの縦書きを、左の引きと右の拡大に分けて書く（#127） ---
@@ -2938,7 +2941,7 @@ for (const [name, make] of [['改行あり', () => longText()], ['改行なし',
     }
     assert.deepEqual(screen.errors, [])
     return `打鍵の計算と描画 ${edit.text}`
-  }, PHONE)
+  }, { alone: true, ...PHONE })
 }
 
 await checkFonts({ check, server, reopens, asks })
