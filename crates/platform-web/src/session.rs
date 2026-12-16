@@ -165,7 +165,7 @@ fn save_when_leaving(inner: &Weak<Inner>) -> Vec<Listener> {
     let target = inner.clone();
     let left = Closure::<dyn FnMut()>::new(move || save_now(&target));
     let listeners: Vec<Listener> = vec![
-        (document.into(), "visibilitychange", hidden),
+        (document.into(), "visibilitychanged", hidden),
         (window.into(), "beforeunload", left),
     ];
     for (target, name, listener) in &listeners {

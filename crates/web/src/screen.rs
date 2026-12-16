@@ -229,7 +229,7 @@ impl Screen {
             };
             let gained = mode != Mode::Writable && next == Mode::Writable;
             // 別のタブが保存したものを、読み直しているかもしれない
-            let reading = next == Mode::ReadOnly && access != Access::Stopped;
+            let reading = false;
             if !self.opened || gained || reading {
                 self.book.find_scene();
             }
