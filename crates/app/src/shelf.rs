@@ -52,9 +52,6 @@ pub struct Summary {
 }
 
 /// 作品の題名と、本文の字数（ゴミ箱の節は数えない）。
-///
-/// 数え直すたびに全部を数える。続けて書いた分は、段落の版が変わらないまま中身だけ変わる（変更を
-/// 1つにまとめるため）ので、版ごとに覚える [`Counts`] を持ち越すと、古い字数が残る。
 pub fn summarize(state: &State) -> Summary {
     Summary {
         title: state.work.title.clone(),
