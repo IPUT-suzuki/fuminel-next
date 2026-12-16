@@ -1,13 +1,15 @@
-use std::{collections::HashMap, ops::Range};
+use std::{collections::HashMap, ops::Range, sync::Arc};
 
 use icu_segmenter::GraphemeClusterSegmenter;
 use jlreq::{
-    Affinity, Alignment, DocumentBuilder, FontLibrary, GlyphTransform, LayoutEngine, LayoutError,
-    LayoutOptions, MetricsFrame, OpenTypeFeature, OpenTypeTag, Point, ResourceLimits, SpanStyle,
+    Alignment, DocumentBuilder, FontLibrary, GlyphTransform, LayoutEngine, LayoutError,
+    LayoutOptions, MetricsFrame, OpenTypeFeature, OpenTypeTag, ResourceLimits, SpanStyle,
     Style, TextLayout, WritingMode,
     style::{HangingPunctuation, PunctuationSpacing},
 };
-use model::{Content, MarkKind};
+use model::{Content, Mark, MarkKind};
+
+use crate::paragraph::{Body, Laid, ParagraphLayout, mark_hash};
 
 /// 版面の寸法（ピクセル）。
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -47,140 +49,6 @@ pub struct Span {
     pub end: f32,
 }
 
-pub struct ParagraphLayout {
-    glyphs: Vec<Glyph>,
-    lines: usize,
-    /// 空の段落では `None`
-    text: Option<TextLayout>,
-    metrics: Metrics,
-}
-
-impl ParagraphLayout {
-    pub fn glyphs(&self) -> &[Glyph] {
-        &self.glyphs
-    }
-
-    pub fn line_count(&self) -> usize {
-        self.lines
-    }
-
-    /// 行の番号と、行の中の位置。`Upstream` は後ろの文字の始まり、`Downstream` は前の文字の終わり。
-    ///
-    /// 段落の始めと終わりには片側の文字しかないので、その文字の側に置く。
-    pub fn caret(&self, byte: usize, affinity: Affinity) -> Span {
-        let found = self.text.as_ref().and_then(|text| {
-            let other = if affinity == Affinity::Upstream {
-                Affinity::Downstream
-            } else {
-                Affinity::Upstream
-            };
-            let rect = text
-                .caret_rect(byte, affinity)
-                .or_else(|| text.caret_rect(byte, other))?;
-            let (inline, block) = if self.metrics.vertical {
-                (rect.y(), rect.x() + rect.width() / 2.)
-            } else {
-                (rect.x(), rect.y() + rect.height() / 2.)
-            };
-            // 「——」のように複数の文字で1つの字形になるときは、字形を文字数で割った所に置く
-            let joined = text.glyphs().find(|glyph| {
-                let range = glyph.source_range();
-                glyph.annotation().is_none() && range.start < byte && byte < range.end
-            });
-            let inline = joined.map_or(inline, |glyph| {
-                let (cell, range) = (glyph.cell_bounds(), glyph.source_range());
-                let (start, extent) = if self.metrics.vertical {
-                    (cell.y(), cell.height())
-                } else {
-                    (cell.x(), cell.width())
-                };
-                start + extent * (byte - range.start) as f32 / range.len() as f32
-            });
-            Some((self.line_at(text, block), inline))
-        });
-        let (line, inline) = found.unwrap_or((0, 0.));
-        Span {
-            line,
-            start: inline,
-            end: inline,
-        }
-    }
-
-    pub fn selection(&self, range: Range<usize>) -> Vec<Span> {
-        let Some(text) = &self.text else {
-            return Vec::new();
-        };
-        text.selection_rects(range)
-            .into_iter()
-            .map(|rect| {
-                let (start, extent, block) = if self.metrics.vertical {
-                    (rect.y(), rect.height(), rect.x() + rect.width() / 2.)
-                } else {
-                    (rect.x(), rect.width(), rect.y() + rect.height() / 2.)
-                };
-                Span {
-                    line: self.line_at(text, block),
-                    start,
-                    end: start + extent,
-                }
-            })
-            .collect()
-    }
-
-    pub fn hit(&self, line: usize, inline: f32) -> (usize, Affinity) {
-        let Some(text) = &self.text else {
-            return (0, Affinity::Downstream);
-        };
-        let block = self.line_center(&text.lines()[line.min(self.lines - 1)]);
-        let (x, y) = if self.metrics.vertical {
-            (block, inline.max(0.))
-        } else {
-            (inline.max(0.), block)
-        };
-        Point::try_new(x, y).map_or((0, Affinity::Downstream), |point| {
-            let hit = text.hit_test(point);
-            (hit.byte_offset(), hit.affinity())
-        })
-    }
-
-    pub fn next_grapheme(&self, byte: usize) -> Option<usize> {
-        self.text.as_ref()?.next_grapheme_boundary(byte)
-    }
-
-    pub fn prev_grapheme(&self, byte: usize) -> Option<usize> {
-        self.text.as_ref()?.prev_grapheme_boundary(byte)
-    }
-
-    /// `byte` の文字を含む単語。`boundaries` は単語の切れ目で、無ければ文字の種類で区切る。
-    pub fn word(&self, byte: usize, boundaries: Option<&[usize]>) -> Option<Range<usize>> {
-        let text = self.text.as_ref()?;
-        match boundaries {
-            Some(boundaries) => text.word_range_in(byte, boundaries.iter().copied()),
-            None => text.word_range_at(byte),
-        }
-    }
-
-    fn line_center(&self, line: &jlreq::TextLine) -> f32 {
-        let half = self.metrics.font_size / 2.;
-        if self.metrics.vertical {
-            line.origin().x() - half
-        } else {
-            line.origin().y() + half
-        }
-    }
-
-    fn line_at(&self, text: &TextLayout, block: f32) -> usize {
-        text.lines()
-            .iter()
-            .enumerate()
-            .min_by(|(_, a), (_, b)| {
-                let distance = |line| (self.line_center(line) - block).abs();
-                distance(a).total_cmp(&distance(b))
-            })
-            .map_or(0, |(index, _)| index)
-    }
-}
-
 /// 字形を並べる。フォントは1つだけ持つ。
 pub struct Typesetter {
     fonts: FontLibrary,
@@ -191,6 +59,24 @@ pub struct Typesetter {
     dot: Option<Glyph>,
     /// 続いたダッシュの字形と、始まりからの位置。数ごとに、使うときに作る
     dashes: HashMap<usize, Vec<(u32, f32)>>,
+    /// 1回に組む字数
+    window: usize,
+}
+
+/// 1回に組む字数。長い段落は、この字数ほどずつ渡して組む（#61）。
+const WINDOW: usize = 800;
+/// 窓の終わりで、形が定まらないので捨てる行の数
+const DROPPED: usize = 2;
+
+/// どこまで組むか。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Goal {
+    /// この行の番号まで。組み終えていれば、そこで止める
+    Line(usize),
+    /// このバイト位置の字まで。段落の終わりなら、終わりまで
+    Byte(usize),
+    /// 終わりまで
+    All,
 }
 
 impl Typesetter {
@@ -204,7 +90,13 @@ impl Typesetter {
             options: options(metrics)?,
             dot: None,
             dashes: HashMap::new(),
+            window: WINDOW,
         })
+    }
+
+    /// 1回に組む字数を変える。試験で、短い文でも切れに分けるために使う。
+    pub fn set_window(&mut self, chars: usize) {
+        self.window = chars.max(1);
     }
 
     pub fn metrics(&self) -> Metrics {
@@ -219,21 +111,98 @@ impl Typesetter {
         Ok(())
     }
 
-    /// 段落を組む。飾りがどんな範囲に付いていても組む。飾りと字形が合わなければ、飾りを外して組む。
+    /// 段落を終わりまで組む。飾りがどんな範囲に付いていても組む。
     ///
     /// 1つの段落が組めないだけで画面の全部が出なくなるので、どんな文字が並んでいても組む（#91）。
     pub fn layout(&mut self, content: &Content) -> Result<ParagraphLayout, LayoutError> {
-        let metrics = self.metrics;
-        if content.text.is_empty() {
-            return Ok(ParagraphLayout {
-                glyphs: Vec::new(),
-                lines: 1,
-                text: None,
-                metrics,
-            });
+        let mut layout = self.begin(Arc::new(content.clone()));
+        self.lay(&mut layout, Goal::All)?;
+        Ok(layout)
+    }
+
+    /// まだ何も組んでいない段落。[`Self::lay`] で、必要な所まで組む。
+    pub fn begin(&self, content: Arc<Content>) -> ParagraphLayout {
+        ParagraphLayout::begin(content, self.metrics)
+    }
+
+    /// 本文が変わった段落を、前の組みから作り直す。変わった所より前の切れは、組み直さない。
+    pub fn rebase(&self, layout: ParagraphLayout, content: Arc<Content>) -> ParagraphLayout {
+        if layout.metrics == self.metrics {
+            layout.rebase(content)
+        } else {
+            self.begin(content)
         }
-        let mut plan = Plan::new(content, metrics);
+    }
+
+    /// `goal` まで組む。組み終えていれば何もしない。
+    pub fn lay(&mut self, layout: &mut ParagraphLayout, goal: Goal) -> Result<(), LayoutError> {
+        while !layout.is_complete() && !reached(layout, goal) {
+            self.lay_chunk(layout)?;
+        }
+        Ok(())
+    }
+
+    /// 切れを1つ組む。前の組みの切れがそのまま使えるなら、続く切れをまとめて使う。
+    pub fn lay_chunk(&mut self, layout: &mut ParagraphLayout) -> Result<(), LayoutError> {
+        if layout.is_complete() || layout.adopt() {
+            return Ok(());
+        }
+        let content = Arc::clone(&layout.content);
+        let text = &content.text;
+        let start = layout.laid_bytes();
+        let mut width = self.window;
+        loop {
+            let end = if layout.chunkable {
+                window_end(&content, start, width)
+            } else {
+                text.len()
+            };
+            let window = window_of(&content, start..end);
+            let complete = end == text.len();
+            let (laid, plan, degraded) = self.compose_window(&window)?;
+            let lines = laid.lines().len();
+            let kept = if complete {
+                lines
+            } else {
+                cut(&window, &laid).unwrap_or(0)
+            };
+            if complete || kept > 0 {
+                let len = if complete {
+                    window.text.len()
+                } else {
+                    laid.lines()[kept].range().start
+                };
+                let glyphs = self.place(&laid, &plan, kept)?;
+                let marks = window.marks.iter().fold(0u64, |sum, mark| {
+                    sum.wrapping_add(mark_hash(mark.range.clone(), &mark.kind))
+                });
+                layout.push(Body {
+                    glyphs,
+                    lines: kept,
+                    text: laid,
+                    len,
+                    window: window.text.len(),
+                    complete,
+                    degraded,
+                    marks,
+                });
+                // 前の組みの切れと重なったら、その先は組まずに使う
+                layout.adopt();
+                return Ok(());
+            }
+            // 切れの始まりにできる行が無い。もっと長く組む
+            width = width.saturating_mul(2);
+        }
+    }
+
+    /// 窓の本文を組む。飾りと字形が合わなければ、飾りを外して組む。
+    fn compose_window(
+        &mut self,
+        content: &Content,
+    ) -> Result<(TextLayout, Plan, bool), LayoutError> {
+        let mut plan = Plan::new(content, self.metrics);
         let mut text = self.compose(&plan, self.options.clone());
+        let degraded = text.is_err();
         if text.is_err() && !plan.constructs.is_empty() {
             // 「fi」のような合字の途中に飾りの境目があると組めない。合字を使わずに組む
             let mut options = self.options.clone();
@@ -250,14 +219,7 @@ impl Typesetter {
             plan = Plan::bare(&content.text);
             text = self.compose(&plan, self.options.clone());
         }
-        let text = text?;
-        let glyphs = self.place(&text, &plan)?;
-        Ok(ParagraphLayout {
-            glyphs,
-            lines: text.lines().len().max(1),
-            text: Some(text),
-            metrics,
-        })
+        Ok((text?, plan, degraded))
     }
 
     fn compose(&mut self, plan: &Plan, options: LayoutOptions) -> Result<TextLayout, LayoutError> {
@@ -285,7 +247,12 @@ impl Typesetter {
     }
 
     /// 組んだ結果から、描く字形を並べる。
-    fn place(&mut self, text: &TextLayout, plan: &Plan) -> Result<Vec<Glyph>, LayoutError> {
+    fn place(
+        &mut self,
+        text: &TextLayout,
+        plan: &Plan,
+        lines: usize,
+    ) -> Result<Vec<Laid>, LayoutError> {
         let metrics = self.metrics;
         let descent = self
             .fonts
@@ -294,9 +261,9 @@ impl Typesetter {
             .and_then(|font| font.metrics())
             .map_or(-0.12, |metrics| metrics.descent());
         let mut glyphs = Vec::new();
-        for (index, line) in text.lines().iter().enumerate() {
-            // ルビの幅で行の送りが変わらないよう、行の位置は自分で決める
-            let line_block = index as f32 * metrics.line_pitch;
+        for (index, line) in text.lines().iter().enumerate().take(lines) {
+            // ルビの幅で行の送りが変わらないよう、行の位置は自分で決める。`block` は行の位置からのずれ
+            let index = index as u32;
             // 続いているダッシュの、`glyphs` の中の始まりと数
             let mut dashes: Option<(usize, usize)> = None;
             let mut dots = Vec::new();
@@ -329,11 +296,11 @@ impl Typesetter {
                     } else {
                         cell.y() + glyph.offset_y()
                     };
-                    (y, line_block + line.origin().x() - x)
+                    (y, line.origin().x() - x)
                 } else {
                     (
                         cell.x() + glyph.offset_x(),
-                        line_block + cell.y() + cell.height() + descent * size - line.origin().y(),
+                        cell.y() + cell.height() + descent * size - line.origin().y(),
                     )
                 };
                 dashes = match dashes {
@@ -343,16 +310,19 @@ impl Typesetter {
                         dash.then_some((glyphs.len(), 1))
                     }
                 };
-                glyphs.push(Glyph {
-                    id: glyph.glyph_id(),
-                    inline,
-                    block,
-                    size,
-                    kind: if rotated {
-                        GlyphKind::Rotated
-                    } else {
-                        GlyphKind::Upright
+                glyphs.push(Laid {
+                    glyph: Glyph {
+                        id: glyph.glyph_id(),
+                        inline,
+                        block,
+                        size,
+                        kind: if rotated {
+                            GlyphKind::Rotated
+                        } else {
+                            GlyphKind::Upright
+                        },
                     },
+                    line: index,
                 });
                 let (start, extent) = if metrics.vertical {
                     (cell.y(), cell.height())
@@ -379,10 +349,13 @@ impl Typesetter {
                 } else {
                     Some(dot)
                 };
-                glyphs.extend(dot.map(|dot| Glyph {
-                    inline: center + dot.inline,
-                    block: line_block + dot.block,
-                    ..dot
+                glyphs.extend(dot.map(|dot| Laid {
+                    glyph: Glyph {
+                        inline: center + dot.inline,
+                        block: dot.block,
+                        ..dot
+                    },
+                    line: index,
                 }));
             }
         }
@@ -392,7 +365,7 @@ impl Typesetter {
     /// 続いているダッシュを、すき間のない1本の字形に替える。長さと位置は変えない。
     fn connect(
         &mut self,
-        glyphs: &mut Vec<Glyph>,
+        glyphs: &mut Vec<Laid>,
         dashes: Option<(usize, usize)>,
     ) -> Result<(), LayoutError> {
         let Some((start, count)) = dashes.filter(|(_, count)| *count > 1) else {
@@ -416,10 +389,13 @@ impl Typesetter {
         }
         let first = glyphs[start];
         glyphs.truncate(start);
-        glyphs.extend(self.dashes[&count].iter().map(|(id, offset)| Glyph {
-            id: *id,
-            inline: first.inline + offset,
-            ..first
+        glyphs.extend(self.dashes[&count].iter().map(|(id, offset)| Laid {
+            glyph: Glyph {
+                id: *id,
+                inline: first.glyph.inline + offset,
+                ..first.glyph
+            },
+            line: first.line,
         }));
         Ok(())
     }
@@ -434,7 +410,7 @@ impl Typesetter {
         let text =
             self.engine
                 .layout_document(&document.build()?, &self.fonts, self.options.clone())?;
-        let dot = self.place(&text, &Plan::default())?[1];
+        let dot = self.place(&text, &Plan::default(), usize::MAX)?[1].glyph;
         let dot = Glyph {
             inline: dot.inline - self.metrics.font_size / 2.,
             ..dot
@@ -475,6 +451,91 @@ impl Typesetter {
             ..dot
         })
     }
+}
+
+fn reached(layout: &ParagraphLayout, goal: Goal) -> bool {
+    match goal {
+        Goal::Line(line) => layout.laid_lines() > line,
+        Goal::Byte(byte) => layout.laid_bytes() > byte,
+        Goal::All => false,
+    }
+}
+
+/// 窓の終わり。`start` から `width` 字より後ろで、切っても形が変わらない所。残りが少なければ段落の終わり。
+fn window_end(content: &Content, start: usize, width: usize) -> usize {
+    let text = &content.text;
+    let tail = &text[start..];
+    // 残りが窓の1.5倍に満たなければ、まとめて組む
+    if tail.chars().nth(width + width / 2).is_none() {
+        return text.len();
+    }
+    let probe = tail.char_indices().nth(width * 2).map_or(text.len(), |(at, _)| start + at);
+    let boundaries: Vec<usize> = GraphemeClusterSegmenter::new()
+        .segment_str(&text[start..probe])
+        .collect();
+    let candidates = tail.char_indices().skip(width).take(width);
+    for (at, _) in candidates {
+        let inside = |mark: &Mark| mark.range.start < start + at && start + at < mark.range.end;
+        if boundaries.binary_search(&at).is_ok()
+            && !joins(text, start + at)
+            && !content.marks.iter().any(inside)
+        {
+            return start + at;
+        }
+    }
+    text.len()
+}
+
+/// 本文の一部と、そこにかかる飾り。位置は範囲の始めから測る。
+fn window_of(content: &Content, range: Range<usize>) -> Content {
+    let Range { start, end } = range.clone();
+    let marks = content.marks.iter().take_while(|mark| mark.range.start < end);
+    let marks = marks
+        .filter(|mark| start < mark.range.end && !matches!(mark.kind, MarkKind::Anchor(_)))
+        .map(|mark| Mark {
+            range: mark.range.start.max(start) - start..mark.range.end.min(end) - start,
+            kind: mark.kind.clone(),
+        });
+    Content {
+        text: content.text[range].to_owned(),
+        marks: marks.collect(),
+    }
+}
+
+/// 窓の中で、次の切れの始まりにする行の番号。終わりの `DROPPED` 行は、形が定まらないので使わない。
+fn cut(window: &Content, laid: &TextLayout) -> Option<usize> {
+    let lines = laid.lines();
+    let boundaries: Vec<usize> = GraphemeClusterSegmenter::new()
+        .segment_str(&window.text)
+        .collect();
+    let last = lines.len().checked_sub(DROPPED)?;
+    (1..=last).rev().find(|&index| {
+        let at = lines[index].range().start;
+        // 行どうしがつながっていて、まとまりの途中でない行だけ
+        lines[index - 1].range().end == at
+            && boundaries.binary_search(&at).is_ok()
+            && !joins(&window.text, at)
+            && !window.marks.iter().any(|mark| {
+                let divided = matches!(mark.kind, MarkKind::Ruby(_) | MarkKind::Upright);
+                divided && mark.range.start < at && at < mark.range.end
+            })
+    })
+}
+
+/// `at` で切ると、続いている欧文・ダッシュ・タブ・数字の途中になるか。
+fn joins(text: &str, at: usize) -> bool {
+    let before = text[..at].chars().next_back();
+    let after = text[at..].chars().next();
+    let (Some(before), Some(after)) = (before, after) else {
+        return false;
+    };
+    let western = |ch: char| {
+        matches!(ch, '\0'..='\u{8}' | '\n'..'\u{2000}' | '\u{2010}'..='\u{2013}' | '\u{2018}'..='\u{201f}')
+    };
+    let dash = |ch: char| matches!(ch, '—' | '―');
+    western(before) && western(after)
+        || dash(before) && dash(after)
+        || before == '\t' && after == '\t'
 }
 
 fn options(metrics: Metrics) -> Result<LayoutOptions, LayoutError> {

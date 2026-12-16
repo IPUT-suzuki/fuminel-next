@@ -11,7 +11,8 @@ use crate::{
     diff::{Side, hunks, shift},
     document::{Document, Paragraph, Shown, shown, utf16_to_byte},
     history::{History, Kind, Restyled, Source, Step, Write, restyle},
-    layout::{Metrics, ParagraphLayout, Span, Typesetter},
+    layout::{Goal, Metrics, Span, Typesetter},
+    paragraph::ParagraphLayout,
 };
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -32,6 +33,8 @@ struct Composing {
     index: usize,
     /// 差し替える前の段落
     hidden: Vec<Paragraph>,
+    /// 差し替える前の段落の、組んだ結果。戻すときに使う
+    hidden_layouts: Vec<Option<ParagraphLayout>>,
     /// 置き換える範囲の、始めの段落の中の始まり
     start: usize,
     /// 置き換える範囲の、終わりの段落の中の終わり
@@ -168,11 +171,14 @@ impl Editor {
     }
 
     /// 表示の先頭の行のはじめの文字と、行の途中まで送ってある長さ。段落のはじめの行なら `None`。
-    fn first_shown(&self) -> Option<(Pos, f32)> {
+    fn first_shown(&mut self) -> Option<(Pos, f32)> {
         let (paragraph, offset) = self.top;
         let pitch = self.metrics().line_pitch;
         let line = (offset / pitch + 0.001).floor();
-        let layout = self.layouts[paragraph].as_ref().filter(|_| line > 0.)?;
+        if line <= 0. {
+            return None;
+        }
+        let layout = self.layout_to(paragraph, Goal::Line(line as usize)).ok()?;
         let byte = layout.hit(line as usize, 0.).0;
         Some((self.document.at(paragraph, byte), offset - line * pitch))
     }
@@ -182,21 +188,62 @@ impl Editor {
         let (paragraph, byte) = self.document.locate(first);
         let pitch = self.metrics().line_pitch;
         // 行が折り返す所では、`Downstream` だと前の行の終わりになる
-        let line = self.layout(paragraph)?.caret(byte, Affinity::Upstream).line;
+        let line = self
+            .layout_to(paragraph, Goal::Byte(byte))?
+            .caret(byte, Affinity::Upstream)
+            .line;
         self.top = (paragraph, line as f32 * pitch + offset);
         Ok(())
     }
 
+    /// 段落を終わりまで組む。
     pub fn layout(&mut self, paragraph: usize) -> Result<&ParagraphLayout, LayoutError> {
-        if self.layouts[paragraph].is_none() {
-            let layout = self
-                .typesetter
-                .layout(self.document.paragraphs()[paragraph].content())?;
-            self.layouts[paragraph] = Some(layout);
+        self.layout_to(paragraph, Goal::All)
+    }
+
+    /// 段落を `goal` まで組む。長い段落は、必要な所までしか組まない（#61）。
+    pub fn layout_to(
+        &mut self,
+        paragraph: usize,
+        goal: Goal,
+    ) -> Result<&ParagraphLayout, LayoutError> {
+        let layout = match &mut self.layouts[paragraph] {
+            Some(layout) => layout,
+            empty => {
+                let content = Arc::clone(self.document.paragraphs()[paragraph].content());
+                empty.insert(self.typesetter.begin(content))
+            }
+        };
+        self.typesetter.lay(layout, goal)?;
+        Ok(&*layout)
+    }
+
+    /// 組み残しのある、カーソルと表示の先頭の段落を、少しだけ組む。`stop` は組む前に呼び、`true` を
+    /// 返したら止める。組み残しがまだあれば `true` を返す。
+    ///
+    /// 長い段落は、打った所から見える所までだけをその場で組み、残りはここで組む（#61）。
+    pub fn lay_rest(&mut self, mut stop: impl FnMut() -> bool) -> Result<bool, LayoutError> {
+        let head = self.document.locate(self.head).0;
+        for paragraph in [head, self.top.0] {
+            while let Some(layout) = self.layouts.get_mut(paragraph).and_then(Option::as_mut) {
+                if layout.is_complete() {
+                    break;
+                }
+                if stop() {
+                    return Ok(true);
+                }
+                self.typesetter.lay_chunk(layout)?;
+            }
         }
-        Ok(self.layouts[paragraph]
-            .as_ref()
-            .expect("直前で組んだ段落がある"))
+        Ok(self.has_rest())
+    }
+
+    /// カーソルと表示の先頭の段落に、組み残しがあるか。
+    pub fn has_rest(&self) -> bool {
+        let head = self.document.locate(self.head).0;
+        [head, self.top.0]
+            .iter()
+            .any(|index| matches!(self.layouts.get(*index), Some(Some(layout)) if !layout.is_complete()))
     }
 
     // --- カーソルと選択 ---
@@ -236,7 +283,7 @@ impl Editor {
 
     pub fn caret(&mut self) -> Result<Span, LayoutError> {
         let ((index, byte), affinity) = (self.document.locate(self.head), self.affinity);
-        Ok(self.layout(index)?.caret(byte, affinity))
+        Ok(self.layout_to(index, Goal::Byte(byte))?.caret(byte, affinity))
     }
 
     fn set_selection(&mut self, anchor: Pos, head: Pos, affinity: Affinity) {
@@ -286,7 +333,7 @@ impl Editor {
                 } else {
                     f32::from(u16::MAX)
                 };
-                let (byte, side) = self.layout(head.0)?.hit(line, inline);
+                let (byte, side) = self.layout_to(head.0, Goal::Line(line))?.hit(line, inline);
                 affinity = side;
                 (head.0, byte)
             }
@@ -298,7 +345,7 @@ impl Editor {
                 else {
                     return Ok(());
                 };
-                let (byte, side) = self.layout(paragraph)?.hit(line, inline);
+                let (byte, side) = self.layout_to(paragraph, Goal::Line(line))?.hit(line, inline);
                 affinity = side;
                 (paragraph, byte)
             }
@@ -314,7 +361,7 @@ impl Editor {
         movement: Movement,
     ) -> Result<Option<(usize, usize)>, LayoutError> {
         if movement == Movement::NextLine {
-            if line + 1 < self.layout(paragraph)?.line_count() {
+            if line + 1 < self.layout_to(paragraph, Goal::Line(line + 1))?.line_count() {
                 return Ok(Some((paragraph, line + 1)));
             }
             return Ok((paragraph + 1 < self.layouts.len()).then_some((paragraph + 1, 0)));
@@ -334,7 +381,7 @@ impl Editor {
     fn next(&mut self, (index, byte): (usize, usize)) -> Result<(usize, usize), LayoutError> {
         let length = self.document.paragraphs()[index].text().len();
         if byte < length {
-            let next = self.layout(index)?.next_grapheme(byte);
+            let next = self.layout_to(index, Goal::Byte(byte))?.next_grapheme(byte);
             return Ok((index, next.unwrap_or(length)));
         }
         let more = index + 1 < self.layouts.len();
@@ -343,7 +390,9 @@ impl Editor {
 
     fn previous(&mut self, (index, byte): (usize, usize)) -> Result<(usize, usize), LayoutError> {
         if byte > 0 {
-            let previous = self.layout(index)?.prev_grapheme(byte);
+            let previous = self
+                .layout_to(index, Goal::Byte(byte - 1))?
+                .prev_grapheme(byte);
             return Ok((index, previous.unwrap_or(0)));
         }
         Ok(if index > 0 {
@@ -500,10 +549,11 @@ impl Editor {
             content = content.join(&tail);
         }
         let paragraph = Paragraph::new(range.start.para, Arc::new(content));
-        let hidden = self.put(first..last + 1, vec![paragraph]);
+        let (hidden, hidden_layouts) = self.put(first..last + 1, vec![paragraph]);
         self.composing = Some(Composing {
             index: first,
             hidden,
+            hidden_layouts,
             start,
             end,
             text: whole,
@@ -607,12 +657,12 @@ impl Editor {
             return Ok(Vec::new());
         }
         let ((first, from), (last, to)) = (self.document.locate(start), self.document.locate(end));
-        let layout = self.layout(first)?;
+        let layout = self.layout_to(first, Goal::Byte(from))?;
         let from = match layout.next_grapheme(from) {
             Some(next) => layout.prev_grapheme(next).unwrap_or(0),
             None => from,
         };
-        let layout = self.layout(last)?;
+        let layout = self.layout_to(last, Goal::Byte(to.saturating_sub(1)))?;
         let to = match layout.prev_grapheme(to) {
             Some(previous) => layout.next_grapheme(previous).unwrap_or(to),
             None => to,
@@ -857,7 +907,14 @@ impl Editor {
             return range;
         };
         let index = composing.index;
+        let count = composing.hidden.len();
         self.put(index..index + 1, composing.hidden);
+        // 差し替える前の段落は、組んだ結果もそのまま戻す
+        let metrics = self.typesetter.metrics();
+        let saved = composing.hidden_layouts.into_iter();
+        for (layout, slot) in saved.zip(&mut self.layouts[index..index + count]) {
+            *slot = layout.filter(|layout| layout.metrics == metrics);
+        }
         (self.anchor, self.head) = (composing.anchor, composing.head);
         self.goal = None;
         let Some(body) = self.pending.take() else {
@@ -876,6 +933,7 @@ impl Editor {
         let Some((changed, new)) = self.changed(body) else {
             return range;
         };
+        let first = self.first_shown();
         let hunks = hunks(&self.document, changed.start, changed.len(), &new);
         // 段落が残り、文字も変わっていなければ、同じ所に残る
         let stays = |pos: Pos, side| {
@@ -907,7 +965,6 @@ impl Editor {
         let [selection_seen, range_seen] = seen.map_or([None, None], |seen| seen.map(Some));
         let selection = ends(selection);
         let range = range.map(ends);
-        let first = self.first_shown();
         let first = first.map(|(pos, offset)| (moved(pos, Side::After), offset));
         self.put(changed, new);
         let place =
@@ -964,19 +1021,31 @@ impl Editor {
         Some((range, new.collect()))
     }
 
-    /// 段落を差し替え、外した段落を返す。文字と飾りの同じ段落は、組んだ結果を使い回す。
-    fn put(&mut self, range: Range<usize>, new: Vec<Paragraph>) -> Vec<Paragraph> {
+    /// 段落を差し替え、外した段落と、その組んだ結果を返す。文字と飾りの同じ段落は、組んだ結果を使い回す。
+    /// 文字や飾りが変わった段落は、変わった所より前の切れを使い回す（#61）。
+    fn put(
+        &mut self,
+        range: Range<usize>,
+        new: Vec<Paragraph>,
+    ) -> (Vec<Paragraph>, Vec<Option<ParagraphLayout>>) {
         let count = new.len();
         let layouts = std::iter::repeat_with(|| None).take(count);
         let mut layouts: Vec<_> = self.layouts.splice(range.clone(), layouts).collect();
         let old = self.document.splice(range.clone(), new);
         let new = &self.document.paragraphs()[range.start..range.start + count];
         let places: HashMap<_, _> = new.iter().enumerate().map(|(at, p)| (p.id(), at)).collect();
+        let saved = layouts.clone();
         for (paragraph, layout) in old.iter().zip(&mut layouts) {
-            if let Some(&at) = places.get(&paragraph.id())
-                && new[at].content().without_anchors() == paragraph.content().without_anchors()
-            {
-                self.layouts[range.start + at] = layout.take();
+            if let Some(&at) = places.get(&paragraph.id()) {
+                let content = new[at].content();
+                self.layouts[range.start + at] = if content.without_anchors()
+                    == paragraph.content().without_anchors()
+                {
+                    layout.take()
+                } else {
+                    let rebased = layout.take();
+                    rebased.map(|layout| self.typesetter.rebase(layout, Arc::clone(content)))
+                };
             }
         }
         let top = self.top.0;
@@ -989,7 +1058,7 @@ impl Editor {
                 None => (range.start.min(self.layouts.len() - 1), 0.),
             };
         }
-        old
+        (old, saved)
     }
 
     // --- 表示の位置 ---
@@ -1001,15 +1070,25 @@ impl Editor {
         let mut block = -offset;
         while block < view_extent && paragraph < self.layouts.len() {
             out.push((paragraph, block));
-            block += self.extent(paragraph)?;
+            block += self.extent_through(paragraph, view_extent - block)?;
             paragraph += 1;
         }
         Ok(out)
     }
 
+    /// 段落の長さ。終わりまで組む。
     fn extent(&mut self, paragraph: usize) -> Result<f32, LayoutError> {
         let pitch = self.metrics().line_pitch;
         Ok(self.layout(paragraph)?.line_count() as f32 * pitch)
+    }
+
+    /// 段落の長さ。始めから `block` の所まで組み、終わりがその先なら、組み終えるまでは見積もりを返す。
+    ///
+    /// 見積もりは、組んだ行より短くならないので、`block` より長い段落は必ず `block` より長いと答える。
+    fn extent_through(&mut self, paragraph: usize, block: f32) -> Result<f32, LayoutError> {
+        let pitch = self.metrics().line_pitch;
+        let line = (block.max(0.) / pitch).ceil() as usize;
+        Ok(self.layout_to(paragraph, Goal::Line(line))?.line_count() as f32 * pitch)
     }
 
     pub fn scroll_by(&mut self, delta: f32) -> Result<(), LayoutError> {
@@ -1020,7 +1099,7 @@ impl Editor {
         }
         let last = self.layouts.len() - 1;
         loop {
-            let extent = self.extent(paragraph)?;
+            let extent = self.extent_through(paragraph, offset + self.metrics().line_pitch)?;
             if offset < extent {
                 break;
             }
@@ -1095,12 +1174,15 @@ impl Editor {
             let index = index.min(last);
             // 見積もりと組んだ長さが違っても、段落の中の同じくらいの所を見せる
             let within = (target - starts[index]) / (starts[index + 1] - starts[index]);
-            self.top = (index, within.min(1.) * self.extent(index)?);
+            // 長い段落は、組み終えるまでは見積もりの長さで測る。見える所は、`visible` が組む
+            self.top = (index, within.min(1.) * self.extent_through(index, 0.)?);
         }
         // 末尾より先まで送らない
         let visible = self.visible(view_extent)?;
         let end = match visible.last() {
-            Some(&(index, start)) if index == last => start + self.extent(last)?,
+            Some(&(index, start)) if index == last => {
+                start + self.extent_through(last, view_extent - start)?
+            }
             Some(_) => return Ok(()),
             None => 0.,
         };
@@ -1130,7 +1212,9 @@ impl Editor {
     pub fn reveal(&mut self, pos: Pos, view_extent: f32) -> Result<(), LayoutError> {
         let (paragraph, byte) = self.document.locate(pos);
         // `pos` は文字の前。行が折り返す所では、`Downstream` だと前の行の終わりになる
-        let caret = self.layout(paragraph)?.caret(byte, Affinity::Upstream);
+        let caret = self
+            .layout_to(paragraph, Goal::Byte(byte))?
+            .caret(byte, Affinity::Upstream);
         self.reveal_line(paragraph, caret.line, view_extent)
     }
 
@@ -1174,19 +1258,26 @@ impl Editor {
             paragraph -= 1;
             start -= self.extent(paragraph)?;
         }
-        while paragraph + 1 < self.layouts.len() && start + self.extent(paragraph)? <= block {
-            start += self.extent(paragraph)?;
+        while paragraph + 1 < self.layouts.len() {
+            let extent = self.extent_through(paragraph, block - start + pitch)?;
+            if start + extent > block {
+                break;
+            }
+            start += extent;
             paragraph += 1;
         }
         let line = ((block - start) / pitch).floor().max(0.) as usize;
-        let (byte, affinity) = self.layout(paragraph)?.hit(line, inline);
+        let (byte, affinity) = self.layout_to(paragraph, Goal::Line(line))?.hit(line, inline);
         Ok((self.document.at(paragraph, byte), affinity))
     }
 
     /// カーソルの所の単語を選ぶ。`boundaries` は、その段落の単語の切れ目（バイトの位置）。
     pub fn select_word(&mut self, boundaries: Option<&[usize]>) -> Result<(), LayoutError> {
         let (index, byte) = self.document.locate(self.head);
-        if let Some(word) = self.layout(index)?.word(byte, boundaries) {
+        // 単語が切れの境目をまたぐことがあるので、次の切れまで組む
+        let laid = self.layout_to(index, Goal::Byte(byte))?.laid_bytes();
+        let layout = self.layout_to(index, Goal::Byte(laid))?;
+        if let Some(word) = layout.word(byte, boundaries) {
             self.select(self.document.at(index, word.start)..self.document.at(index, word.end));
         }
         Ok(())

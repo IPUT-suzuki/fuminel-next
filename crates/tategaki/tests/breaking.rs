@@ -290,7 +290,7 @@ fn 一行を超えるルビは読みごと分ける() {
             let content = &parse(&long)[0];
             check(content, vertical, columns);
             let layout = typeset(content, vertical, columns);
-            let kana = layout.glyphs().iter().filter(|glyph| glyph.size < SIZE);
+            let kana = layout.glyphs().into_iter().filter(|glyph| glyph.size < SIZE);
             assert_eq!(kana.count(), 90);
         }
         // 1文字の読みが1行より長ければ、読みを出さずに文字だけを組む

@@ -299,7 +299,7 @@ fn ダッシュの後ろの文字はすぐに続く() {
 fn 続いたダッシュは1本につながる() {
     for vertical in [true, false] {
         let layout = typeset("あ——い", vertical);
-        let [_, dash, _] = layout.glyphs() else {
+        let [_, dash, _] = layout.glyphs()[..] else {
             panic!("ダッシュは1つの字形になる");
         };
         let kind = if vertical {
@@ -356,7 +356,8 @@ fn 傍点は文字ごとに中心をそろえて打つ() {
     for vertical in [true, false] {
         let plain = typeset("あいうえ。", vertical);
         let dotted = typeset("あ《《いうえ。》》", vertical);
-        let (letters, dots) = dotted.glyphs().split_at(plain.glyphs().len());
+        let glyphs = dotted.glyphs();
+        let (letters, dots) = glyphs.split_at(plain.glyphs().len());
         assert!(letters.iter().all(|glyph| glyph.size == 20.));
         // 句点には打たない
         assert_eq!(dots.len(), 3);
@@ -387,7 +388,8 @@ fn beside(content: &Content, vertical: bool, line_pitch: f32) -> (Vec<[f32; 2]>,
     let mut typesetter = Typesetter::new(FONT.to_vec(), metrics).unwrap();
     let dot = typesetter.layout(&parse("《《あ》》")[0]).unwrap().glyphs()[1].id;
     let layout = typesetter.layout(content).unwrap();
-    let small = layout.glyphs().iter().filter(|glyph| glyph.size < 20.);
+    let glyphs = layout.glyphs();
+    let small = glyphs.iter().filter(|glyph| glyph.size < 20.);
     // 枠の端は、縦書きでは `block`、横書きではベースラインの 0.12 字ぶん下
     let cell = |glyph: &Glyph, ink: f32| {
         let near = if vertical {
@@ -521,7 +523,8 @@ fn 英字と3桁の数字と矢印は縦書きで倒れる() {
         "A", "Rust", "100", "2026", "→", "➡", "…", "α", "＝", "－", "＜",
     ] {
         let layout = typeset(&format!("日{rotated}日"), true);
-        let [first, inside @ .., last] = layout.glyphs() else {
+        let glyphs = layout.glyphs();
+        let [first, inside @ .., last] = &glyphs[..] else {
             panic!("{rotated}");
         };
         assert_eq!([first.kind, last.kind], [GlyphKind::Upright; 2]);
@@ -536,7 +539,7 @@ fn 幅の狭い記号も縦書きの行の中央にそろえる() {
     for symbol in ["®", "©", "½", "№", "※"] {
         let (start, end) = cell(&typeset(symbol, false), 0);
         let layout = typeset(&format!("日{symbol}"), true);
-        let [kanji, narrow] = layout.glyphs() else {
+        let [kanji, narrow] = layout.glyphs()[..] else {
             panic!("{symbol}");
         };
         // 字形の幅が足りない分の半分だけ、左端から離れる
@@ -561,7 +564,7 @@ fn ルビのある2万字の段落を組める() {
         let mut typesetter = Typesetter::new(FONT.to_vec(), metrics).unwrap();
         let layout = typesetter.layout(content).unwrap();
         // 組めないと飾りを外すので、ルビの字が残っていることを確かめる
-        let ruby = layout.glyphs().iter().filter(|glyph| glyph.size < 20.);
+        let ruby = layout.glyphs().into_iter().filter(|glyph| glyph.size < 20.);
         assert_eq!(ruby.count(), 426 * 2);
     }
 }

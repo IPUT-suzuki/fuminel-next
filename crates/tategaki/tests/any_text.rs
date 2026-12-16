@@ -61,7 +61,7 @@ fn タブは全角の空き1つになる() {
         let spaces = check(&mut typesetter, &plain(&"あいうえお　".repeat(30)));
         assert_eq!(tabs.line_count(), spaces.line_count());
         let places = |layout: &ParagraphLayout| -> Vec<_> {
-            let glyphs = layout.glyphs().iter();
+            let glyphs = layout.glyphs().into_iter();
             glyphs
                 .map(|glyph| (glyph.inline.round(), glyph.block.round()))
                 .collect()

@@ -1082,7 +1082,7 @@ fn 変わった段落だけを組み直す() {
     let mut pair = Pair::new("あいう\nかきく\nさしす");
     let page = &mut pair.pages[1];
     page.visible(1000.).unwrap();
-    let place = |page: &mut Page, index| page.layout(index).unwrap().glyphs().as_ptr();
+    let place = |page: &mut Page, index| page.layout(index).unwrap().chunk_ids();
     let before: Vec<_> = (0..3).map(|index| place(page, index)).collect();
     replace(&mut pair.pages[0], [(1, 3), (1, 3)], "\n");
     replace(&mut pair.pages[0], [(0, 9), (0, 9)], "\n新しい");
