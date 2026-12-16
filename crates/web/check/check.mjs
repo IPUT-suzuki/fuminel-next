@@ -178,8 +178,9 @@ for (const scale of [1, 1.25, 1.5, 2]) {
       assert.ok(Math.abs(size.width - size.wide * size.dpr) <= size.dpr, place)
       assert.ok(Math.abs(size.height - size.high * size.dpr) <= size.dpr, place)
       // 帯48px と、行頭・行末の余白を除いた高さに入るだけの字が、1行に並ぶ
-      const margins = (size.wide > 620 ? [36, 30] : [24, 24]).map((side) => Math.min(side, (size.high - 48) / 12))
-      const fits = Math.floor((size.high - 48 - margins[0] - margins[1]) / 18 + 0.001)
+      const room = size.height / size.dpr - 48
+      const margins = (size.wide > 620 ? [36, 30] : [24, 24]).map((side) => Math.min(side, room / 12))
+      const fits = Math.floor((room - margins[0] - margins[1]) / 18 + 0.001)
       assert.equal(head, fits, place)
       assert.ok(Math.abs(caretY - (48 + margins[0] + fits * 18)) < 1, place)
       // 指した所の字にカーソルが置かれる
