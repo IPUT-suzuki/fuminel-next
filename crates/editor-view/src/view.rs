@@ -46,9 +46,6 @@ pub enum EditorEvent {
     PasteFailed,
     /// クリップボードに文字が無かった
     NothingToPaste,
-    /// 読む画面で、読んでいる所が押された。押した字の所にカーソルを置いてある。
-    /// 画面の側で向きを替え、読む画面を終える
-    WriteHere,
 }
 
 /// 書き換える所。
@@ -164,9 +161,6 @@ pub struct EditorView {
     manuscript: Box<dyn Manuscript>,
     pub(crate) editor: Editor,
     mode: Mode,
-    /// 読む画面。`mode` とは別で、別のタブとのやり取りには関わらない。
-    /// 文は変わらず、キーボードも頼まない。軽く押すと [`EditorEvent::WriteHere`] を知らせる
-    reading: bool,
     waiting: VecDeque<Waiting>,
     /// 改行と空白を除いた字数
     count: usize,
@@ -271,7 +265,6 @@ impl EditorView {
             manuscript: Box::new(manuscript),
             editor: Editor::new(&[], typesetter),
             mode: Mode::ReadOnly,
-            reading: false,
             waiting: VecDeque::new(),
             count: 0,
             focus: cx.focus_handle(),
@@ -319,36 +312,6 @@ impl EditorView {
 
     pub fn mode(&self) -> Mode {
         self.mode
-    }
-
-    pub fn is_reading(&self) -> bool {
-        self.reading
-    }
-
-    /// 読む画面に入る・出る。向きを替える前に呼ぶ。
-    ///
-    /// 見ている所を、向きを替えても画面に残せるよう、カーソルが見えていなければ画面の中ほどへ移す。
-    /// 入るときは、変換中の文字を確定し、キーボードを閉じる。出るときはキーボードを頼まない。
-    pub fn set_reading(&mut self, reading: bool, window: &mut Window, cx: &mut Context<Self>) {
-        if self.reading == reading {
-            return;
-        }
-        if reading {
-            self.confirm(window, cx);
-            self.close_menu(window, cx);
-            window.dismiss_virtual_keyboard();
-        }
-        self.reading = reading;
-        self.tools.close();
-        if self.caret_block().is_none()
-            && let Some(page) = self.page
-        {
-            self.click(page.bounds.center(), false);
-        }
-        self.want(Follow::Edge);
-        window.notify_text_input_changed(&self.focus);
-        window.notify_text_selection_changed(&self.focus);
-        cx.notify();
     }
 
     pub fn style(&self) -> Style {
@@ -481,9 +444,6 @@ impl EditorView {
     fn act(&mut self, step: Waiting, window: &mut Window, cx: &mut Context<Self>) {
         if !matches!(step, Waiting::Compose(..)) {
             self.taken = None;
-        }
-        if self.reading {
-            return;
         }
         match self.mode {
             Mode::ReadOnly => return,
@@ -837,14 +797,6 @@ impl EditorView {
     ) {
         window.focus(&self.focus, cx);
         self.land();
-        if self.reading {
-            // 軽く押したときだけここに来る（なぞって送る、勢いを止める、長押しは来ない）。
-            // 縦書きのうちに文の位置に直してから、画面の側が向きを替える
-            self.click(event.position, false);
-            self.touched(window, cx);
-            cx.emit(EditorEvent::WriteHere);
-            return;
-        }
         if self.can_type() {
             // 面を送ると止まるので、押すたびに頼む。iPhone では、指を離した処理の中で頼まないと出ない
             window.request_virtual_keyboard();
