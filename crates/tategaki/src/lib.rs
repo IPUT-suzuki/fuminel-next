@@ -12,13 +12,12 @@ mod document;
 mod editor;
 mod history;
 mod layout;
-mod notation;
 mod paragraph;
 
 pub use document::{Document, Paragraph};
 pub use editor::{Decorations, Editor, Movement, Outline};
 pub use jlreq::Affinity;
 pub use layout::{Glyph, GlyphKind, Goal, Metrics, Span, Typesetter};
+pub use model::parse;
 pub use model::{Edit, Pos};
-pub use notation::parse;
 pub use paragraph::ParagraphLayout;
