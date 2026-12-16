@@ -64,7 +64,7 @@ pub enum WriteError {
     Edit(sync::Error),
 }
 
-fn body(node: NodeId) -> Home {
+pub(crate) fn body(node: NodeId) -> Home {
     Home {
         node,
         part: Part::Body,
@@ -146,7 +146,7 @@ impl<S: Storage> Work<S> {
 
     /// 本文のエディタが作った置き換えを書く。終わりの位置を返す。
     pub fn edit(&mut self, home: Home, edit: &Edit, now: Duration) -> Result<Pos, WriteError> {
-        self.write(now, |replica| sync::edit(replica, home, edit))
+        self.write_with(now, |replica| sync::edit(replica, home, edit))
     }
 
     /// 本文の範囲を置き換える。終わりの位置を返す。
@@ -158,7 +158,7 @@ impl<S: Storage> Work<S> {
         text: &str,
         now: Duration,
     ) -> Result<Pos, WriteError> {
-        self.write(now, |replica| {
+        self.write_with(now, |replica| {
             sync::replace(replica, home, start, end, text)
         })
     }
@@ -170,16 +170,16 @@ impl<S: Storage> Work<S> {
         content: Content,
         now: Duration,
     ) -> Result<ParaId, WriteError> {
-        self.write(now, |replica| {
+        self.write_with(now, |replica| {
             sync::append_paragraph(replica, home, content)
         })
     }
 
     pub fn push(&mut self, op: Op, now: Duration) -> Result<OpId, WriteError> {
-        self.write(now, |replica| replica.push(op))
+        self.write_with(now, |replica| replica.push(op))
     }
 
-    fn write<T>(
+    pub(crate) fn write_with<T>(
         &mut self,
         now: Duration,
         edit: impl FnOnce(&mut Replica) -> Result<T, sync::Error>,

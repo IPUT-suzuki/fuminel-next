@@ -8,14 +8,18 @@
 //! 書き換えとぶつからないようにするため。同じ版でも、まだ届いていない目印の分は端末で違う。確定した記録を
 //! 番号の順に当てたあとは、目印も含めて同じになる。
 
+mod clean;
 mod content;
 mod edit;
 mod id;
+mod notation;
 mod op;
 mod state;
 
+pub use clean::clean;
 pub use content::{Change, Content, Mark, MarkKind, difference};
 pub use edit::{Edit, Pos};
 pub use id::{DeviceId, NodeId, OpId, Order, ParaId, Version};
+pub use notation::{Style, Written, parse, write};
 pub use op::{Attached, Batch, Home, Kind, Last, Op, Part, Place, WorkField};
 pub use state::{Dead, Event, Loose, Node, Paragraph, State, Variant, Why, Work};

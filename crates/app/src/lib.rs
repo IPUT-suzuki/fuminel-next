@@ -4,8 +4,10 @@
 
 mod schedule;
 mod storage;
+mod text;
 mod work;
 
 pub use schedule::{ANSWER, IDLE, LONGEST, RETRY, TAKE_OVER};
 pub use storage::{Event, Storage, StorageError};
+pub use text::{ExportOptions, Exported, SceneBreak, export, import};
 pub use work::{Access, Problem, Work, WriteError};

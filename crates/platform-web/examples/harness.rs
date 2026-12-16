@@ -151,3 +151,9 @@ pub fn save_now() {
 pub fn take_over() {
     with(|session| session.update(|work, now| work.take_over(now)));
 }
+
+/// バイト列を文字にする。読めなければ `undefined`。
+#[wasm_bindgen]
+pub fn decode_text(bytes: &[u8]) -> Option<String> {
+    platform_web::decode::decode(bytes).ok()
+}

@@ -470,6 +470,25 @@ await check('壊れたファイルは、上書きせずに知らせる', async (
   assert.equal(await text(fixed), '大事な文')
 })
 
+await check('Shift_JIS・UTF-8・BOM 付きの UTF-8 と UTF-16 を文字にし、読めなければ知らせる', async (work) => {
+  const page = await open(context, url, { work })
+  const decode = (bytes) => page.evaluate((bytes) => window.app.decode_text(new Uint8Array(bytes)) ?? null, bytes)
+  const utf8 = [...new TextEncoder().encode('吾輩は猫である。')]
+  const text = '吾輩は猫である。'
+  const shiftJis = [140, 225, 148, 121, 130, 205, 148, 76, 130, 197, 130, 160, 130, 233, 129, 66]
+  assert.equal(await decode(utf8), text)
+  assert.equal(await decode([0xef, 0xbb, 0xbf, ...utf8]), text, 'BOM は文字にしない')
+  assert.equal(await decode(shiftJis), text)
+  const le = [...text].flatMap((ch) => [ch.charCodeAt(0) & 0xff, ch.charCodeAt(0) >> 8])
+  assert.equal(await decode([0xff, 0xfe, ...le]), text)
+  const be = [...text].flatMap((ch) => [ch.charCodeAt(0) >> 8, ch.charCodeAt(0) & 0xff])
+  assert.equal(await decode([0xfe, 0xff, ...be]), text)
+  assert.equal(await decode([]), '')
+  // どのコードでも読めない並び（Shift_JIS の2バイト目に使えない値が続く）は、字を置き換えずに知らせる
+  assert.equal(await decode([0x81, 0x20]), null)
+  assert.equal(await decode([0xef, 0xbb, 0xbf, 0xff, 0xff]), null, 'BOM が示すコードで読めなければ、別のコードを試さない')
+})
+
 await context.close()
 await place.remove()
 suite.finish()
