@@ -57,7 +57,7 @@ fn button_width(label: &str) -> Pixels {
 
 impl EditorView {
     pub(crate) fn can_type(&self) -> bool {
-        self.mode() != Mode::ReadOnly
+        self.mode() != Mode::ReadOnly && !self.is_reading()
     }
 
     pub(crate) fn shows_tools(&self) -> bool {

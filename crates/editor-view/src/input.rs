@@ -3,7 +3,7 @@ use std::ops::Range;
 use gpui::{Bounds, Context, EntityInputHandler, Pixels, Point, UTF16Selection, Window};
 use tategaki::Pos;
 
-use crate::view::{EditorView, Mode, report};
+use crate::view::{EditorView, report};
 
 impl EditorView {
     fn positions(&self, range: Range<usize>) -> Range<Pos> {
@@ -111,6 +111,6 @@ impl EntityInputHandler for EditorView {
     }
 
     fn accepts_text_input(&self, _: &mut Window, _: &mut Context<Self>) -> bool {
-        self.mode() != Mode::ReadOnly
+        self.can_type()
     }
 }
