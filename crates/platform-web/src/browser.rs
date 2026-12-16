@@ -109,9 +109,51 @@ impl Lock {
         Ok(Self { release })
     }
 
+    /// 今すぐ取れなければ待たずに `None`。
+    pub async fn try_take(name: &str) -> Result<Option<Self>, JsValue> {
+        let options = js_sys::Object::new();
+        Reflect::set(&options, &"ifAvailable".into(), &true.into())?;
+        let mut release = None;
+        let held = Promise::new(&mut |resolve, _| release = Some(resolve));
+        let mut requested = Ok(());
+        let answer = Promise::new(&mut |resolve, reject| {
+            let held = held.clone();
+            // 取れたときは、返した Promise が終わるまで鍵を持ち続ける。取れなければ、鍵は null
+            let run = Closure::once_into_js(move |lock: JsValue| {
+                let taken = !lock.is_null();
+                let _ = resolve.call1(&JsValue::NULL, &taken.into());
+                if taken {
+                    held.into()
+                } else {
+                    JsValue::UNDEFINED
+                }
+            });
+            match request_lock(name, &options, run.unchecked_ref()) {
+                Ok(request) => spawn_local(async move {
+                    if let Err(error) = JsFuture::from(request).await {
+                        let _ = reject.call1(&JsValue::NULL, &error);
+                    }
+                }),
+                Err(error) => requested = Err(error),
+            }
+        });
+        requested?;
+        let taken = JsFuture::from(answer).await?.is_truthy();
+        let release = release.expect("Promise はすぐに作られる");
+        Ok(taken.then_some(Self { release }))
+    }
+
     pub fn release(self) {
         let _ = self.release.call0(&JsValue::NULL);
     }
+}
+
+/// 新しい作品の名前に使う、16バイトの乱数の16進。
+pub fn random_name() -> Option<String> {
+    let crypto = web_sys::window()?.crypto().ok()?;
+    let mut bytes = [0u8; 16];
+    crypto.get_random_values_with_u8_array(&mut bytes).ok()?;
+    Some(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
 }
 
 /// 例外の `name`（`QuotaExceededError` など）。

@@ -4,19 +4,26 @@
 //! 同じ作品を書けるタブを1つに限る。どちらも画面の技術には依存しない。
 
 pub mod slots;
+pub mod store;
 
 #[cfg(target_family = "wasm")]
 mod browser;
 #[cfg(target_family = "wasm")]
 mod client;
 #[cfg(target_family = "wasm")]
+mod files;
+#[cfg(target_family = "wasm")]
 mod message;
 #[cfg(target_family = "wasm")]
 mod session;
 #[cfg(target_family = "wasm")]
 pub mod worker;
+#[cfg(target_family = "wasm")]
+mod works;
 
 #[cfg(target_family = "wasm")]
 pub use browser::keep_data;
 #[cfg(target_family = "wasm")]
-pub use session::{Closing, Session};
+pub use session::{Closing, Session, ShelfSession};
+#[cfg(target_family = "wasm")]
+pub use works::WebWorks;

@@ -3,15 +3,16 @@
 
 use std::cell::RefCell;
 
-use app::{Access, WriteError};
+use app::{Access, Row, WriteError};
 use js_sys::{Array, Function};
-use model::{Content, Home, Kind, NodeId, Op, Order, Part, Place, State};
-use platform_web::Session;
+use model::{Content, Home, Kind, NodeId, Op, Order, Part, Place, State, WorkField};
+use platform_web::{Session, ShelfSession};
 use sync::Pos;
 use wasm_bindgen::prelude::*;
 
 thread_local! {
     static SESSION: RefCell<Option<Session>> = const { RefCell::new(None) };
+    static SHELF: RefCell<Option<ShelfSession>> = const { RefCell::new(None) };
 }
 
 fn with<T>(run: impl FnOnce(&Session) -> T) -> T {
@@ -150,4 +151,143 @@ pub fn save_now() {
 #[wasm_bindgen]
 pub fn take_over() {
     with(|session| session.update(|work, now| work.take_over(now)));
+}
+
+// --- 本棚 ---
+
+fn shelf<T>(run: impl FnOnce(&ShelfSession) -> T) -> T {
+    SHELF.with_borrow(|shelf| run(shelf.as_ref().expect("先に shelf_open を呼ぶ")))
+}
+
+/// 1970年からのマイクロ秒。
+fn wall() -> u64 {
+    (js_sys::Date::now() * 1000.) as u64
+}
+
+#[wasm_bindgen]
+pub fn shelf_open(worker_url: &str, changed: Function) -> Result<(), String> {
+    let changed = move || {
+        let _ = changed.call0(&JsValue::NULL);
+    };
+    let session = ShelfSession::open_shelf(worker_url, 1, changed);
+    SHELF.set(Some(session.map_err(|error| format!("{error:?}"))?));
+    Ok(())
+}
+
+#[wasm_bindgen]
+pub fn shelf_close() {
+    SHELF.take();
+}
+
+/// `[書けるか, 保存済みか, 知らせること, 読めたか]`
+#[wasm_bindgen]
+pub fn shelf_state() -> Array {
+    shelf(|session| {
+        session.read(|shelf| {
+            let access = match shelf.access() {
+                Access::Opening => "opening",
+                Access::Writing => "writing",
+                Access::HandingOver => "handing-over",
+                Access::ReadOnly => "read-only",
+                Access::TakingOver => "taking-over",
+                Access::Stopped => "stopped",
+            };
+            let problem = shelf.problem().map(|problem| format!("{problem:?}"));
+            Array::of4(
+                &access.into(),
+                &shelf.is_saved().into(),
+                &problem.into(),
+                &shelf.is_loaded().into(),
+            )
+        })
+    })
+}
+
+fn rows(rows: Vec<Row>) -> Array {
+    let rows = rows.into_iter().map(|row| {
+        let row_array = Array::new();
+        row_array.push(&row.name.into());
+        row_array.push(&row.title.into());
+        row_array.push(&row.count.map(|count| count as f64).into());
+        row_array.push(&(row.changed as f64).into());
+        row_array.push(&row.opened.map(|opened| opened as f64).into());
+        row_array.push(&row.missing.into());
+        row_array
+    });
+    rows.collect()
+}
+
+/// `[名前, 題名, 字数, 最後に書いた時刻, 最後に開いた時刻, 端末に無いか]` の並び。
+#[wasm_bindgen]
+pub fn shelf_rows() -> Array {
+    shelf(|session| session.read(|shelf| rows(shelf.rows())))
+}
+
+#[wasm_bindgen]
+pub fn shelf_trash_rows() -> Array {
+    shelf(|session| session.read(|shelf| rows(shelf.trash_rows())))
+}
+
+/// 開いている作品を、本棚に写す。写せなければ `false`。
+#[wasm_bindgen]
+pub fn shelf_mirror(name: &str, wrote: bool, force: bool) -> bool {
+    with(|work| {
+        shelf(|session| {
+            work.read(|work| {
+                session.update(|shelf, now| shelf.mirror(name, work, wrote, force, now, wall()))
+            })
+        })
+    })
+}
+
+#[wasm_bindgen]
+pub fn shelf_create() -> String {
+    shelf(|session| session.update(|shelf, _| shelf.create()))
+}
+
+#[wasm_bindgen]
+pub fn shelf_opened(name: &str) {
+    shelf(|session| session.update(|shelf, now| shelf.opened(name, wall(), now)));
+}
+
+#[wasm_bindgen]
+pub fn shelf_reconcile() {
+    shelf(|session| session.update(|shelf, now| shelf.reconcile(now)));
+}
+
+/// `"ok"` か、できなかった理由。
+fn done(result: Result<(), app::ShelfError>) -> String {
+    result.map_or_else(|error| format!("{error:?}"), |()| "ok".to_owned())
+}
+
+#[wasm_bindgen]
+pub fn shelf_trash(name: &str) -> String {
+    shelf(|session| done(session.update(|shelf, now| shelf.trash(name, now))))
+}
+
+#[wasm_bindgen]
+pub fn shelf_restore(name: &str) -> String {
+    shelf(|session| done(session.update(|shelf, now| shelf.restore(name, now))))
+}
+
+#[wasm_bindgen]
+pub fn shelf_erase(name: &str) -> String {
+    shelf(|session| done(session.update(|shelf, now| shelf.erase(name, now))))
+}
+
+/// `[名前, 結果]` の並び。受け取ると空になる。
+#[wasm_bindgen]
+pub fn shelf_outcomes() -> Array {
+    let outcomes = shelf(|session| session.update(|shelf, _| shelf.take_outcomes()));
+    let outcomes = outcomes
+        .into_iter()
+        .map(|(name, outcome)| Array::of2(&name.into(), &format!("{outcome:?}").into()));
+    outcomes.collect()
+}
+
+/// 開いている作品の題名を変える。書けなければ `false`。
+#[wasm_bindgen]
+pub fn set_title(title: &str) -> bool {
+    let op = Op::Work(WorkField::Title(title.to_owned()));
+    with(|session| session.update(|work, now| work.push(op, now))).is_ok()
 }
