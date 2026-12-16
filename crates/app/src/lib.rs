@@ -9,7 +9,7 @@ mod tree;
 mod work;
 
 pub use find::{
-    Around, Found, FoundKind, ReplaceError, Replaced, Restored, Scope, Undo, around, find, replace,
+    Around, Found, FoundKind, ReplaceError, Replaced, Scope, Undo, Undone, around, find, replace,
 };
 pub use schedule::{ANSWER, IDLE, LONGEST, RETRY, TAKE_OVER};
 pub use storage::{Event, Storage, StorageError};

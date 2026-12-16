@@ -8,9 +8,11 @@ use std::{
     ops::Range,
 };
 
-use model::{Content, Home, Kind, MarkKind, NodeId, ParaId, Part, State, Version};
+use model::{Content, Home, MarkKind, NodeId, ParaId, Part, State, Version};
 use sync::{Author, Error};
 use unicode_segmentation::UnicodeSegmentation;
+
+use crate::tree_rows;
 
 /// 探す範囲。どちらも、読む順に探す。ゴミ箱の節は見ない。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -46,41 +48,16 @@ pub struct Found {
     pub locked: bool,
 }
 
-/// 読む順の、本文を持つ節。
+/// 探す節を、読む順に並べる。
 fn reading_order(state: &State, scope: &Scope) -> Vec<NodeId> {
-    let mut children: BTreeMap<Option<NodeId>, Vec<_>> = BTreeMap::new();
-    for (id, node) in &state.nodes {
-        if matches!(node.kind, Kind::Item(_)) || state.is_trashed(*id) {
-            continue;
+    let nodes = tree_rows(state).into_iter().map(|row| row.node);
+    match scope {
+        Scope::All => nodes.collect(),
+        Scope::Nodes(wanted) => {
+            let wanted: BTreeSet<_> = wanted.iter().collect();
+            nodes.filter(|node| wanted.contains(node)).collect()
         }
-        children
-            .entry(node.parent)
-            .or_default()
-            .push((&node.order, *id));
     }
-    for list in children.values_mut() {
-        list.sort();
-    }
-    let wanted: Option<BTreeSet<_>> = match scope {
-        Scope::All => None,
-        Scope::Nodes(nodes) => Some(nodes.iter().copied().collect()),
-    };
-    let mut out = Vec::new();
-    let mut stack: Vec<_> = children
-        .get(&None)
-        .into_iter()
-        .flatten()
-        .rev()
-        .map(|(_, id)| *id)
-        .collect();
-    while let Some(id) = stack.pop() {
-        if wanted.as_ref().is_none_or(|set| set.contains(&id)) {
-            out.push(id);
-        }
-        let below = children.get(&Some(id)).into_iter().flatten();
-        stack.extend(below.rev().map(|(_, id)| *id));
-    }
-    out
 }
 
 /// `word` が当たる所を、読む順に返す。
@@ -188,11 +165,11 @@ pub enum ReplaceError {
 /// 置き換えた段落の、戻すための記録。
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Undo {
-    paragraphs: Vec<Undone>,
+    paragraphs: Vec<Step>,
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
-struct Undone {
+struct Step {
     para: ParaId,
     /// 替える前の中身
     before: Content,
@@ -213,23 +190,22 @@ impl Undo {
     /// 替えたあとの版のままの段落を、替える前の中身に書き戻す。
     ///
     /// そのあとで書き直された段落は触らない。
-    pub fn apply(self, author: &mut impl Author) -> Restored {
-        let mut done = Restored::default();
-        for undone in self.paragraphs {
+    pub fn apply(self, author: &mut impl Author) -> Undone {
+        let mut done = Undone::default();
+        for step in self.paragraphs {
             // 続けて書くと、段落の版は変わらないことがある。中身でも確かめる
-            let view = author.view().paragraph(undone.para);
+            let view = author.view().paragraph(step.para);
             let shown = view.and_then(|p| p.main.as_ref());
-            if shown.is_none_or(|main| *main.content.without_anchors() != undone.now) {
+            if shown.is_none_or(|main| *main.content.without_anchors() != step.now) {
                 done.changed += 1;
                 continue;
             }
-            let hunks: Vec<_> = undone
+            let hunks: Vec<_> = step
                 .hunks
                 .iter()
                 .map(|(range, text)| (range.clone(), text.as_str()))
                 .collect();
-            let result =
-                sync::rewrite_by(author, undone.para, undone.after, &hunks, &undone.before);
+            let result = sync::rewrite_by(author, step.para, step.after, &hunks, &step.before);
             match result {
                 Ok(_) => done.restored += 1,
                 Err(Error::Stale | Error::Locked) => done.changed += 1,
@@ -242,7 +218,7 @@ impl Undo {
 
 /// 戻した結果。段落の数。
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct Restored {
+pub struct Undone {
     pub restored: usize,
     /// 置き換えたあとに書き直されたか、ロックされたので、触らなかった
     pub changed: usize,
@@ -302,7 +278,7 @@ enum Outcome {
     Done {
         done: (usize, usize, usize),
         bad: usize,
-        undo: Option<Undone>,
+        undo: Option<Step>,
     },
     Stale,
     Locked,
@@ -425,7 +401,7 @@ fn replace_in(author: &mut impl Author, para: ParaId, items: &[&Found], with: &s
             }
             let now = after.without_anchors().into_owned();
             let changed = *before.without_anchors() != now;
-            let undo = changed.then_some(Undone {
+            let undo = changed.then_some(Step {
                 para,
                 before: (*before).clone(),
                 now,
