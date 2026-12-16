@@ -2,11 +2,15 @@
 //!
 //! 今は、1つの作品を開く・書く・保存するだけ。時計とファイルには触らず、時刻は呼ぶ側が渡す。
 
+mod find;
 mod schedule;
 mod storage;
 mod tree;
 mod work;
 
+pub use find::{
+    Around, Found, FoundKind, ReplaceError, Replaced, Scope, Undo, Undone, around, find, replace,
+};
 pub use schedule::{ANSWER, IDLE, LONGEST, RETRY, TAKE_OVER};
 pub use storage::{Event, Storage, StorageError};
 pub use tree::{Counts, Created, Restored, TrashRow, TreeRow, trash_rows, tree_rows};
