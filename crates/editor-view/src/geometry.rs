@@ -231,12 +231,21 @@ impl Page {
         )
     }
 
-    /// 字を描く範囲。右の拡大の面は、行の一部しか描かない。
+    /// 描く範囲。右の拡大の面は、行の一部しか描かない。端に来たカーソルが欠けないよう、少し長くする。
     pub fn clip(&self) -> Bounds<Pixels> {
+        self.cut(CARET_WIDTH / 2.)
+    }
+
+    /// 字を描く範囲。次の字のはしが出ないよう、行の一部ちょうどにする。
+    pub fn ink_clip(&self) -> Bounds<Pixels> {
+        self.cut(0.)
+    }
+
+    fn cut(&self, more: f32) -> Bounds<Pixels> {
         match self.window {
             Some(window) => Bounds::new(
                 point(self.bounds.left(), self.bounds.top() + px(self.head)),
-                size(self.bounds.size.width, px(window + 1.)),
+                size(self.bounds.size.width, px(window + more)),
             ),
             None => self.bounds,
         }

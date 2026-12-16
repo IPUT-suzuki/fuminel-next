@@ -114,11 +114,17 @@ impl EditorView {
         let pane = usize::from(!own);
         self.probe.bands[pane] = None;
         self.probe.lines[pane] = None;
+        // 左では、右に写っている所の青い塗りに重なるので、濃くする
+        let band_color = if own {
+            colors.selection
+        } else {
+            colors.accent.opacity(0.35)
+        };
         let selection = self.editor.selection();
         for (start, span) in self.spans_in(visible, selection) {
             let band = page.band(start, span);
             self.probe.bands[pane].get_or_insert(band.center());
-            window.paint_quad(fill(band, colors.selection));
+            window.paint_quad(fill(band, band_color));
         }
         if let Some(marked) = self.editor.marked() {
             for (start, span) in self.spans_in(visible, marked) {
@@ -152,14 +158,19 @@ impl EditorView {
                 if let Some(hash) = &mut ink.hash {
                     (glyph.id, place).hash(hash);
                 }
-                let painted = window.paint_glyph_rotated(
-                    origin,
-                    font_id,
-                    GlyphId(glyph.id),
-                    px(glyph.size * scale),
-                    colors.text,
-                    radians(rotation),
-                );
+                let mask = ContentMask {
+                    bounds: page.ink_clip(),
+                };
+                let painted = window.with_content_mask(Some(mask), |window| {
+                    window.paint_glyph_rotated(
+                        origin,
+                        font_id,
+                        GlyphId(glyph.id),
+                        px(glyph.size * scale),
+                        colors.text,
+                        radians(rotation),
+                    )
+                });
                 if let Err(error) = painted {
                     log::error!("文字を描けません：{error:#}");
                 }
