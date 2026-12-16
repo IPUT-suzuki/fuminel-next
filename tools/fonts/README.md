@@ -1,14 +1,17 @@
 # フォントを分ける道具
 
-Noto Serif JP を、先に読む分（核）と、後から読む分（部品16個）に分ける。できたファイルは `assets/fonts/noto-serif-jp/split/` にあり、`crates/fonts` が使う。分け方の理由は #22 と #38。
+Noto Serif JP を、先に読む分（核）と、後から読む分（部品41個）に分ける。できたファイルは `assets/fonts/noto-serif-jp/split/` にあり、`crates/fonts` が使う。分け方の理由は #22 と #38。
+
+元の書体は、公式の全部入り `NotoSerifCJKjp-Regular.otf`（notofonts/noto-cjk の `Serif2.003`）から、ハングルを除いて作る（`source.py`、#105）。「𰻞」「龘」のような珍しい漢字も出る。
 
 ## 使い方
 
 ```sh
 cd tools/fonts
 uv venv .venv && uv pip install --python .venv/bin/python -r requirements.txt   # 初回だけ
-.venv/bin/python split.py                   # 分けたフォントを作り直す（約30秒）
-.venv/bin/python -m unittest -v test_split  # 分けたフォントが元と同じ輪郭と表を持つか、作り直し忘れが無いか（約1分）
+.venv/bin/python source.py                  # 元の書体 NotoSerifJP-Regular.otf を作り直す（公式の24MB を .cache/ に取る。約30秒）
+.venv/bin/python split.py                   # 分けたフォントを作り直す（約2分）
+.venv/bin/python -m unittest -v test_split  # 元の書体と分けたフォントが、輪郭と表を持つか、作り直し忘れが無いか（約3分）
 .venv/bin/python corpus.py                  # 青空文庫の作品を corpus/ に取り、frequency.txt を作り直す
 .venv/bin/python measure.py                 # 大きさと、作品を開いたときに読む量（先に corpus.py）
 ```
@@ -17,7 +20,7 @@ Docker でも同じバイト列ができる。
 
 ```sh
 docker run --rm -v "$PWD/../..:/src" -w /src/tools/fonts python:3.13-slim \
-  sh -c 'pip install -q -r requirements.txt && python split.py'
+  sh -c 'pip install -q -r requirements.txt && python source.py && python split.py'
 ```
 
 画面の文言のフォント（`assets/fonts/noto-sans-jp-ui/`）は `.venv/bin/python ui.py` で作る。文言に使う字だけを Noto Sans JP から抜く。字が足りないと `cargo test -p ui` が失敗するので、そのときに作り直す。
@@ -30,7 +33,15 @@ docker run --rm -v "$PWD/../..:/src" -w /src/tools/fonts python:3.13-slim \
 - `cargo test` と CI が、配るものと同じファイルで、組版が変わらないことを確かめられる
 - fonttools の版が変わって中身が1バイトでも変わると、利用者の端末に残したフォントを読み直させることになる
 
-引き換えに、分け方を変えるたびにリポジトリが最大で約7MB 増える。
+引き換えに、分け方を変えるたびに、リポジトリに約21MB が加わる（元の書体も変えると、さらに約13MB）。公式の24MB のファイルは入れない。
+
+## 元の書体（source.py）
+
+- 公式のファイルは SHA-256 を確かめてから使う。ハングル（U+1100–11FF、A960–A97F、AC00–D7FF）は除く。互換字母（U+3131–318E）は、#105 より前の書体が持っていたので残す
+- 組版で使う置き換え（`split.FEATURES`）と字の詰め（GPOS）だけを残す。異体字を選ぶ置き換え（`aalt`・`jp78` など）は、split.py が使わないので入れない
+- 中国と韓国の字形に替える決まり（`locl` の ZHS・ZHT・ZHH・KOR）は、言語ごと除く。言語を指定しない文章で、日本の字形のままになる
+- 異体字の指定（cmap の形式14）は、全部残す。書体名は `Noto Serif JP`
+- 前の書体にあった字は `previous-chars.txt` に書いてある。split.py は、この字を前と同じ並べ方で前の部品（0〜15）に入れ、増えた字だけを後ろの部品（16〜40）に入れる。前と同じにするのは、利用者の端末に残した部品の中身を、なるべく変えないため
 
 ## 出力
 
@@ -39,7 +50,7 @@ docker run --rm -v "$PWD/../..:/src" -w /src/tools/fonts python:3.13-slim \
 | `core-<SHA-256>.otf` | 核の字の輪郭と、全部の字の文字表・幅・縦書きの置き換え（GSUB）・約物の詰め（GPOS）。組版はこれだけでできる |
 | `part-NN-<SHA-256>.otf` | 輪郭だけ。1つの字形は、どれか1つのファイルにだけある |
 | `files.txt` | ファイルの名前。1行目が核、2行目からが部品 |
-| `owner.bin` | 字形番号ごとに1バイト。部品の番号か、255（核）、254（組版で出てこない字形） |
+| `owner.bin` | 字形番号ごとに1バイト。部品の番号（0〜40）か、255（核）、254（組版で出てこない字形） |
 
 名前に中身の SHA-256 が入っているので、中身が変わると名前も変わる。ブラウザは一度読んだものをいつまでも残せて、届いた中身が正しいかも名前で確かめられる。
 
@@ -48,7 +59,7 @@ docker run --rm -v "$PWD/../..:/src" -w /src/tools/fonts python:3.13-slim \
 - 字形番号は分ける前と同じにする（`retain_gids`）。組版が返す字形番号で、どのファイルからでも同じ字形を描ける
 - 核に入れるのは、かな・記号・全角と半角の英数・JIS 第1水準の漢字と、組版が使う「﹅」（傍点）・「◌」。縦書きで替わる字形と「——」のつながった字形は、置き換えの表をたどって入れる
 - 異体字を選ぶための置き換え（`aalt`・`jp78` など）は使わないので、それだけで届く字形は、どのファイルにも入れない。核が約18万B 小さくなった
-- 部品は、使われる回数の多い字、残りの第2水準の漢字、それ以外の順に並べて分ける。第2水準を先にしないと、1万字の場面で読む部品が最大14個になる（先にすると5個）
+- 前の部品（0〜15）は、使われる回数の多い字、残りの第2水準の漢字、それ以外の順に並べて分ける。第2水準を先にしないと、1万字の場面で読む部品が最大14個になる（先にすると5個）
 - 持っていない字形は長さ0にする。1バイトでも置くと、字形の位置の表が圧縮で縮まない
 - 輪郭のヒント（hstem など）は残す。落とすと、gpui の描画が元と1画素ずつ変わる
 - 輪郭の共通部分は展開する。ファイルごとに持つより、展開して圧縮したほうが小さい

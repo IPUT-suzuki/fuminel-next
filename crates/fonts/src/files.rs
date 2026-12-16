@@ -3,10 +3,10 @@ use ttf_parser::Face;
 use crate::FAMILY;
 
 /// 後から読むファイルの数。
-pub const PARTS: usize = 16;
+pub const PARTS: usize = 41;
 
 const FILES: &str = include_str!("../../../assets/fonts/noto-serif-jp/split/files.txt");
-/// 字形番号ごとに1バイト。部品の番号か、255（核）、254（組版で出てこない字形）
+/// 字形番号ごとに1バイト。部品の番号（0〜40）か、255（核）、254（組版で出てこない字形）
 const OWNER: &[u8] = include_bytes!("../../../assets/fonts/noto-serif-jp/split/owner.bin");
 
 /// 字形の輪郭を持つファイル。

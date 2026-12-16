@@ -4,3 +4,4 @@ node_modules/
 /tools/fonts/.venv/
 /tools/fonts/corpus/
 __pycache__/
+/tools/fonts/.cache/
