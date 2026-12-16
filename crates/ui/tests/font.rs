@@ -2,7 +2,8 @@
 
 use std::{collections::BTreeSet, fs, path::Path};
 
-/// `tools/fonts/ui.py` と同じ集め方。コメントを除いたソースの、ASCII でない字。
+/// `tools/fonts/ui.py` と同じ集め方。ソースからコメントと、
+/// ファイルの終わりに置く試験を除いた、ASCII でない字。
 fn characters(folder: &Path, found: &mut BTreeSet<char>) {
     for entry in fs::read_dir(folder).expect("ソースのフォルダを読める") {
         let path = entry.expect("項目を読める").path();
@@ -10,7 +11,8 @@ fn characters(folder: &Path, found: &mut BTreeSet<char>) {
             characters(&path, found);
         } else if path.extension().is_some_and(|extension| extension == "rs") {
             let source = fs::read_to_string(&path).expect("ソースを読める");
-            let code = source.lines().filter_map(|line| line.split("//").next());
+            let shown = source.split("#[cfg(test)]\nmod ").next().unwrap_or_default();
+            let code = shown.lines().filter_map(|line| line.split("//").next());
             found.extend(code.flat_map(str::chars).filter(|char| !char.is_ascii()));
         }
     }

@@ -24,13 +24,13 @@ WEIGHTS = {
 
 
 def characters() -> set[str]:
-    """文言の字。コメントを除いたソースにある、ASCII でない字を集める。"""
+    """文言の字。ソースからコメントと、ファイルの終わりに置く試験を除いて、ASCII でない字を集める。"""
     found = {chr(code) for code in range(0x20, 0x7F)}
     # かなと約物は、文言を直すたびに作り直さなくて済むよう、全部入れる
     found |= {chr(code) for code in [*range(0x3001, 0x3016), *range(0x3041, 0x3097), *range(0x30A1, 0x30FD)]}
     for crate in CRATES:
         for path in sorted((ROOT / "crates" / crate / "src").rglob("*.rs")):
-            for line in path.read_text().splitlines():
+            for line in path.read_text().split("#[cfg(test)]\nmod ")[0].splitlines():
                 found |= {char for char in line.split("//")[0] if ord(char) > 0x7F}
     return found
 
