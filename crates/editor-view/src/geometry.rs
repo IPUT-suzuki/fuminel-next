@@ -24,8 +24,10 @@ const SPLIT_MARGIN: f32 = 8.;
 pub(crate) const DIVIDER: f32 = 1.;
 /// 右の拡大の面で、カーソルが端から何字より内側なら動かさないか
 const KEEP_INSIDE: f32 = 2.;
-/// カーソルを動かしたあと、面の上から何分の1の所に置くか
-const PLACE_AT: f32 = 3.;
+/// 打ったり動かしたりしたあと、カーソルを置く所。右の拡大の面の、行に沿う長さの何割か（真ん中）
+const INLINE_AT: f32 = 0.5;
+/// 同じく、行の進む向きで、右の端から面の幅の何割か。真ん中より少し左に置く
+const BLOCK_AT: f32 = 0.55;
 
 /// 本文を置く面。
 ///
@@ -314,6 +316,11 @@ impl Page {
         ((self.block_extent() - self.before - self.after) / self.scale).max(self.font_size)
     }
 
+    /// カーソルのある行を、表示の先頭からどれだけの所に置くか。行の真ん中が、面の右の端から `BLOCK_AT` に来る。
+    pub fn caret_block(&self) -> f32 {
+        (BLOCK_AT * self.block_extent() - self.margin() - self.pitch() / 2.).max(0.)
+    }
+
     /// 面の端まで見えている、本文の範囲。表示の先頭より前は負になる。
     pub fn visible(&self) -> (f32, f32) {
         (
@@ -484,19 +491,43 @@ impl Page {
     }
 }
 
+/// 右の拡大の面で、カーソルをどう見せるかの決まり。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Follow {
+    /// 決まった所（真ん中）に置く。文が変わったときと、キーでカーソルを動かしたとき
+    Center,
+    /// 面の端から2字より内側なら動かさない。本文を押したときは、指の下の字が逃げないように
+    Edge,
+}
+
+impl Follow {
+    /// 2つの頼みが重なったら、置き直すほうが勝つ。
+    pub fn merge(self, other: Self) -> Self {
+        if self == Self::Center || other == Self::Center {
+            Self::Center
+        } else {
+            Self::Edge
+        }
+    }
+}
+
 /// 右の拡大の面で、カーソル（行の中の位置 `caret`）が見えるように、行に沿う位置 `shift` を決める。
 ///
-/// 面の端から2字より内側なら動かさない。外に出たら、上から3分の1の所に来るよう1度だけ動かす。
-/// 行のはじめから収まるなら 0 にし、行のおわり（`longest`）より先にはずらさない。字の大きさの倍数にそろえる。
-pub(crate) fn follow(shift: f32, caret: f32, window: f32, font_size: f32, longest: f32) -> f32 {
+/// `Center` は、カーソルを面の真ん中に置く。`Edge` は、面の端から2字より内側なら動かさず、外に出たら真ん中へ動かす。
+/// どちらも、行のはじめより前と、行のおわり（`longest`）より先にはずらさない。字の大きさの倍数にそろえる。
+pub(crate) fn follow(
+    rule: Follow,
+    shift: f32,
+    caret: f32,
+    window: f32,
+    font_size: f32,
+    longest: f32,
+) -> f32 {
     let inner = KEEP_INSIDE * font_size;
-    if caret >= shift + inner && caret <= shift + window - inner {
+    if rule == Follow::Edge && caret >= shift + inner && caret <= shift + window - inner {
         return shift;
     }
-    if caret <= window - inner {
-        return 0.;
-    }
-    let want = ((caret - window / PLACE_AT) / font_size).round() * font_size;
+    let want = ((caret - window * INLINE_AT) / font_size).round() * font_size;
     want.clamp(0., longest)
 }
 
@@ -765,19 +796,19 @@ mod tests {
     }
 
     #[test]
-    fn the_zoomed_page_moves_only_when_the_caret_leaves_the_middle() {
+    fn edge_rule_moves_the_zoomed_page_only_when_the_caret_leaves_the_middle() {
         let (window, size, longest) = (360., 18., 360.);
-        let at = |shift, caret| follow(shift, caret, window, size, longest);
+        let at = |shift, caret| follow(Follow::Edge, shift, caret, window, size, longest);
         // 内側なら動かさない
         for caret in [36., 100., 324.] {
             assert_eq!(at(0., caret), 0.);
         }
         assert_eq!(at(72., 108.), 72.);
         assert_eq!(at(72., 396.), 72.);
-        // 端から2字より外なら、上から3分の1に置く
+        // 端から2字より外なら、真ん中に置く
         let moved = at(0., 330.);
         assert_eq!(moved % size, 0.);
-        assert!((330. - moved - window / 3.).abs() <= size / 2., "{moved}");
+        assert!((330. - moved - window / 2.).abs() <= size / 2., "{moved}");
         // 行のはじめから収まるなら 0 に戻る
         assert_eq!(at(72., 0.), 0.);
         assert_eq!(at(72., 60.), 0.);
@@ -787,20 +818,50 @@ mod tests {
     }
 
     #[test]
-    fn typing_along_a_line_moves_the_zoomed_page_a_few_times() {
+    fn center_rule_keeps_the_caret_in_the_middle_except_near_the_ends() {
         let (window, size, longest) = (342., 18., 36. * 18. + 18. - 342.);
+        let at = |shift, caret| follow(Follow::Center, shift, caret, window, size, longest);
+        // 行のはじめの近くでは動かさず、上から打ち始める
+        assert_eq!(at(0., 0.), 0.);
+        assert_eq!(at(0., window / 2. - size), 0.);
+        // 真ん中まで来たら、1字ずつ動く
         let mut shift = 0.;
         let mut moves = 0;
         for column in 0..=37 {
             let caret = column as f32 * size;
-            let next = follow(shift, caret, window, size, longest);
+            let next = at(shift, caret);
             assert!(caret >= next && caret <= next + window, "{column}");
+            if (next - shift).abs() > 0. && next < longest {
+                assert_eq!(next - shift, size, "{column}");
+                assert!((caret - next - window / 2.).abs() <= size / 2., "{column}");
+            }
             moves += usize::from(next != shift);
             shift = next;
         }
-        assert!(moves <= 3, "{moves}");
+        // 行のおわりに近づくと止まり、カーソルが下へ進む
+        assert_eq!(shift, longest);
+        assert!(moves > 3, "{moves}");
+        // 動かしたくないときの `Edge` と違い、内側でも真ん中へ寄る
+        assert_ne!(at(0., 250.), 0.);
+        // 短い行は動かない
+        assert_eq!(at(0., 5. * size), 0.);
         // 次の行のはじめに戻ると 0 になる
-        assert_eq!(follow(shift, 0., window, size, longest), 0.);
+        assert_eq!(at(shift, 0.), 0.);
+    }
+
+    #[test]
+    fn the_caret_line_sits_a_little_left_of_the_middle() {
+        let split = Split::new(
+            Bounds::new(point(px(0.), px(0.)), size(px(390.), px(420.))),
+            300.,
+            18.,
+            true,
+            0.,
+        );
+        let hold = split.hold;
+        let at = hold.caret_block() + hold.margin() + hold.pitch() / 2.;
+        let width = hold.block_extent();
+        assert!((at / width - BLOCK_AT).abs() < 0.01, "{at} {width}");
     }
 
     #[test]

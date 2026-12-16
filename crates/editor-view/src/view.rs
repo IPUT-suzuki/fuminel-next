@@ -9,7 +9,7 @@ use web_time::Instant;
 
 use crate::{
     bar::Bar,
-    geometry::{Page, Split, follow},
+    geometry::{Follow, Page, Split, follow},
     menu::Menu,
     tools::Tools,
     words,
@@ -92,6 +92,8 @@ pub struct Probe {
     pub paints: u32,
     /// 右の拡大の面を、行に沿って動かした回数
     pub shifts: u32,
+    /// 今描いた絵が、位置が決まったあとの所へ寄せている途中のもの
+    pub gliding: bool,
     pub glyphs: usize,
     /// 描いた字形のうち、字形番号0（四角）のもの。文字表に無い字
     pub notdef: usize,
@@ -107,6 +109,55 @@ pub struct Probe {
     pub(crate) marked: Option<Point<Pixels>>,
     pub(crate) tools: Option<Point<Pixels>>,
     pub(crate) bar: Option<Bounds<Pixels>>,
+}
+
+/// カーソルの位置が変わったとき、前に見えていた所から今の所へ寄せる動き。
+///
+/// `block` と `inline` は、動き始めの、今の位置からのずれ（本文の長さ）。時間とともに 0 へ寄る。
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Glide {
+    block: f32,
+    inline: f32,
+    since: Instant,
+}
+
+/// 動きの長さ（ミリ秒）
+const GLIDE_MS: f64 = 120.;
+
+impl Glide {
+    /// いまの、ずれの残り（0 から 1 の割合をかけたもの）。
+    fn left(&self) -> Option<(f32, f32)> {
+        let t = (milliseconds(self.since) / GLIDE_MS).min(1.) as f32;
+        if t >= 1. {
+            return None;
+        }
+        let rest = (1. - t).powi(3);
+        Some((self.block * rest, self.inline * rest))
+    }
+}
+
+/// 端末の設定が「動きを減らす」か。
+#[cfg(target_family = "wasm")]
+fn reduced_motion() -> bool {
+    use js_sys::{Function, Reflect};
+    use wasm_bindgen::JsCast as _;
+    let global = js_sys::global();
+    let ask = Reflect::get(&global, &"matchMedia".into())
+        .ok()
+        .and_then(|found| found.dyn_into::<Function>().ok());
+    let Some(ask) = ask else {
+        return false;
+    };
+    ask.call1(&global, &"(prefers-reduced-motion: reduce)".into())
+        .ok()
+        .and_then(|found| Reflect::get(&found, &"matches".into()).ok())
+        .and_then(|matches| matches.as_bool())
+        .unwrap_or(false)
+}
+
+#[cfg(not(target_family = "wasm"))]
+fn reduced_motion() -> bool {
+    false
 }
 
 pub struct EditorView {
@@ -135,8 +186,10 @@ pub struct EditorView {
     /// なぞって送った、まだ字の大きさに満たない長さ
     carry: f32,
     pub(crate) font: Option<FontId>,
-    /// 次に描くとき、カーソルを見える位置へ動かす
-    reveal: bool,
+    /// 次に描くとき、カーソルを見える位置へ、どの決まりで動かすか
+    reveal: Option<Follow>,
+    /// 位置が決まったあと、描くときだけ前の位置から寄せている動き
+    glide: Option<Glide>,
     /// 直前の操作で飾りが変わった所。次に描くとき、カーソルの代わりにここを見せる
     changed_mark: Option<Pos>,
     /// ブラウザで変換が続いている。打鍵は変換のもので、操作にしない
@@ -231,7 +284,8 @@ impl EditorView {
             shift: 0.,
             carry: 0.,
             font: None,
-            reveal: false,
+            reveal: None,
+            glide: None,
             changed_mark: None,
             converting: false,
             taken: None,
@@ -291,7 +345,7 @@ impl EditorView {
         {
             self.click(page.bounds.center(), false);
         }
-        self.reveal = true;
+        self.want(Follow::Edge);
         window.notify_text_input_changed(&self.focus);
         window.notify_text_selection_changed(&self.focus);
         cx.notify();
@@ -557,7 +611,7 @@ impl EditorView {
             report(self.editor.caret());
             self.probe.handle = milliseconds(edited);
         }
-        self.reveal = true;
+        self.want(Follow::Center);
         self.tools.close();
         self.drop_bar();
         window.notify_text_input_changed(&self.focus);
@@ -566,14 +620,26 @@ impl EditorView {
         cx.notify();
     }
 
+    /// カーソルが動いた。決まった所に置く。本文を押して動いたときは [`Self::touched`]。
     pub(crate) fn moved(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.reveal = true;
+        self.want(Follow::Center);
         self.changed_mark = None;
         self.taken = None;
         self.tools.close();
         window.notify_text_selection_changed(&self.focus);
         window.invalidate_character_coordinates();
         cx.notify();
+    }
+
+    /// 本文を押す・長押し・なぞって選ぶで、カーソルが動いた。指の下の字が逃げないよう、見えている限り動かさない。
+    pub(crate) fn touched(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.moved(window, cx);
+        self.reveal = Some(Follow::Edge);
+    }
+
+    /// 次に描くとき、カーソルを見せる頼み。置き直す頼みが1つでもあれば、それに従う。
+    fn want(&mut self, rule: Follow) {
+        self.reveal = Some(self.reveal.map_or(rule, |old| old.merge(rule)));
     }
 
     // --- 操作 ---
@@ -684,13 +750,13 @@ impl EditorView {
     pub(crate) fn select_all(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editor.select_all();
         self.moved(window, cx);
-        self.reveal = false;
+        self.reveal = None;
     }
 
     pub(crate) fn unselect(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let head = self.editor.head();
         self.editor.select(head..head);
-        self.moved(window, cx);
+        self.touched(window, cx);
     }
 
     fn selected_text(&self) -> Option<String> {
@@ -770,12 +836,12 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus, cx);
+        self.land();
         if self.reading {
             // 軽く押したときだけここに来る（なぞって送る、勢いを止める、長押しは来ない）。
             // 縦書きのうちに文の位置に直してから、画面の側が向きを替える
             self.click(event.position, false);
-            self.reveal = true;
-            self.moved(window, cx);
+            self.touched(window, cx);
             cx.emit(EditorEvent::WriteHere);
             return;
         }
@@ -807,7 +873,7 @@ impl EditorView {
                 self.dragging = Some(event.position);
             }
         }
-        self.moved(window, cx);
+        self.touched(window, cx);
     }
 
     /// 指を長く置いたら、その単語を選ぶ。動かすと選ぶ範囲が伸びる。
@@ -824,7 +890,7 @@ impl EditorView {
                 self.confirm(window, cx);
                 self.click(event.start_position, false);
                 self.select_word();
-                self.moved(window, cx);
+                self.touched(window, cx);
             }
             gpui::TouchPhase::Moved => {
                 self.dragging = Some(event.position);
@@ -877,9 +943,11 @@ impl EditorView {
             y: position.y.clamp(page.bounds.top(), page.bounds.bottom()),
         };
         self.click(inside, true);
-        self.moved(window, cx);
+        self.touched(window, cx);
         // 端の行は、はみ出している間は自分で送る
-        self.reveal = outside == 0.;
+        if outside != 0. {
+            self.reveal = None;
+        }
     }
 
     pub(crate) fn on_scroll(
@@ -904,6 +972,7 @@ impl EditorView {
             (true, ScrollSource::Pointer) => x - y,
         };
         // 分けているときは、指を置いた側の動きにする。左は縮めた分だけ多く送り、右は縦にも動かす
+        self.land();
         let left = self.in_pull(event.position);
         let scale = self.pull.filter(|_| left).map_or(1., |pull| pull.scale());
         let block = block / scale;
@@ -924,23 +993,49 @@ impl EditorView {
     // --- 画面の位置 ---
 
     /// 今の面で、頼まれていた送りと、カーソルへの移動を済ませる。
+    ///
+    /// 位置はここですぐに決める。描くときだけ、前に見えていた所から [`Glide`] で寄せる。
     pub(crate) fn settle(&mut self) {
         self.follow_bar();
-        if let Some(page) = self.page.filter(|_| self.reveal) {
-            self.reveal = false;
-            let moved_mark = self.changed_mark.take();
-            report(match moved_mark {
-                Some(place) => self.editor.reveal(place, page.text_extent()),
-                None => self.editor.reveal_caret(page.text_extent()),
-            });
-            if moved_mark.is_none() {
-                self.keep_in_sight(page);
-            }
+        let Some(page) = self.page else {
+            return;
+        };
+        let Some(rule) = self.reveal.take() else {
+            return;
+        };
+        let moved_mark = self.changed_mark.take();
+        // 動かす前に、カーソルの行がどこに見えていたか。見えていなければ、寄せずに飛ぶ
+        let before = if self.pull_base.is_some() {
+            self.caret_block().map(|block| (block, self.shift))
+        } else {
+            None
+        };
+        match moved_mark {
+            Some(place) => report(self.editor.reveal(place, page.text_extent())),
+            None => self.place_caret(page, rule),
+        };
+        if moved_mark.is_none() {
+            self.keep_in_sight(page, rule);
+        }
+        if let Some((block, shift)) = before {
+            let now = self.caret_block().unwrap_or(block);
+            self.glide_from(now - block, shift - self.shift);
+        }
+    }
+
+    /// カーソルの行を、行の進む向きで見える所へ動かす。
+    ///
+    /// 分けているときの `Center` は、決まった所に置く。それ以外は、見えていなければ見える所まで動かす。
+    fn place_caret(&mut self, page: Page, rule: Follow) -> Option<()> {
+        if rule == Follow::Center && self.pull_base.is_some() {
+            report(self.editor.hold_caret(page.caret_block()))
+        } else {
+            report(self.editor.reveal_caret(page.text_extent()))
         }
     }
 
     /// 右の拡大の面を、カーソルが見える所へ、行に沿って動かす。
-    fn keep_in_sight(&mut self, page: Page) {
+    fn keep_in_sight(&mut self, page: Page, rule: Follow) {
         if self.pull_base.is_none() {
             return;
         }
@@ -948,6 +1043,7 @@ impl EditorView {
             return;
         };
         let next = follow(
+            rule,
             self.shift,
             caret.start,
             page.window(),
@@ -959,6 +1055,49 @@ impl EditorView {
             self.carry = 0.;
             self.page = Some(page.slid(next));
             self.probe.shifts += 1;
+        }
+    }
+
+    /// 位置が `block`・`inline` だけ動いた。見えていた所から今の所へ寄せる。寄せている途中なら、今見えている所から続ける。
+    fn glide_from(&mut self, block: f32, inline: f32) {
+        let same = block == 0. && inline == 0.;
+        if same || self.pull_base.is_none() || reduced_motion() {
+            return;
+        }
+        // 今見えている所は、前の動きの途中にある。そこからのずれにする
+        let (rest_block, rest_inline) = self
+            .glide
+            .and_then(|glide| glide.left())
+            .unwrap_or((0., 0.));
+        self.glide = Some(Glide {
+            block: block + rest_block,
+            inline: inline + rest_inline,
+            since: Instant::now(),
+        });
+    }
+
+    /// いま描く面。位置が決まったあとの面を、寄せている間だけ、前の位置のほうへずらす。
+    /// 寄せ終えたら動きを捨てる。
+    pub(crate) fn shown_page(&mut self) -> Option<(Page, bool)> {
+        let page = self.page?;
+        let Some(glide) = self.glide else {
+            return Some((page, false));
+        };
+        match glide.left() {
+            Some((block, inline)) => Some((page.moved_to(block).slid(page.along() + inline), true)),
+            None => {
+                self.glide = None;
+                Some((page, false))
+            }
+        }
+    }
+
+    /// 寄せている動きを止めて、決まった位置にする。押した所を、決まったあとの位置で調べるとき。
+    fn land(&mut self) {
+        if self.glide.take().is_some()
+            && let Some(page) = self.page
+        {
+            self.pull_view(&page);
         }
     }
 
@@ -979,6 +1118,7 @@ impl EditorView {
         }
         self.shift = next;
         self.page = Some(page.slid(next));
+        self.glide = None;
         true
     }
 
@@ -1012,7 +1152,13 @@ impl EditorView {
         let started = Instant::now();
         let held = self.caret_block();
         // 分けている間は、カーソルがいつも右の面の中にあるようにする
-        self.reveal |= self.page.is_none() || held.is_some() || pull.is_some();
+        // 初めて置くときは決まった所へ。大きさだけが変わったときは、見えていれば動かさない
+        if self.page.is_none() {
+            self.want(Follow::Center);
+        } else if held.is_some() || pull.is_some() {
+            self.want(Follow::Edge);
+        }
+        self.glide = None;
         self.page = Some(page);
         self.pull_base = pull;
         self.pull = self.pull.filter(|_| pull.is_some());
@@ -1025,6 +1171,8 @@ impl EditorView {
             report(self.editor.hold_caret(block));
         }
         self.settle();
+        // 面の大きさが変わったときは、動きを付けない
+        self.glide = None;
         self.probe.fit = milliseconds(started);
         true
     }
@@ -1074,8 +1222,8 @@ impl EditorView {
 
     /// 左の引きの面と、そこに見えている段落。右に写っている所が真ん中に来る。
     /// 作品の始めでは、始めの行を右端に着ける。
-    pub(crate) fn pull_view(&mut self) -> Option<(Page, Vec<(usize, f32)>)> {
-        let (right, base) = (self.page?, self.pull_base?);
+    pub(crate) fn pull_view(&mut self, right: &Page) -> Option<(Page, Vec<(usize, f32)>)> {
+        let base = self.pull_base?;
         let (from, to) = right.blocks();
         let mut page = base.moved_to(base.centering((from + to) / 2.));
         let mut visible = self.visible_in(&page);
@@ -1207,6 +1355,7 @@ impl EditorView {
         set("shift", self.shift.into());
         set("position", f64::from(self.editor.position().0));
         set("shifts", self.probe.shifts.into());
+        set("gliding", self.probe.gliding.into());
         if let (Some(hold), Some(pull)) = (self.page, self.pull) {
             let mut area = |key: &str, bounds: Bounds<Pixels>| {
                 for (name, value) in [
