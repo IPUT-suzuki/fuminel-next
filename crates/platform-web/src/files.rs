@@ -8,7 +8,7 @@ use wasm_bindgen::{JsCast, JsValue};
 use wasm_bindgen_futures::JsFuture;
 use web_sys::{
     File, FileSystemDirectoryHandle, FileSystemFileHandle, FileSystemGetDirectoryOptions,
-    FileSystemGetFileOptions,
+    FileSystemGetFileOptions, FileSystemHandle, FileSystemHandleKind,
 };
 
 use crate::{
@@ -51,6 +51,24 @@ pub async fn find_directory(path: &[&str]) -> Result<Option<FileSystemDirectoryH
         };
     }
     Ok(Some(directory))
+}
+
+/// フォルダの中の、フォルダの名前を並べる。ファイルは入れない。
+pub async fn directory_names(
+    directory: &FileSystemDirectoryHandle,
+) -> Result<Vec<String>, JsValue> {
+    let entries = directory.values();
+    let mut names = Vec::new();
+    loop {
+        let next: js_sys::IteratorNext = JsFuture::from(entries.next()?).await?.unchecked_into();
+        if next.done() {
+            return Ok(names);
+        }
+        let entry: FileSystemHandle = next.value().unchecked_into();
+        if entry.kind() == FileSystemHandleKind::Directory {
+            names.push(entry.name());
+        }
+    }
 }
 
 pub async fn make_file(
