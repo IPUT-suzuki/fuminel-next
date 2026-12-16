@@ -1263,14 +1263,18 @@ const flick = async (screen, [x, y], [dx, dy], hold = false) => {
     window.clock = { real, pass, run }
   }, hold)
   const touch = touching(screen)
-  await touch('touchStart', [x, y])
+  const down = touch('touchStart', [x, y])
   for (let i = 1; i <= 10; i++) await touch('touchMove', [x + (dx * i) / 10, y + (dy * i) / 10])
+  await down
   await touch('touchEnd')
 }
+/**
+ * 指で軽く押す。置いた返事を待たずに離す。
+ * 待つと、混んだ機械では 0.5 秒を超えて、長押しになることがある。`drag` と `flick` の最初の動きも同じ。
+ */
 const tap = async (screen, x, y) => {
   const touch = touching(screen)
-  await touch('touchStart', [x, y])
-  await touch('touchEnd')
+  await Promise.all([touch('touchStart', [x, y]), touch('touchEnd')])
   await screen.settle()
 }
 await check('スマホ：押して書く所を決め、長押しで単語を選び、なぞって送る（横書き）', async ({ open }) => {
@@ -2034,11 +2038,12 @@ const within = (x, y, box, slack = 0) =>
 /** 指でゆっくりなぞって、勢いを付けずに離す。 */
 const drag = async (screen, [x, y], [dx, dy]) => {
   const touch = touching(screen)
-  await touch('touchStart', [x, y])
+  const down = touch('touchStart', [x, y])
   for (let i = 1; i <= 12; i++) {
     await touch('touchMove', [x + (dx * i) / 12, y + (dy * i) / 12])
     await wait(16)
   }
+  await down
   await wait(200)
   await touch('touchEnd')
   await screen.settle()
