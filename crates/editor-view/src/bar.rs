@@ -3,9 +3,10 @@
 use std::time::Duration;
 
 use gpui::{
-    Context, InteractiveElement as _, IntoElement, MouseButton, MouseDownEvent, Pixels, Point,
-    StatefulInteractiveElement as _, Styled as _, Task, TouchDragEvent, TouchPhase, Window, div,
-    fill, prelude::FluentBuilder as _, px,
+    Context, Hitbox, HitboxBehavior, InteractiveElement as _, IntoElement, MouseButton,
+    MouseDownEvent, ParentElement as _, Pixels, Point, StatefulInteractiveElement as _,
+    Styled as _, Task, TouchDragEvent, TouchPhase, Window, canvas, div, fill,
+    prelude::FluentBuilder as _, px,
 };
 use tategaki::Outline;
 use web_time::Instant;
@@ -26,6 +27,8 @@ pub(crate) struct Bar {
     busy: Option<Task<()>>,
     /// 押す所を置いてあるか
     placed: bool,
+    /// 置いた押す所。上にメニューなどが重なっていれば、そこでは指でつかめない
+    area: Option<Hitbox>,
 }
 
 /// つかんでいるバー。
@@ -176,13 +179,8 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) {
         if event.phase == TouchPhase::Started {
-            let Some(page) = self.page.filter(|_| self.thumb().is_some()) else {
-                return;
-            };
-            if !page
-                .bar_area(ui::is_narrow(window))
-                .contains(&event.start_position)
-            {
+            let area = self.bar.area.as_ref().filter(|_| self.thumb().is_some());
+            if !area.is_some_and(|area| area.is_hovered_at(event.start_position, window)) {
                 return;
             }
             self.grab(event.start_position, cx);
@@ -209,10 +207,12 @@ impl EditorView {
         self.bar.placed = self.thumb().is_some();
         if !self.bar.placed {
             self.bar.over = false;
+            self.bar.area = None;
             return None;
         }
         let page = self.page?;
         let area = page.bar_area(ui::is_narrow(window));
+        let view = cx.entity();
         Some(
             div()
                 .id("scrollbar")
@@ -237,6 +237,16 @@ impl EditorView {
                         view.grab(event.position, cx);
                         window.invalidate_character_coordinates();
                     }),
+                )
+                .child(
+                    canvas(
+                        move |bounds, window, cx| {
+                            let area = window.insert_hitbox(bounds, HitboxBehavior::Normal);
+                            view.update(cx, |view, _| view.bar.area = Some(area));
+                        },
+                        |_, (), _, _| {},
+                    )
+                    .size_full(),
                 ),
         )
     }

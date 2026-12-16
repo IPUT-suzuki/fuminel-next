@@ -4,10 +4,10 @@ use std::{
 };
 
 use gpui::{
-    Bounds, ContentMask, Context, CursorStyle, ElementInputHandler, FontId, GlyphId,
-    InteractiveElement as _, IntoElement, LongPressEvent, MouseButton, MouseMoveEvent,
-    ParentElement as _, Pixels, Render, Styled as _, TextAlign, TextRun, TouchDragEvent, Window,
-    canvas, div, fill, font, point, px, radians, size,
+    Bounds, ContentMask, Context, CursorStyle, ElementInputHandler, FontId, GlyphId, Hitbox,
+    HitboxBehavior, InteractiveElement as _, IntoElement, LongPressEvent, MouseButton,
+    MouseMoveEvent, ParentElement as _, Render, Styled as _, TextAlign, TextRun, TouchDragEvent,
+    Window, canvas, div, fill, font, point, px, radians, size,
 };
 use tategaki::{Affinity, GlyphKind, Goal};
 use web_time::Instant;
@@ -244,7 +244,10 @@ impl EditorView {
     }
 
     /// ドラッグは面の外に出ても続くので、面の上かどうかを問わずに受ける。
-    fn listen(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
+    ///
+    /// 長押しは、押した所の上に何も重なっていないときだけ受ける。受けないものは、離したときに、上にある
+    /// ものを押したことになる。
+    fn listen(&self, area: Hitbox, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.entity();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
             if !phase.bubble() {
@@ -270,7 +273,7 @@ impl EditorView {
         });
         let view = cx.entity();
         window.on_mouse_event(move |event: &LongPressEvent, phase, window, cx| {
-            if !phase.bubble() || !bounds.contains(&event.start_position) {
+            if !phase.bubble() || !area.is_hovered_at(event.start_position, window) {
                 return;
             }
             if view.read(cx).in_pull(event.start_position) {
@@ -289,8 +292,8 @@ impl Render for EditorView {
         let view = cx.entity();
         let narrow = ui::is_narrow(window);
         let surface = canvas(
-            |_, _, _| (),
-            move |bounds, (), window, cx| {
+            |bounds, window, _| window.insert_hitbox(bounds, HitboxBehavior::Normal),
+            move |bounds, area, window, cx| {
                 let focus = view.read(cx).focus.clone();
                 let input = ElementInputHandler::new(bounds, view.clone());
                 window.handle_input(&focus, input, cx);
@@ -300,7 +303,7 @@ impl Render for EditorView {
                         // 道具の帯とスクロールバーは、前の面で置いてある
                         cx.on_next_frame(window, |_, _, cx| cx.notify());
                     }
-                    view.listen(bounds, window, cx);
+                    view.listen(area, window, cx);
                     view.paint(window, cx);
                     if view.editor.has_rest() {
                         // 長い段落の組み残しは、1コマに少しずつ組む。組み終えたら止まる
