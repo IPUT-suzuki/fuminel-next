@@ -16,11 +16,11 @@ export const summarize = (results) => {
 const results = []
 
 /** parallel.mjs から動いているとき、この試験を引き受けてよいか。 */
-const claim = (name) => {
+const claim = (name, alone) => {
   if (!process.send) return true
   return new Promise((done) => {
     process.once('message', ({ yours }) => done(yours))
-    process.send({ claim: name })
+    process.send({ claim: name, alone })
   })
 }
 
@@ -32,10 +32,13 @@ const within = (running, time) => {
   return Promise.race([running, late]).finally(() => clearTimeout(timer))
 }
 
-/** 試験を1件動かす。引数に渡した文字を名前に含まないものは飛ばす。`run` が返した文は、結果に添える。 */
-export const check = async (name, run) => {
+/**
+ * 試験を1件動かす。引数に渡した文字を名前に含まないものは飛ばす。`run` が返した文は、結果に添える。
+ * 速さを測る試験には `alone` を渡す。parallel.mjs が、ほかの試験が終わってから1件ずつ動かす。
+ */
+export const check = async (name, run, { alone = false } = {}) => {
   if (process.argv[2] && !name.includes(process.argv[2])) return
-  if (!(await claim(name))) return
+  if (!(await claim(name, alone))) return
   const began = Date.now()
   const result = { name, ok: true }
   try {
