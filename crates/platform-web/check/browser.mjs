@@ -65,7 +65,12 @@ export const state = async (page) => {
 }
 
 export const text = (page) => page.evaluate(() => window.app.text())
-export const type = (page, text) => page.evaluate((text) => window.app.type_text(text), text)
+/** 打ってみる。書けないタブなら偽。 */
+export const tryType = (page, text) => page.evaluate((text) => window.app.type_text(text), text)
+/** 打つ。書けなければ失敗にする。気付かずに進むと、打ったつもりで試すことになる。 */
+export const type = async (page, text) => {
+  if (!(await tryType(page, text))) throw new Error(`書けないときに打った：${text}`)
+}
 export const takeOver = (page) => page.evaluate(() => window.app.take_over())
 
 // --- 本棚 ---
@@ -76,6 +81,8 @@ export const openShelf = async (context, url, query = {}) => {
   const nowork = 'work' in query ? {} : { nowork: '1' }
   await page.goto(`${url}/?${new URLSearchParams({ shelf: '1', ...nowork, ...query })}`)
   await page.waitForFunction(() => window.app && window.app.shelf_state()[0] !== 'opening')
+  // 作品は別の裏の処理が開くので、本棚よりあとになることがある
+  if ('work' in query) await ready(page)
   return page
 }
 

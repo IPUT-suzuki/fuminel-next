@@ -22,6 +22,7 @@ import {
   state,
   takeOver,
   text,
+  tryType,
   type,
   untilRows,
   until,
@@ -150,7 +151,7 @@ await check('同時に5つのタブで開いても、書けるのは1つだけ',
     const states = await Promise.all(pages.map(state))
     const access = states.map((state) => state.access).sort()
     assert.deepEqual(access, [...Array(4).fill('read-only'), 'writing'])
-    const typed = await Promise.all(pages.map((page) => type(page, '足')))
+    const typed = await Promise.all(pages.map((page) => tryType(page, '足')))
     assert.equal(typed.filter(Boolean).length, 1, '読むだけのタブは書けない')
     const shown = await Promise.all(pages.map(text))
     assert.equal(shown.filter((text) => text === '始め' + '足'.repeat(round)).length, 4)
@@ -166,13 +167,13 @@ await check('編集を移すと、前のタブが打ったばかりの文まで�
   for (let round = 0; round < 10; round++) {
     const [from, to] = round % 2 ? [pages[1], pages[0]] : pages
     const word = `${round}回目、`
-    assert.ok(await type(from, word))
+    assert.ok(await tryType(from, word))
     whole += word
     await takeOver(to)
     await until(to, 'writing')
     await until(from, 'read-only')
     assert.equal(await text(to), whole)
-    assert.equal(await type(from, '×'), false)
+    assert.equal(await tryType(from, '×'), false)
   }
   await type(pages[0], '終わり')
   await saved(pages[0])
@@ -270,7 +271,7 @@ await check('前のタブが答えなければ、奪わずに知らせ、前の�
   await stuck
   // 止まっている間に溜まった古い頼みでは、手放さない
   for (let count = 0; count < 20; count++) {
-    assert.ok(await type(writer, '後'), '前のタブが書けなくなった')
+    assert.ok(await tryType(writer, '後'), '前のタブが書けなくなった')
     await writer.waitForTimeout(50)
   }
   await saved(writer)
@@ -284,7 +285,7 @@ await check('頼んだタブがすぐに閉じても、前のタブは書き続�
   let whole = ''
   for (let round = 0; round < 40; round++) {
     // 前の回の頼みが遅れて届き、渡している間は断られる。断られた字は、文に入らない
-    while (!(await type(writer, '字'))) await until(writer, 'writing')
+    while (!(await tryType(writer, '字'))) await until(writer, 'writing')
     whole += '字'
     const reader = await open(context, url, { work })
     await writer.evaluate(() => {
@@ -316,7 +317,7 @@ await check('前のタブが保存できなければ、移さずに知らせ、�
   const after = await state(writer)
   assert.equal(after.access, 'writing')
   assert.match(after.problem, /^Save\(/)
-  assert.ok(await type(writer, '末'))
+  assert.ok(await tryType(writer, '末'))
   await fault(0)
   await saved(writer)
   assert.equal((await state(writer)).problem, undefined)
@@ -401,7 +402,7 @@ await chromium('保存の機能が無いページでは、開けないと知ら�
   const { access, problem } = await state(page)
   assert.equal(access, 'stopped')
   assert.match(problem, /^Stopped\(Unsupported\(/)
-  assert.equal(await type(page, '×'), false)
+  assert.equal(await tryType(page, '×'), false)
   return problem
 })
 
@@ -438,7 +439,7 @@ await check('裏の処理が答えなければ知らせ、答えが届いたら�
   await type(page, '待つ間')
   await page.waitForFunction(() => window.app.state()[2])
   assert.deepEqual(await state(page), { access: 'writing', saved: false, problem: 'NoAnswer' })
-  assert.ok(await type(page, 'も書ける'))
+  assert.ok(await tryType(page, 'も書ける'))
   await saved(page)
   assert.equal((await state(page)).problem, undefined)
   await page.reload()
@@ -709,7 +710,7 @@ await alone('別のタブで開いている作品は、完全に消えない。�
   await untilRows(shelf, (rows) => rows.length === 1, { trash: true })
   assert.equal(await text(open), '開いている')
   assert.equal((await state(open)).access, 'writing')
-  assert.ok(await type(open, 'まだ書ける'))
+  assert.ok(await tryType(open, 'まだ書ける'))
   await saved(open)
 
   await open.close()
