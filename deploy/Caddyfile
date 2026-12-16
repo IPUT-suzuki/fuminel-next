@@ -37,4 +37,13 @@
 			precompressed br gzip
 		}
 	}
+
+	# 無いという答えが途中のキャッシュに残ると、版を入れ替えたあとも、新しいファイルを読めない
+	handle_errors {
+		header {
+			Cache-Control no-store
+			-Server
+		}
+		respond "{err.status_code}" {err.status_code}
+	}
 }
