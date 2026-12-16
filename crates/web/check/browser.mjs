@@ -138,7 +138,7 @@ export const launchScaled = async (scale) => {
 
 /** 画面1つ。`url` に `?check` を付けて開く。 */
 export class Screen {
-  static async open(context, url, init) {
+  static async open(context, url, init, query = '') {
     const page = await context.newPage()
     if (init) await page.addInitScript(init)
     const screen = new Screen(page)
@@ -147,7 +147,7 @@ export class Screen {
       if (message.type() === 'error') screen.errors.push(message.text())
     })
     screen.cdp = await context.newCDPSession(page)
-    await page.goto(`${url}/?check`)
+    await page.goto(`${url}/?check${query}`)
     await screen.ready()
     return screen
   }
@@ -245,18 +245,41 @@ export const tell = (screen, message) =>
 export const killable = `${channel}
   channel.onmessage = () => { throw new Error('試験のために止める') }`
 
-/** キーボードで見えている範囲が狭くなったまねをする。本物のキーボードは、試験のブラウザでは出せない。 */
+/**
+ * キーボードで見えている範囲が狭くなったまねをする。本物のキーボードは、試験のブラウザでは出せない。
+ *
+ * iPhone の Safari は、知らせの中で古い `offsetTop` を返したり、キーボードを閉じても戻さなかったりする。
+ * `window.glitch(top, ms)` は、`ms` ミリ秒の間だけ `offsetTop` が `top` に見え、そのあと知らせなしで元に戻る。
+ * `window.keyboard` の `top` は、本物の値。`window.scrolled` は、ページが `scrollTo` を頼んだ回数。
+ * `window.heals = true` にすると、`scrollTo` で `offsetTop` が 0 に戻る。
+ */
 export const fakeKeyboard = () => {
   const seen = Object.assign(new EventTarget(), {
-    offsetLeft: 0, offsetTop: 0, pageLeft: 0, pageTop: 0, scale: 1, hidden: 0,
+    offsetLeft: 0, pageLeft: 0, pageTop: 0, scale: 1, hidden: 0, top: 0, glitching: null,
+  })
+  Object.defineProperty(seen, 'offsetTop', {
+    get: () => (seen.glitching && performance.now() < seen.glitching.until ? seen.glitching.top : seen.top),
   })
   Object.defineProperty(seen, 'width', { get: () => innerWidth / seen.scale })
   Object.defineProperty(seen, 'height', { get: () => (innerHeight - seen.hidden) / seen.scale })
   Object.defineProperty(window, 'visualViewport', { value: seen })
   window.keyboard = (hidden, top = 0) => {
     seen.hidden = hidden
-    seen.offsetTop = top
+    seen.top = top
     seen.dispatchEvent(new Event('resize'))
+  }
+  window.glitch = (top, ms) => {
+    seen.glitching = { top, until: performance.now() + ms }
+    seen.dispatchEvent(new Event('scroll'))
+  }
+  window.scrolled = 0
+  window.heals = false
+  window.scrollTo = () => {
+    window.scrolled += 1
+    if (window.heals) {
+      seen.top = 0
+      seen.dispatchEvent(new Event('scroll'))
+    }
   }
 }
 /** 見えている範囲の下 `hidden` を隠す。 */

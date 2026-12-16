@@ -1231,7 +1231,7 @@ const touching = (screen) => (type, ...points) =>
 /**
  * 指で速くなぞって離す。指の速さは、ページの時計（`performance.now`）で決まる。
  * 混んだ機械では動きの間が空き、ゆっくりなぞったことになって勢いが付かないので、
- * なぞる間は時計を止め、指が動くたびに 12 ミリ秒ずつ進める。離したら、続きから普通に進む。
+ * なぞる間は時計を止め、指が動くたびに 24 ミリ秒ずつ進める。離したら、続きから普通に進む。
  * `hold` を渡すと、離したあとも時計を止めておく。`window.clock.pass(ms)` で進め、`window.clock.run()` で動かす。
  */
 const flick = async (screen, [x, y], [dx, dy], hold = false) => {
@@ -1249,7 +1249,7 @@ const flick = async (screen, [x, y], [dx, dy], hold = false) => {
       performance.now = () => real() + ahead
       stop()
     }
-    const moved = () => pass(12)
+    const moved = () => pass(24)
     const left = () => {
       stop()
       if (!hold) setTimeout(run)
@@ -1263,14 +1263,18 @@ const flick = async (screen, [x, y], [dx, dy], hold = false) => {
     window.clock = { real, pass, run }
   }, hold)
   const touch = touching(screen)
-  await touch('touchStart', [x, y])
-  for (let i = 1; i <= 10; i++) await touch('touchMove', [x + (dx * i) / 10, y + (dy * i) / 10])
+  const down = touch('touchStart', [x, y])
+  for (let i = 1; i <= 5; i++) await touch('touchMove', [x + (dx * i) / 5, y + (dy * i) / 5])
+  await down
   await touch('touchEnd')
 }
+/**
+ * 指で軽く押す。置いた返事を待たずに離す。
+ * 待つと、混んだ機械では 0.5 秒を超えて、長押しになることがある。`drag` と `flick` の最初の動きも同じ。
+ */
 const tap = async (screen, x, y) => {
   const touch = touching(screen)
-  await touch('touchStart', [x, y])
-  await touch('touchEnd')
+  await Promise.all([touch('touchStart', [x, y]), touch('touchEnd')])
   await screen.settle()
 }
 await check('スマホ：押して書く所を決め、長押しで単語を選び、なぞって送る（横書き）', async ({ open }) => {
@@ -2014,6 +2018,8 @@ const chooseView = async (screen, index) => {
 /** 縦書きで書くにして、キーボードを出す。 */
 const splitUp = async (screen, hidden = KEYBOARD) => {
   await chooseView(screen, 2)
+  // キーボードは、入力欄が頼んだときにだけ出る。指で押して、頼む
+  await tap(screen, 300, 200)
   await keyboard(screen, hidden)
   await screen.until((now) => now.split === 1)
   // メニューを閉じると、焦点が本文から外れている。押して、書ける状態にする
@@ -2032,11 +2038,13 @@ const within = (x, y, box, slack = 0) =>
 /** 指でゆっくりなぞって、勢いを付けずに離す。 */
 const drag = async (screen, [x, y], [dx, dy]) => {
   const touch = touching(screen)
-  await touch('touchStart', [x, y])
-  for (let i = 1; i <= 12; i++) {
+  const down = touch('touchStart', [x, y])
+  // 最初に半分まで動かす。少しずつだと、混んだ機械では動いたと見なされる前に 0.5 秒たち、長押しになる
+  for (let i = 6; i <= 12; i++) {
     await touch('touchMove', [x + (dx * i) / 12, y + (dy * i) / 12])
     await wait(16)
   }
+  await down
   await wait(200)
   await touch('touchEnd')
   await screen.settle()
@@ -2463,6 +2471,214 @@ await check('スマホ・縦書きで書く：別のタブが書いている間�
   await keyboard(second, KEYBOARD)
   assert.equal((await second.probe()).split, 0)
   assert.deepEqual([...first.errors, ...second.errors], [])
+}, PHONE)
+
+
+// --- iPhone で、画面の全体が下へずれたままになる（#130） ---
+
+const ALL_SEEN = 720
+/**
+ * 変換を受ける入力欄の中で、カーソルのある字の位置と、入力欄の箱。
+ * 入力欄の中が動いている（`scroll`）ぶんも、同じ大きさの箱に写して含める。
+ */
+const imeCaret = (page) =>
+  page.evaluate(() => {
+    const field = document.querySelector('textarea')
+    const style = getComputedStyle(field)
+    const copy = document.createElement('div')
+    const names = ['left', 'top', 'width', 'height', 'writingMode', 'whiteSpace', 'fontFamily', 'fontSize']
+    const more = ['fontWeight', 'lineHeight', 'letterSpacing', 'fontKerning', 'fontVariantLigatures']
+    for (const name of [...names, ...more, 'textSpacingTrim', 'textAutospace']) copy.style[name] = style[name]
+    copy.style.position = 'fixed'
+    copy.style.overflow = 'hidden'
+    copy.textContent = field.value
+    document.body.append(copy)
+    copy.scrollLeft = field.scrollLeft
+    copy.scrollTop = field.scrollTop
+    const at = Math.min(field.selectionEnd, field.value.length - 1)
+    let rect = null
+    if (at >= 0) {
+      const range = document.createRange()
+      range.setStart(copy.firstChild, at)
+      range.setEnd(copy.firstChild, at + 1)
+      const { x, y, width, height } = range.getBoundingClientRect()
+      rect = { x: x + width / 2, y: y + height / 2 }
+    }
+    copy.remove()
+    const { left, top, right, bottom } = field.getBoundingClientRect()
+    return { rect, box: { left, top, right, bottom }, wide: innerWidth, tall: innerHeight }
+  })
+/** 入力欄のカーソルが、キーボードに隠れていない所と、入力欄の箱の中にある。箱も、見えている所からはみ出さない。 */
+const caretSeen = async (screen, hidden, place) => {
+  const { rect: found, box, wide, tall } = await imeCaret(screen.page)
+  const seen = tall - hidden
+  // 題名が空のときは、入力欄の始めがカーソル
+  const rect = found ?? { x: box.left, y: box.top }
+  const text = JSON.stringify({ rect, box })
+  assert.ok(rect.x >= 0 && rect.x <= wide && rect.y >= 0 && rect.y <= seen, `${place}：カーソルが見えている所の外 ${text}`)
+  assert.ok(rect.x >= box.left - 1 && rect.x <= box.right + 1, `${place}：カーソルが箱の外 ${text}`)
+  assert.ok(rect.y >= box.top - 1 && rect.y <= box.bottom + 1, `${place}：カーソルが箱の外 ${text}`)
+  assert.ok(box.left >= -1 && box.top >= -1 && box.right <= wide + 1 && box.bottom <= seen + 1, `${place}：箱がはみ出す ${text}`)
+}
+const scrolled = (screen) => screen.page.evaluate(() => window.scrolled)
+
+await check('スマホ・縦書きで書く：知らせのときだけ offsetTop が 190 に見え、戻った知らせが来なくても、1秒以内に帯が上に戻る', async ({ open }) => {
+  const screen = await open(SPLIT)
+  await screen.paste(Array(4).fill(SAMPLE).join('\n'))
+  const before = await splitUp(screen)
+  assert.deepEqual([before.roomTop, before.split], [0, 1])
+  for (const round of [1, 2, 3]) {
+    // 250ミリ秒の間だけ 190 に見える。知らせは最初の1回だけで、元に戻ったときは来ない
+    await screen.page.evaluate(() => window.glitch(190, 250))
+    const back = await screen.until((now) => now.roomTop === 0 && now.split === 1, 1000 * slack)
+    assert.equal(back.roomHeight, ALL_SEEN - KEYBOARD, `${round}回目：高さ`)
+  }
+  // 落ち着いたら、描かない
+  await wait(1000)
+  const { paints } = await screen.probe()
+  await wait(700)
+  assert.equal((await screen.probe()).paints, paints, '落ち着いたのに描いている')
+  assert.deepEqual(screen.errors, [])
+}, PHONE)
+
+await check('スマホ・縦書きで書く：キーボードを閉じてフォーカスが外れたのに、offsetTop 190・height が小さいまま残っても、1秒以内に全面に戻る', async ({ open }) => {
+  const screen = await open(SPLIT)
+  await screen.paste(Array(4).fill(SAMPLE).join('\n'))
+  await splitUp(screen)
+  // iOS 26 では、閉じても値が戻らないことがある。値はそのままで、入力欄のフォーカスだけ外れる
+  await keyboard(screen, KEYBOARD, 190)
+  await screen.page.evaluate(() => document.activeElement.blur())
+  const closed = await screen.until((now) => now.split === 0 && now.roomTop === undefined, 1000 * slack)
+  assert.equal(closed.vertical, true)
+  assert.ok(closed.barX > 0 || closed.barY > 0, '全面の画面に戻っていない')
+  // もう1度出して、書ける
+  await screen.page.evaluate(() => window.keyboard(300, 0))
+  await screen.page.mouse.click(300, 200)
+  assert.equal((await screen.until((now) => now.split === 1)).roomTop, 0)
+  await wait(1000)
+  const { paints } = await screen.probe()
+  await wait(700)
+  assert.equal((await screen.probe()).paints, paints, '落ち着いたのに描いている')
+  assert.deepEqual(screen.errors, [])
+}, PHONE)
+
+await check('スマホ：キーボードが出ているのに offsetTop が残るときは、scrollTo を1度だけ頼む。指で触っている間は頼まない', async ({ open }) => {
+  const screen = await open(SPLIT)
+  await screen.paste(Array(4).fill(SAMPLE).join('\n'))
+  await splitUp(screen)
+  // scrollTo で戻る端末：頼んで、戻る
+  await screen.page.evaluate(() => {
+    window.heals = true
+    window.keyboard(300, 190)
+  })
+  await screen.until((now) => now.roomTop === 0, 1000 * slack)
+  assert.equal(await scrolled(screen), 1)
+  // 戻らない端末：頼むのは1度だけ。指を置いている間は頼まない
+  await screen.page.evaluate(() => {
+    window.heals = false
+    window.keyboard(300, 0)
+  })
+  await wait(300)
+  const touch = touching(screen)
+  await touch('touchStart', [300, 300])
+  await screen.page.evaluate(() => window.keyboard(300, 190))
+  await wait(1200)
+  assert.equal(await scrolled(screen), 1, '指で触っている間に頼んだ')
+  await touch('touchEnd')
+  await wait(1200)
+  assert.equal(await scrolled(screen), 2, '離しても頼まない')
+  await wait(1500)
+  assert.equal(await scrolled(screen), 2, '何度も頼んでいる')
+  assert.deepEqual(screen.errors, [])
+}, PHONE)
+
+for (const [name, init, side] of [['縦書き', SPLIT, true], ['横書き', SPLIT, false]]) {
+  await check(`スマホ・${name}で書く：上端と下端を交互に押して送るのを繰り返しても、入力欄のカーソルがいつも見えている所にある`, async ({ open }) => {
+    const screen = await open(init)
+    await screen.paste(Array(12).fill(SAMPLE).join('\n'))
+    if (side) await splitUp(screen)
+    else {
+      await keyboard(screen, KEYBOARD)
+      await screen.page.mouse.click(200, 200)
+    }
+    await caretSeen(screen, KEYBOARD, '始め')
+    for (let i = 0; i < 6; i++) {
+      await tap(screen, 300, 70)
+      await caretSeen(screen, KEYBOARD, `${i + 1}回目・上を押した`)
+      await tap(screen, 300, 400)
+      await caretSeen(screen, KEYBOARD, `${i + 1}回目・下を押した`)
+      await flick(screen, [side ? 330 : 200, 300], side ? [-100, 0] : [0, -120])
+      await wait(300)
+      await caretSeen(screen, KEYBOARD, `${i + 1}回目・送った`)
+      for (const text of ['あ', 'い']) {
+        await screen.commit(text)
+        await caretSeen(screen, KEYBOARD, `${i + 1}回目・打った`)
+      }
+    }
+    await screen.press('Control+End')
+    await caretSeen(screen, KEYBOARD, '終わり')
+    assert.deepEqual(screen.errors, [])
+  }, PHONE)
+}
+
+await check('スマホ・横書きで書く：題名とルビの入力欄でも、カーソルがいつも見えている所にある', async ({ open }) => {
+  const screen = await open(SPLIT)
+  await screen.paste(SAMPLE)
+  await screen.press('Control+Home')
+  await keyboard(screen, KEYBOARD)
+  await editTitle(screen)
+  assert.notEqual((await screen.probe()).titleField, undefined, '題名の欄が開かない')
+  await caretSeen(screen, KEYBOARD, '題名')
+  for (const text of ['灯', '台', '守']) {
+    await screen.commit(text)
+    await caretSeen(screen, KEYBOARD, `題名・${text}`)
+  }
+  await screen.press('Enter')
+  await screen.page.mouse.click(200, 200)
+  await screen.press('Control+Home', 'Shift+ArrowRight', 'Shift+ArrowRight')
+  await tool(screen, 0)
+  await screen.compose('わがはい')
+  await caretSeen(screen, KEYBOARD, 'ルビ・変換中')
+  await screen.commit('わがはい')
+  await caretSeen(screen, KEYBOARD, 'ルビ')
+  assert.deepEqual(screen.errors, [])
+}, PHONE)
+
+await check('?viewport を付けると、値が左下に出て、押しても邪魔にならない。付けなければ何も出さない', async ({ context, open }) => {
+  const plain = await open(SPLIT)
+  assert.equal(await plain.page.$('#viewport-debug'), null)
+  const shown = await Screen.open(context, url, SPLIT, '&viewport')
+  await shown.paste(SAMPLE)
+  await keyboard(shown, KEYBOARD)
+  await wait(900)
+  const panel = await shown.page.evaluate(() => {
+    const element = document.getElementById('viewport-debug')
+    const { left, bottom, width, height } = element.getBoundingClientRect()
+    const style = getComputedStyle(element)
+    return {
+      text: element.textContent,
+      left,
+      bottom,
+      width,
+      height,
+      events: style.pointerEvents,
+      under: document.elementFromPoint(left + width / 2, bottom - height / 2)?.tagName,
+    }
+  })
+  // キーボードに隠れないよう、見えている範囲の左下に出る
+  assert.ok(panel.left === 0 && Math.abs(panel.bottom - (ALL_SEEN - KEYBOARD)) < 1, `左下にない (${panel.left}, ${panel.bottom})`)
+  assert.equal(panel.events, 'none')
+  assert.notEqual(panel.under, 'PRE', '押す邪魔になる')
+  for (const word of ['offsetTop 0', 'height 420', 'scale 1', 'innerHeight 720', 'scrollY 0', 'canvas', 'フォーカス', 'inputmode', '画面 上端']) {
+    assert.ok(panel.text.includes(word), `「${word}」が無い：${panel.text}`)
+  }
+  assert.ok(!panel.text.includes('吾輩'), '本文が出ている')
+  // 書いている間も、値の読み書きは描きを増やさない
+  await wait(1000)
+  const { paints } = await shown.probe()
+  await wait(1100)
+  assert.equal((await shown.probe()).paints, paints, '表示のために描いている')
+  assert.deepEqual([...plain.errors, ...shown.errors], [])
 }, PHONE)
 
 for (const [name, make] of [['改行あり', () => longText()], ['改行なし', () => oneParagraph()]]) {

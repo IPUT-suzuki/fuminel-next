@@ -189,6 +189,17 @@ impl Screen {
         }
     }
 
+    /// 画面が使っている位置と高さ（`?viewport` の表示用）。全面を使っているときは `None`。
+    pub fn room_text(&self) -> Option<String> {
+        self.room.map(|room| {
+            format!(
+                "{} {}",
+                f32::from(room.top).round(),
+                f32::from(room.height).round()
+            )
+        })
+    }
+
     /// 閉じると失う文があるか。
     pub fn has_unsaved(&self, cx: &App) -> bool {
         let text = self.is_at_risk() && self.rescue != Rescue::Copied;
@@ -960,6 +971,10 @@ impl Screen {
         set("phone", self.settings.phone.into());
         set("reading", self.editor.read(cx).is_reading().into());
         set("size", self.settings.size.into());
+        if let Some(room) = self.room {
+            set("roomTop", f32::from(room.top).into());
+            set("roomHeight", f32::from(room.height).into());
+        }
         set("dark", self.settings.dark.into());
         let toast = self.toast.as_ref().map(|(text, _)| text.to_string());
         set("toast", toast.into());
