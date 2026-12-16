@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import * as suite from '../../../scripts/browser/suite.mjs'
 import { borrow, channel, fakeKeyboard, faulty, keyboard, killable, launchScaled, Screen, serve, tell } from './browser.mjs'
 import { checkFingerTools } from './finger-tools.mjs'
+import { checkFling } from './fling.mjs'
 import { checkFonts } from './fonts.mjs'
 import { checkMisuse } from './misuse.mjs'
 import { checkRecord } from './record.mjs'
@@ -3114,6 +3115,7 @@ for (const [name, make] of [['改行あり', () => longText()], ['改行なし',
 
 await checkFonts({ check, server, reopens, asks })
 await checkMisuse({ check, server })
+await checkFling({ check })
 await checkFingerTools({ check, PHONE, SAMPLE, DIRECTION, touching, tap, flick, asksKeyboard })
 await checkRecord({ check, server, PHONE, SAMPLE, asksKeyboard })
 await checkVersion({ check, server, SAMPLE })

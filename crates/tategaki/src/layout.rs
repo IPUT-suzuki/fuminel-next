@@ -341,10 +341,13 @@ impl Typesetter {
                 };
                 if !base {
                     rubies.push(start..start + extent);
-                } else if last != Some(source.clone()) {
-                    let centers = plan.dots(&source).into_iter();
-                    dots.extend(centers.map(|(at, center)| (at, start + extent * center)));
-                    last = Some(source);
+                } else {
+                    let group = plan.upright(source.start).unwrap_or(source);
+                    if last.as_ref() != Some(&group) {
+                        let centers = plan.dots(&group).into_iter();
+                        dots.extend(centers.map(|(at, center)| (at, start + extent * center)));
+                        last = Some(group);
+                    }
                 }
             }
             self.connect(&mut glyphs, dashes)?;
@@ -669,7 +672,7 @@ impl Plan {
             let whole = plan.widen(&range) == range;
             let mut marks = content.marks.iter();
             let marked = marks.any(|mark| {
-                !matches!(mark.kind, MarkKind::Anchor(_))
+                matches!(mark.kind, MarkKind::Ruby(_) | MarkKind::Upright)
                     && mark.range.start < range.end
                     && range.start < mark.range.end
             });
@@ -777,7 +780,17 @@ impl Plan {
         constructs.any(|(range, kind)| matches!(kind, Construct::Ruby(_)) && range.contains(&at))
     }
 
-    /// 1つの字形になった範囲の中で、傍点を打つ文字と、その中心。範囲の長さを1として測る。
+    /// `at` を含む、傍点を1つだけ打つ縦中横の範囲。傍点が無ければ調べない。
+    fn upright(&self, at: usize) -> Option<Range<usize>> {
+        let mut constructs = self.constructs.iter().filter(|_| !self.emphasis.is_empty());
+        let found = constructs
+            .find(|(range, kind)| matches!(kind, Construct::TateChuYoko) && range.contains(&at));
+        found.map(|(range, _)| range.clone())
+    }
+
+    /// 1つの字形か、1つの縦中横になった範囲の中で、傍点を打つ文字と、その中心。範囲の長さを1として測る。
+    ///
+    /// 縦中横の文字は横に並ぶので、どれかに付いていれば、真ん中に1つだけ打つ。
     fn dots(&self, cluster: &Range<usize>) -> Vec<(usize, f32)> {
         if self.emphasis.is_empty() {
             return Vec::new();
@@ -786,13 +799,18 @@ impl Plan {
         let to = self.boundaries.partition_point(|at| *at < cluster.end);
         let count = (to - from) as f32;
         let letters = self.boundaries[from..to].iter().enumerate();
-        letters
+        let mut found: Vec<_> = letters
             .filter(|(_, at)| {
                 let dotted = self.emphasis.iter().any(|range| range.contains(*at));
                 dotted && self.text[**at..].chars().next().is_some_and(takes_dot)
             })
             .map(|(index, at)| (*at, (index as f32 + 0.5) / count))
-            .collect()
+            .collect();
+        if self.upright(cluster.start).is_some() {
+            found.truncate(1);
+            found.iter_mut().for_each(|(_, center)| *center = 0.5);
+        }
+        found
     }
 }
 
