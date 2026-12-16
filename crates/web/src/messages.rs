@@ -2,6 +2,10 @@
 
 use app::{Problem, StorageError};
 
+/// 読めない字の部品が、新しい版に入れ替わって無くなっていたときの知らせ。
+pub const NEW_VERSION: &str =
+    "新しい版があります。開き直すと、四角で出ている字も読めるようになります。";
+
 /// 上の帯のすぐ下に出す知らせ。
 pub fn notice(problem: &Problem) -> Option<&'static str> {
     Some(match problem {

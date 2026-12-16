@@ -33,7 +33,6 @@
 | `crates/editor-view/` | 本文を gpui で描き、打鍵と変換を受ける部品 |
 | `crates/web/` | Web 版の入口。画面を作り、端末の保存とつなぐ |
 | `spikes/crypto-bench/` | 暗号をブラウザで測る画面。捨てる前提 |
-| `spikes/font-split/` | 分けたフォントをブラウザで確かめる画面。製品の画面に入ったら消す |
 | `tools/fonts/` | フォントを、先に読む分と後から読む分に分ける道具 |
 | `Dockerfile`・`deploy/` | dev のページの組み立てと配信。手順は `docs/operations.md` |
 | `assets/fonts/` | 同梱するフォントとライセンス |
