@@ -724,6 +724,85 @@ await alone('別のタブで開いている作品は、完全に消えない。�
   await untilRows(shelf, (rows) => rows.length === 0, { trash: true })
 })
 
+await alone('消している途中に別のタブが戻そうとしても、消し終えるまで本棚に書く権利を渡さない', async (ctx) => {
+  const eraser = await trashed(ctx, 'wx', '消す文')
+  const restorer = await openShelf(ctx, url)
+  assert.equal((await shelfState(restorer)).access, 'read-only')
+  await untilRows(restorer, (rows) => rows.some((row) => row.name === 'wx'), { trash: true })
+  // フォルダを消すのを1つごとに1秒遅らせて、すき間を広げる
+  await eraser.evaluate(() => {
+    const removeEntry = FileSystemDirectoryHandle.prototype.removeEntry
+    FileSystemDirectoryHandle.prototype.removeEntry = function (name, options) {
+      return new Promise((done) => setTimeout(done, 1000)).then(() => removeEntry.call(this, name, options))
+    }
+  })
+  assert.equal(await shelfDo(eraser, 'erase', 'wx'), 'ok')
+  // 消している間に、別のタブが戻す。書く権利を頼むので、消すタブに頼みが届く
+  assert.equal(await shelfDo(restorer, 'restore', 'wx'), 'ok')
+  // 戻すタブが書けるようになった時点で、フォルダはもう無い
+  const folderThen = await restorer.evaluate(async () => {
+    const sleep = (ms) => new Promise((done) => setTimeout(done, ms))
+    const works = await (await navigator.storage.getDirectory()).getDirectoryHandle('works')
+    for (;;) {
+      if (window.app.shelf_state()[0] === 'writing') {
+        try {
+          await works.getDirectoryHandle('wx')
+          return true
+        } catch (error) {
+          if (error.name === 'NotFoundError') return false
+          throw error
+        }
+      }
+      await sleep(5)
+    }
+  })
+  assert.equal(folderThen, false, '消し終えないうちに、書く権利を渡した')
+  assert.equal(await outcome(eraser, 'wx'), 'Done')
+  await restorer.waitForFunction(() => window.app.shelf_state()[1], null, { timeout: 15_000 })
+  // 終わったとき、「一覧にあってフォルダもある」か「どこにも無くてフォルダも無い」のどちらか
+  const listed = [...(await shelfRows(restorer)), ...(await shelfRows(restorer, true))].some((row) => row.name === 'wx')
+  const present = (await folders(restorer)).includes('wx')
+  assert.equal(listed, present, `一覧にある：${listed}、フォルダがある：${present}`)
+  // 別のタブで開き直しても、同じ
+  const again = await openShelf(ctx, url)
+  await again.waitForTimeout(500)
+  const after = [...(await shelfRows(again)), ...(await shelfRows(again, true))].some((row) => row.name === 'wx')
+  assert.equal(after, (await folders(again)).includes('wx'))
+})
+
+await alone('読むだけで開いているタブの作品が消えたら、そのタブで書こうとしても、新しい作品にならずに知らせる', async (ctx) => {
+  const writer = await openShelf(ctx, url, { work: 'wx' })
+  await type(writer, '消される前の文')
+  await saved(writer)
+  await mirror(writer, 'wx')
+  assert.equal(await shelfDo(writer, 'trash', 'wx'), 'ok')
+  await writer.waitForFunction(() => window.app.shelf_state()[1])
+  // 同じ作品を、読むだけで開く。鍵は持たない
+  const reader = await open(ctx, url, { work: 'wx' })
+  assert.equal((await state(reader)).access, 'read-only')
+  await writer.close()
+  const shelf = await openShelf(ctx, url)
+  await untilRows(shelf, (rows) => rows.some((row) => row.name === 'wx'), { trash: true })
+  assert.equal(await shelfDo(shelf, 'erase', 'wx'), 'ok')
+  assert.equal(await outcome(shelf, 'wx'), 'Done')
+  assert.equal(await files(shelf, 'wx'), null)
+
+  // 「このタブで書く」。消えたことを知らせて止まり、画面の本文は残る
+  await takeOver(reader)
+  await until(reader, 'stopped')
+  assert.match((await state(reader)).problem, /Gone/)
+  assert.equal(await text(reader), '消される前の文')
+  assert.equal(await tryType(reader, '新しい文'), false)
+
+  // 新しい作品としては始まらず、一覧にも出ない
+  await shelfDo(shelf, 'reconcile')
+  await shelf.waitForTimeout(500)
+  assert.deepEqual(await shelfRows(shelf), [])
+  assert.deepEqual(await shelfRows(shelf, true), [])
+  const left = await files(shelf, 'wx')
+  assert.ok(left === null || Object.values(left).every((size) => size === 0), '中身のあるファイルが残っている')
+})
+
 await chromiumAlone('消す途中で強制終了しても、作品は新しく現れず、もう一度消せる', async (ctx) => {
   const first = await trashed(ctx, 'wx', '消す文')
   const sizes = await files(first, 'wx')
@@ -806,6 +885,56 @@ await alone('本棚の記録が壊れていたら、別の名前で残して作�
   assert.equal(kept.length, 1, root.join())
   assert.deepEqual(await files(other, kept[0], ''), sizes)
   // 作品は、そのまま
+  assert.equal(await text(await open(ctx, url, { work: 'wd' })), '大事な文')
+})
+
+await alone('本棚を何度壊しても、壊れた本棚の写しは新しい1つだけ残る', async (ctx) => {
+  const first = await openShelf(ctx, url, { work: 'wd' })
+  await type(first, '大事な文')
+  await setTitle(first, '題名')
+  await saved(first)
+  await mirror(first, 'wd')
+  await first.waitForFunction(() => window.app.shelf_state()[1])
+  await first.close()
+  const other = await bare(ctx)
+  const damage = () =>
+    other.evaluate(async () => {
+      const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle('shelf')
+      for (const name of ['a', 'b']) {
+        const file = await directory.getFileHandle(name)
+        if (!(await file.getFile()).size) continue
+        const stream = await file.createWritable({ keepExistingData: true })
+        await stream.write({ type: 'write', position: 5, data: new Uint8Array([0xff]) })
+        await stream.close()
+      }
+    })
+  const kept = async () => {
+    const names = await other.evaluate(async () => {
+      const names = []
+      for await (const name of (await navigator.storage.getDirectory()).keys()) names.push(name)
+      return names.sort()
+    })
+    return names.filter((name) => name.startsWith('shelf-damaged-'))
+  }
+  const names = []
+  for (let round = 0; round < 3; round++) {
+    assert.ok((await files(other, 'shelf', '')).a > 0 || (await files(other, 'shelf', '')).b > 0)
+    const sizes = await files(other, 'shelf', '')
+    await damage()
+    const again = await openShelf(ctx, url)
+    await untilRows(again, (rows) => rows.length === 1 && rows[0].title === '題名')
+    await again.waitForFunction(() => window.app.shelf_state()[1])
+    const found = await kept()
+    assert.equal(found.length, 1, found.join())
+    // 新しい写しだけが残る。中身は、今壊したもの
+    assert.ok(!names.includes(found[0]), `前の写しが残っている：${found[0]}`)
+    assert.deepEqual(await files(other, found[0], ''), sizes)
+    names.push(found[0])
+    assert.equal((await shelfState(again)).problem, undefined)
+    await again.close()
+    // 時刻の名前が重ならないように待つ
+    await other.waitForTimeout(5)
+  }
   assert.equal(await text(await open(ctx, url, { work: 'wd' })), '大事な文')
 })
 

@@ -8,7 +8,7 @@ use std::{cell::RefCell, future::Future, rc::Rc, time::Duration};
 use app::{EraseError, Look, StorageError, Works, WorksEvent, is_name, summarize};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
-use web_sys::{FileSystemDirectoryHandle, FileSystemHandle, FileSystemHandleKind};
+use web_sys::FileSystemDirectoryHandle;
 
 use crate::{
     browser::{self, Lock, failed, sleep, unavailable},
@@ -26,19 +26,8 @@ pub async fn names() -> Result<Vec<String>, StorageError> {
     let Some(works) = works.map_err(unavailable)? else {
         return Ok(Vec::new());
     };
-    let entries = works.values();
-    let mut names = Vec::new();
-    loop {
-        let next = JsFuture::from(entries.next().map_err(failed)?).await;
-        let next: js_sys::IteratorNext = next.map_err(failed)?.unchecked_into();
-        if next.done() {
-            return Ok(names);
-        }
-        let entry: FileSystemHandle = next.value().unchecked_into();
-        if entry.kind() == FileSystemHandleKind::Directory && is_name(&entry.name()) {
-            names.push(entry.name());
-        }
-    }
+    let names = files::directory_names(&works).await.map_err(failed)?;
+    Ok(names.into_iter().filter(|name| is_name(name)).collect())
 }
 
 /// 作品を、読むだけで開く。ファイルもフォルダも作らない。
