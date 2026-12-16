@@ -22,6 +22,7 @@ jobs:
     outputs:
       code: ${{ steps.changes.outputs.code }}
       browser: ${{ steps.changes.outputs.browser }}
+      shards: ${{ steps.changes.outputs.shards }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,6 +33,18 @@ jobs:
         run: |
           node scripts/changed.mjs HEAD^1 HEAD >> "$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
+
+  # 手元の pre-push で調べずに上げたものに備える。文書だけの変更でも調べる
+  secrets:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - name: 鍵や、上げてはいけないファイルが無いか調べる
+        run: ./scripts/secrets.sh ${{ github.event_name == 'push' && 'HEAD' || 'HEAD^1..HEAD' }}
 
   rust:
     needs: changes
@@ -102,7 +115,8 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        shard: [1, 2, 3]
+        # 台数は、試験の数から scripts/changed.mjs が決める
+        shard: ${{ fromJSON(needs.changes.outputs.shards) }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -113,17 +127,17 @@ jobs:
       - run: |
           tar -xf built.tar
           npm install --global pnpm@12.26.0
-          ./scripts/browser/run.sh --test --shard=${{ matrix.shard }}/3 ${{ needs.changes.outputs.browser }}
+          ./scripts/browser/run.sh --test --shard=${{ matrix.shard }}/${{ strategy.job-total }} ${{ needs.changes.outputs.browser }}
 
   # 必須の試験は、この check だけ。要らない仕事は飛ばしてよいが、落ちたものや止めたものがあれば通さない
   check:
-    needs: [changes, rust, web, browser]
+    needs: [changes, secrets, rust, web, browser]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - env:
-          RESULTS: ${{ needs.changes.result }} ${{ needs.rust.result }} ${{ needs.web.result }} ${{ needs.browser.result }}
+          RESULTS: ${{ needs.changes.result }} ${{ needs.secrets.result }} ${{ needs.rust.result }} ${{ needs.web.result }} ${{ needs.browser.result }}
         run: |
           echo "$RESULTS"
-          [[ $RESULTS =~ ^success(\ (success|skipped)){3}$ ]]
+          [[ $RESULTS =~ ^success\ success(\ (success|skipped)){3}$ ]]

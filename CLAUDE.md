@@ -10,6 +10,7 @@
 |---|---|
 | まとめて確かめる（CI と同じ） | `./scripts/check.sh` |
 | ブラウザの試験を、組み立てからまとめて回す（CI と同じ） | `./scripts/browser/run.sh web platform-web` |
+| 鍵や `.env` を push の前に止める（clone ごとに1度） | `git config core.hooksPath scripts/hooks` |
 | 中核の試験 | `cargo test -p tategaki` |
 | 整形 | `cargo fmt` |
 | 組版の時間 | `cargo run --release -p tategaki --example time` |

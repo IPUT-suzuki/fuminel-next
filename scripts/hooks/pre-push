@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# push する commit だけを、上げる前に調べる（scripts/secrets.sh）。`git config core.hooksPath scripts/hooks` で効く。
+set -euo pipefail
+cd "$(git rev-parse --show-toplevel)"
+while read -r _ new _ _; do
+  # 消すだけの push
+  [[ $new =~ ^0+$ ]] && continue
+  # このリモートにまだ無い commit だけを見る
+  ./scripts/secrets.sh "$new" --not "--remotes=$1" < /dev/null
+done

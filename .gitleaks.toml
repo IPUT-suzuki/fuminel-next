@@ -1,0 +1,7 @@
+# 鍵を探す決まり（scripts/secrets.sh が使う）。gitleaks のもとの決まりに、誤って止まるものの除外だけを足す。
+[extend]
+useDefault = true
+
+[[allowlists]]
+description = "暗号の試験に使う、公開されている見本（Wycheproof）。本物の鍵ではない"
+paths = ['''^crates/crypto/tests/vectors/wycheproof-[a-z0-9-]+\.json$''']

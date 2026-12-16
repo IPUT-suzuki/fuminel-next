@@ -44,8 +44,9 @@ export const check = async (name, run) => {
     result.ok = false
     result.note = (error.stack ?? String(error)).split('\n').slice(0, 14).join('\n')
   }
-  results.push(result)
   const time = ((Date.now() - began) / 1000).toFixed(1)
+  result.time = Number(time)
+  results.push(result)
   console.log(`${result.ok ? '成功' : '失敗'}　${name}（${time}秒）${result.note ? `\n　　${result.note}` : ''}`)
   process.send?.({ result })
 }
