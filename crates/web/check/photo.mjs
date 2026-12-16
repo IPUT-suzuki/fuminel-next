@@ -136,6 +136,9 @@ for (const width of [900, 390]) {
       await marked.commit('とうだいもりのてがみ')
       await marked.press('Enter', 'Control+Home', `Shift+${along}`, 'Shift+End')
       await shot(marked, '8-remove')
+      // 開いたままだと、次の画面が読むだけになる
+      await marked.saved()
+      await marked.page.close()
 
       // スクロールバー：普段、送っている間、つかんでいる間
       await context.addInitScript(() => localStorage.setItem('fuminel-size', '18'))
