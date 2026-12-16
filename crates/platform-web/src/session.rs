@@ -1,4 +1,4 @@
-//! 開いている作品に、時計とタブの出来事をつなぐ。
+//! 開いている作品（と、本棚）に、時計とタブの出来事をつなぐ。
 
 use std::{
     cell::{Cell, RefCell},
@@ -6,12 +6,12 @@ use std::{
     time::Duration,
 };
 
-use app::{Event, StorageError, Work};
+use app::{Event, Machine, Shelf, StorageError, Work};
 use model::DeviceId;
 use wasm_bindgen::{JsCast, closure::Closure};
 use web_sys::{EventTarget, VisibilityState};
 
-use crate::{browser, client::WebStorage};
+use crate::{browser, client::WebStorage, store::Store, works::WebWorks};
 
 /// もうすぐ書けなくなる理由。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -25,14 +25,20 @@ pub enum Closing {
 /// 画面が持つ、開いている1つの作品。手放すと、裏の処理も終わる。
 ///
 /// 手放す前に、`Work::is_saved` を見て、保存し終えるのを待つ。
-pub struct Session(Rc<Inner>);
+///
+/// 本棚の記録も、同じ形で開く（[`Self::open_shelf`]）。
+pub struct Session<M = Work<WebStorage>>(Rc<Inner<M>>);
 
-struct Inner {
-    work: RefCell<Work<WebStorage>>,
+/// 窓口を作り直して開き直す。壊れた本棚を、別の名前で残して作り直すとき
+type Restart<M> = Box<dyn Fn(&Rc<Inner<M>>)>;
+
+struct Inner<M> {
+    work: RefCell<M>,
     /// 起きる約束をしている時刻のうち、一番早いもの
     waking: Cell<Option<Duration>>,
     changed: Box<dyn Fn()>,
     closing: Box<dyn Fn(Closing)>,
+    restart: Option<Restart<M>>,
     /// 隠れている間に、別のタブが保存した。見えるようになったら読み直す
     missed: Cell<bool>,
     leaving: Vec<Listener>,
@@ -53,50 +59,137 @@ impl Session {
         changed: impl Fn() + 'static,
         closing: impl Fn(Closing) + 'static,
     ) -> Result<Self, StorageError> {
-        let storage = WebStorage::start(worker_url, work)?;
-        let inner = Rc::new_cyclic(|weak: &Weak<Inner>| {
-            let mut storage = storage;
+        let storage = WebStorage::start(worker_url, &Store::Work(work.to_owned()))?;
+        let make =
+            move |storage, now, _: &Weak<Inner<Work<WebStorage>>>| Work::new(storage, device, now);
+        Ok(Self::start(storage, make, changed, closing, None))
+    }
+}
+
+/// 本棚の記録。作品の一覧を、端末のほかの作品と同じ形で持つ。
+type Opened = Shelf<WebStorage, WebWorks>;
+pub type ShelfSession = Session<Opened>;
+
+impl ShelfSession {
+    /// `changed` は、本棚の記録か、作品のフォルダの様子が変わったときに呼ぶ。
+    ///
+    /// 作品のフォルダの名前をすぐ聞き、本棚に無い作品を足す。記録が壊れていたら、別の名前で残して
+    /// 作り直す。
+    pub fn open_shelf(
+        worker_url: &str,
+        device: DeviceId,
+        changed: impl Fn() + 'static,
+    ) -> Result<Self, StorageError> {
+        let storage = WebStorage::start(worker_url, &Store::Shelf)?;
+        let make = move |storage, now, weak: &Weak<Inner<Opened>>| {
+            let works = WebWorks::default();
             let target = weak.clone();
-            storage.listen(move |event| {
+            works.listen(move |event| {
                 if let Some(inner) = target.upgrade() {
-                    if matches!(event, Event::Changed) && is_hidden() {
-                        return inner.missed.set(true);
-                    }
-                    if matches!(event, Event::Asked) {
-                        (inner.closing)(Closing::HandingOver);
-                    }
                     let now = browser::clock();
-                    inner.work.borrow_mut().handle(event, now);
-                    inner.wake();
-                    (inner.changed)();
+                    inner.work.borrow_mut().handle_works(event, now);
+                    inner.settled();
                 }
             });
+            Shelf::new(storage, works, device, now)
+        };
+        let url = worker_url.to_owned();
+        let restart = move |inner: &Rc<Inner<Opened>>| {
+            // 作り直せなければ、今の窓口のまま止まっている
+            if let Ok(mut storage) = WebStorage::start(&url, &Store::Shelf) {
+                inner.listen(&mut storage);
+                let now = browser::clock();
+                inner.work.borrow_mut().restart(storage, now);
+                inner.settled();
+            }
+        };
+        let restart: Restart<Opened> = Box::new(restart);
+        Ok(Self::start(storage, make, changed, |_| {}, Some(restart)))
+    }
+}
+
+impl<M: Machine + 'static> Session<M> {
+    fn start(
+        storage: WebStorage,
+        make: impl FnOnce(WebStorage, Duration, &Weak<Inner<M>>) -> M,
+        changed: impl Fn() + 'static,
+        closing: impl Fn(Closing) + 'static,
+        restart: Option<Restart<M>>,
+    ) -> Self {
+        let inner = Rc::new_cyclic(|weak: &Weak<Inner<M>>| {
+            let mut storage = storage;
+            Inner::<M>::attach(&mut storage, weak);
             Inner {
-                work: RefCell::new(Work::new(storage, device, browser::clock())),
+                work: RefCell::new(make(storage, browser::clock(), weak)),
                 waking: Cell::new(None),
                 changed: Box::new(changed),
                 closing: Box::new(closing),
+                restart,
                 missed: Cell::new(false),
                 leaving: save_when_leaving(weak),
             }
         });
         inner.wake();
-        Ok(Self(inner))
+        Self(inner)
     }
 
-    pub fn read<T>(&self, run: impl FnOnce(&Work<WebStorage>) -> T) -> T {
+    pub fn read<T>(&self, run: impl FnOnce(&M) -> T) -> T {
         run(&self.0.work.borrow())
     }
 
-    /// 作品を書き換える。今の時刻を渡すので、そのまま [`Work`] の操作に渡す。
-    pub fn update<T>(&self, run: impl FnOnce(&mut Work<WebStorage>, Duration) -> T) -> T {
+    /// 書き換える。今の時刻を渡すので、そのまま [`Work`] か [`Shelf`] の操作に渡す。
+    pub fn update<T>(&self, run: impl FnOnce(&mut M, Duration) -> T) -> T {
         let result = run(&mut self.0.work.borrow_mut(), browser::clock());
         self.0.wake();
         result
     }
 }
 
-impl Inner {
+impl<M: Machine + 'static> Inner<M> {
+    /// 窓口の出来事を、`weak` の先へ渡す。
+    fn attach(storage: &mut WebStorage, weak: &Weak<Self>) {
+        let target = weak.clone();
+        storage.listen(move |event| {
+            if let Some(inner) = target.upgrade() {
+                if matches!(event, Event::Changed) && is_hidden() {
+                    return inner.missed.set(true);
+                }
+                if matches!(event, Event::Asked) {
+                    (inner.closing)(Closing::HandingOver);
+                }
+                let now = browser::clock();
+                inner.work.borrow_mut().handle(event, now);
+                inner.settled();
+            }
+        });
+    }
+
+    fn listen(self: &Rc<Self>, storage: &mut WebStorage) {
+        Self::attach(storage, &Rc::downgrade(self));
+    }
+
+    /// 出来事を渡したあと。窓口の作り直しを頼み、次に起きる時刻を決め、知らせる。
+    fn settled(self: &Rc<Self>) {
+        if self.restart.is_some() && self.work.borrow().wants_restart() {
+            // 窓口の出来事を受けている最中に、その窓口を手放さない
+            let target = Rc::downgrade(self);
+            browser::after(Duration::ZERO, move || {
+                let Some(inner) = target.upgrade() else {
+                    return;
+                };
+                if let Some(restart) = inner
+                    .restart
+                    .as_ref()
+                    .filter(|_| inner.work.borrow().wants_restart())
+                {
+                    restart(&inner);
+                }
+            });
+        }
+        self.wake();
+        (self.changed)();
+    }
+
     /// 次に保存する時刻に起きる。早まったら約束を足し、遅れたら起きたときに決め直す。
     fn wake(self: &Rc<Self>) {
         let Some(at) = self.work.borrow().wake_at() else {
@@ -114,18 +207,17 @@ impl Inner {
             if inner.waking.get() == Some(at) {
                 inner.waking.set(None);
             }
-            let shown = |work: &Work<WebStorage>| (work.access(), work.problem().cloned());
-            let before = shown(&inner.work.borrow());
+            let before = inner.work.borrow().shown();
             inner.work.borrow_mut().tick(browser::clock());
             inner.wake();
-            if before != shown(&inner.work.borrow()) {
-                (inner.changed)();
+            if before != inner.work.borrow().shown() {
+                inner.settled();
             }
         });
     }
 }
 
-impl Drop for Inner {
+impl<M> Drop for Inner<M> {
     fn drop(&mut self) {
         for (target, name, listener) in &self.leaving {
             let listener = listener.as_ref().unchecked_ref();
@@ -145,7 +237,7 @@ type Listener = (EventTarget, &'static str, Closure<dyn FnMut()>);
 ///
 /// ページを離れるときは、Firefox では隠れた合図が遅く、裏の処理が先に終わってしまうので、
 /// その前の `beforeunload` でも保存する。
-fn save_when_leaving(inner: &Weak<Inner>) -> Vec<Listener> {
+fn save_when_leaving<M: Machine + 'static>(inner: &Weak<Inner<M>>) -> Vec<Listener> {
     let Some(window) = web_sys::window() else {
         return Vec::new();
     };
@@ -176,7 +268,7 @@ fn save_when_leaving(inner: &Weak<Inner>) -> Vec<Listener> {
     listeners
 }
 
-fn save_now(target: &Weak<Inner>) {
+fn save_now<M: Machine>(target: &Weak<Inner<M>>) {
     if let Some(inner) = target.upgrade() {
         (inner.closing)(Closing::Leaving);
         inner.work.borrow_mut().save_now(browser::clock());

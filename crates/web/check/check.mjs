@@ -3,8 +3,10 @@
 import assert from 'node:assert/strict'
 import * as suite from '../../../scripts/browser/suite.mjs'
 import { borrow, channel, fakeKeyboard, faulty, keyboard, killable, launchScaled, Screen, serve, tell } from './browser.mjs'
+import { checkFingerTools } from './finger-tools.mjs'
 import { checkFonts } from './fonts.mjs'
 import { checkMisuse } from './misuse.mjs'
+import { checkRecord } from './record.mjs'
 
 const { slack } = suite
 
@@ -18,7 +20,7 @@ const SAMPLE = `　吾輩は猫である。名前はまだ無い。
 　彼は Rust と gpui で書かれたエディタを、ゆっくりと開いた。「速い……」——そう呟いた。`
 
 /** 試験ごとに、何も保存していないブラウザで開く。`start` に `launch` を渡すと、閉じて開き直せる。 */
-const check = (name, run, options, start = borrow) =>
+const check = (name, run, options, start = borrow, alone = false) =>
   suite.check(name, async () => {
     server.reset()
     const browser = await start(options)
@@ -35,7 +37,9 @@ const check = (name, run, options, start = borrow) =>
     } finally {
       await browser.close()
     }
-  })
+  }, { alone })
+/** 速さの上限を見る試験。ほかの試験と同時に動かさない（suite.mjs）。 */
+const checkSpeed = (name, run, options) => check(name, run, options, borrow, true)
 const wait = (time) => new Promise((done) => setTimeout(done, time))
 
 /** 「開き直す」を押すと、確認を挟まずに読み直されるのを見る。 */
@@ -1200,6 +1204,127 @@ await check('保存の処理が止まっても、文が残っていれば、ふ�
   assert.equal(await screen.text(), '保存した文')
 })
 
+/** 端末にある作品のフォルダの名前。 */
+const folders = (page) =>
+  page.evaluate(async () => {
+    const names = []
+    try {
+      const works = await (await navigator.storage.getDirectory()).getDirectoryHandle('works')
+      for await (const name of works.keys()) names.push(name)
+    } catch (error) {
+      if (error.name !== 'NotFoundError') throw error
+    }
+    return names.sort()
+  })
+
+/** 本棚の記録のファイルの中身。 */
+const shelfBytes = (page) =>
+  page.evaluate(async () => {
+    const bytes = []
+    try {
+      const shelf = await (await navigator.storage.getDirectory()).getDirectoryHandle('shelf')
+      for (const name of ['a', 'b']) {
+        const file = await (await shelf.getFileHandle(name)).getFile()
+        bytes.push(...new Uint8Array(await file.arrayBuffer()))
+      }
+    } catch (error) {
+      if (error.name !== 'NotFoundError') throw error
+    }
+    return bytes
+  })
+
+await check('アドレスの ?work= で開く作品を選べる。使えない名前は無いものとして、今までの work を開く', async ({ context }) => {
+  const named = await Screen.open(context, url, undefined, '&work=abc123')
+  await named.commit('名前のある作品')
+  await named.saved()
+  await named.page.close()
+  const plain = await Screen.open(context, url)
+  assert.equal(await plain.text(), '', '別の作品の文が出た')
+  await plain.commit('今までの作品')
+  await plain.saved()
+  await plain.page.close()
+  // 英小文字と数字だけの64字まで。ほかは、パスに使えないので無いものとする
+  const bad = ['ABC', 'a-b', '..%2Fx', '%E3%81%82', 'a'.repeat(65), '']
+  for (const name of bad) {
+    const screen = await Screen.open(context, url, undefined, `&work=${name}`)
+    assert.equal(await screen.text(), '今までの作品', name)
+    await screen.page.close()
+  }
+  const longest = 'z'.repeat(64)
+  const edge = await Screen.open(context, url, undefined, `&work=${longest}`)
+  assert.equal(await edge.text(), '')
+  await edge.commit('64字の名前')
+  await edge.saved()
+  await edge.page.close()
+  const again = await Screen.open(context, url, undefined, '&work=abc123')
+  assert.equal(await again.text(), '名前のある作品')
+  assert.deepEqual(await folders(again.page), ['abc123', longest, 'work'].sort())
+})
+
+await check('開いた作品の名前と題名が、本棚に写る', async ({ context }) => {
+  const screen = await Screen.open(context, url, undefined, '&work=abc123')
+  await screen.commit('本文')
+  await screen.saved()
+  await screen.page.mouse.click(40, 24)
+  await screen.settle()
+  await screen.commit('霧笛')
+  await screen.press('Enter')
+  await screen.saved()
+  const shows = async (words) => {
+    for (let wait = 0; wait < 100; wait++) {
+      const bytes = Buffer.from(await shelfBytes(screen.page))
+      if (words.every((word) => bytes.includes(word))) return
+      await new Promise((done) => setTimeout(done, 100))
+    }
+    throw new Error(`本棚に ${words} が無い`)
+  }
+  await shows(['abc123', '霧笛'])
+  // 作品の側は、本棚に関係なく開き直せる
+  await screen.page.reload()
+  await screen.ready()
+  assert.equal(await screen.text(), '本文')
+  assert.deepEqual(screen.errors, [])
+})
+
+await check('本棚は、書けるようになってから開く。開いてすぐ題名を変えて閉じても、次に開くと写る', async ({ context }) => {
+  // 裏の処理を始めたときに、まだ読み込み中の画面が出ていたか
+  const watch = () => {
+    window.started = []
+    window.Worker = class extends Worker {
+      constructor(url, options) {
+        super(url, options)
+        window.started.push([options.name, !!document.getElementById('loading')])
+      }
+    }
+  }
+  const screen = await Screen.open(context, url, watch, '&work=abc123')
+  await screen.page.waitForFunction(() => window.started.length === 2)
+  assert.deepEqual(await screen.page.evaluate(() => window.started), [['work:abc123', true], ['shelf', false]])
+  await screen.page.close()
+
+  // 本棚を開けないまま題名を変えて閉じる
+  const broken = () => {
+    window.Worker = class extends Worker {
+      constructor(url, options) {
+        if (options.name === 'shelf') throw new Error('試験のために開かせない')
+        super(url, options)
+      }
+    }
+  }
+  const first = await Screen.open(context, url, broken, '&work=abc123')
+  await first.page.mouse.click(40, 24)
+  await first.settle()
+  await first.commit('霧笛')
+  await first.press('Enter')
+  await first.saved()
+  await first.page.close()
+  const next = await Screen.open(context, url, undefined, '&work=abc123')
+  const written = async () => Buffer.from(await shelfBytes(next.page)).includes('霧笛')
+  for (let i = 0; i < 100 && !(await written()); i++) await wait(100)
+  assert.ok(await written(), '題名が本棚に写らない')
+  assert.deepEqual([...first.errors, ...next.errors], [])
+})
+
 await check('保存した文章が壊れていたら、新しい作品として始めない', async ({ context, open }) => {
   const first = await open()
   await first.commit('大事な文')
@@ -1473,7 +1598,7 @@ const longText = () => {
 }
 
 for (const [name, init] of [['縦書き'], ['横書き', horizontal]]) {
-  await check(`20万字・${name}：スクロールバーをつかんで、先頭・中ほど・末尾へ動ける`, async ({ open }) => {
+  await checkSpeed(`20万字・${name}：スクロールバーをつかんで、先頭・中ほど・末尾へ動ける`, async ({ open }) => {
     const screen = await open(init)
     await screen.until((now) => now.status === '保存済み')
     assert.equal((await screen.probe()).barX, undefined, '収まる文章で、バーが出た')
@@ -1566,7 +1691,7 @@ for (const [name, init] of [['縦書き'], ['横書き', horizontal]]) {
 
 for (const vertical of [true, false]) {
   const name = vertical ? '狭い窓・縦書き' : 'スマホ・横書き'
-  await check(`20万字・${name}：キーボードの出し入れが重くならない`, async ({ open }) => {
+  await checkSpeed(`20万字・${name}：キーボードの出し入れが重くならない`, async ({ open }) => {
     const screen = await open(`(${fakeKeyboard})()`)
     await screen.until((now) => now.mode === 'Writable')
     await screen.paste(longText())
@@ -1787,7 +1912,8 @@ await check('スマホ・縦書き：長押しで選んだ文をコピーでき�
   const chosen = await screen.probe()
   assert.ok(chosen.end > chosen.start, '長押しで選べない')
   const word = (await screen.text()).slice(chosen.start, chosen.end)
-  await screen.press('Control+c')
+  // スマホにはキーが無いので、帯の「コピー」（左から3つ目）を指で押す
+  await tap(screen, chosen.tool2X, chosen.tool2Y)
   await wait(200)
   assert.equal(await screen.page.evaluate(() => navigator.clipboard.readText()), word)
   // 勢いで動いている所を指で止めても、キーボードは出ない
@@ -1840,7 +1966,7 @@ await check('20万字・スマホ・縦書き：中ほどを見ているとき�
   assert.deepEqual(screen.errors, [])
 }, PHONE)
 
-await check('20万字：打鍵とスクロールが速く、開き直しても残る', async ({ open }) => {
+await checkSpeed('20万字：打鍵とスクロールが速く、開き直しても残る', async ({ open }) => {
   const screen = await open()
   const long = longText()
   let start = Date.now()
@@ -1892,7 +2018,7 @@ const oneParagraph = () => {
   return long
 }
 
-await check('20万字・改行なし：中ほどで打つ計算が速く、打つのをやめると描くのが止まる', async ({ open }) => {
+await checkSpeed('20万字・改行なし：中ほどで打つ計算が速く、打つのをやめると描くのが止まる', async ({ open }) => {
   const screen = await open()
   const long = oneParagraph()
   assert.ok(!long.includes('\n'))
@@ -2893,8 +3019,49 @@ await check('?viewport を付けると、値が左下に出て、押しても邪
   assert.deepEqual([...plain.errors, ...shown.errors], [])
 }, PHONE)
 
+await check('?times を付けると、書けたあとに時間の表が出て、すべての行に数があり、上から順に増える。付けなければ、times.js を読まず、何も出さない', async ({ context, open }) => {
+  server.reset()
+  const plain = await open(SPLIT)
+  assert.equal(await plain.page.$('#times'), null)
+  assert.ok(!server.asked.includes('times.js'), 'times.js を読んでいる')
+  const asked = server.asked.length
+  const shown = await Screen.open(context, url, SPLIT, '&times')
+  await shown.paste(SAMPLE)
+  await shown.page.waitForSelector('#times')
+  const table = await shown.page.evaluate(() => ({
+    rows: [...document.querySelectorAll('#times tbody tr')].map((row) => [...row.children].map((cell) => cell.textContent)),
+    text: document.getElementById('times').innerText,
+    size: Math.min(...[...document.querySelectorAll('#times, #times *')].map((element) => parseFloat(getComputedStyle(element).fontSize))),
+    box: document.getElementById('times').getBoundingClientRect().toJSON(),
+  }))
+  assert.equal(table.rows.length, 9)
+  const times = table.rows.map(([, time]) => Number(time))
+  assert.ok(times.every(Number.isInteger), `数でない行がある：${table.rows.join(' / ')}`)
+  assert.deepEqual(times, [...times].sort((a, b) => a - b), `時刻が順に増えない：${times}`)
+  assert.ok(table.rows.some(([label]) => label === '書けるようになった'))
+  for (const word of ['ブラウザ：', '画面：390×720', 'プログラム：', 'フォント：', '本文：', 'ブラウザを終わらせてから']) {
+    assert.ok(table.text.includes(word), `「${word}」が無い：${table.text}`)
+  }
+  assert.ok(!table.text.includes('吾輩'), '本文が出ている')
+  assert.ok(table.size >= 12, `文字が小さい ${table.size}px`)
+  assert.ok(table.box.left >= 0 && table.box.right <= 390 && table.box.bottom <= 720, '画面からはみ出す')
+  assert.ok(server.asked.slice(asked).includes('times.js'))
+  // 押すと消える
+  await shown.page.click('#times')
+  assert.equal(await shown.page.$('#times'), null)
+  // 付けないときに頼むファイルは、付けるときから times.js を引いたもの
+  server.reset()
+  const again = await Screen.open(context, url, SPLIT, '')
+  const without = server.asked.filter((name) => name !== 'favicon.ico')
+  server.reset()
+  const withTimes = await Screen.open(context, url, SPLIT, '&times')
+  await withTimes.page.waitForSelector('#times')
+  assert.deepEqual(server.asked.filter((name) => name !== 'times.js' && name !== 'favicon.ico'), without)
+  assert.deepEqual([...plain.errors, ...shown.errors, ...again.errors, ...withTimes.errors], [])
+}, PHONE)
+
 for (const [name, make] of [['改行あり', () => longText()], ['改行なし', () => oneParagraph()]]) {
-  await check(`20万字・スマホ縦書きで書く（${name}）：打鍵の計算と描画が速く、止まれば描かない`, async ({ open }) => {
+  await checkSpeed(`20万字・スマホ縦書きで書く（${name}）：打鍵の計算と描画が速く、止まれば描かない`, async ({ open }) => {
     const screen = await open(SPLIT)
     const long = make()
     await screen.paste(long)
@@ -2944,5 +3111,7 @@ for (const [name, make] of [['改行あり', () => longText()], ['改行なし',
 
 await checkFonts({ check, server, reopens, asks })
 await checkMisuse({ check, server })
+await checkFingerTools({ check, PHONE, SAMPLE, DIRECTION, touching, tap, flick, asksKeyboard })
+await checkRecord({ check, server, PHONE, SAMPLE, asksKeyboard })
 
 suite.finish()

@@ -1,29 +1,29 @@
-//! 裏の処理。1つの作品を開き、書く権利を持つ間だけ保存する。
+//! 裏の処理。1つの記録（作品か、本棚）を開き、書く権利を持つ間だけ保存する。
 //!
-//! 書く権利は、作品ごとの Web Locks の鍵で表す。鍵はブラウザの中で1つしか無く、持っているタブが
-//! 閉じても落ちても返る。ほかのタブとの相談は、作品ごとの BroadcastChannel で行う。
+//! 書く権利は、記録ごとの Web Locks の鍵で表す。鍵はブラウザの中で1つしか無く、持っているタブが
+//! 閉じても落ちても返る。ほかのタブとの相談は、記録ごとの BroadcastChannel で行う。
+//!
+//! 本棚の記録は、開くときに中身まで確かめ、壊れていたら別の名前で残して空にする（作品は、壊れていても
+//! 上書きしない）。本棚は作品の写しなので、作り直せる。
 
 use std::{cell::RefCell, rc::Rc, time::Duration};
 
 use app::{StorageError, TAKE_OVER};
-use js_sys::{Array, Uint8Array};
+use js_sys::Array;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
-    AbortController, BroadcastChannel, DedicatedWorkerGlobalScope, File, FileSystemDirectoryHandle,
-    FileSystemFileHandle, FileSystemGetDirectoryOptions, FileSystemGetFileOptions,
-    FileSystemReadWriteOptions, FileSystemSyncAccessHandle, MessageEvent,
+    AbortController, BroadcastChannel, DedicatedWorkerGlobalScope, FileSystemDirectoryHandle,
+    FileSystemReadWriteOptions, FileSystemRemoveOptions, FileSystemSyncAccessHandle, MessageEvent,
 };
 
 use crate::{
     browser::{self, Lock, failed, sleep, unavailable},
+    files,
     message::{Command, Reply},
     slots::{self, Disk, Slots},
+    store::{FILES, Store},
 };
-
-/// 作品のフォルダを入れる所。
-const ROOT: &str = "works";
-const FILES: [&str; 2] = ["a", "b"];
 
 /// 鍵が空くのを待つ時間。開き直した直後は、前のページがまだ鍵を返していないことがある。
 const REOPEN: Duration = Duration::from_secs(1);
@@ -31,9 +31,11 @@ const REOPEN: Duration = Duration::from_secs(1);
 const HANDLES: Duration = Duration::from_secs(2);
 /// 書く権利を移すよう頼む間隔。
 const ASK_EVERY: Duration = Duration::from_secs(1);
-/// 読んでいる間に書き換わったときに、読み直す間隔と回数。
+/// ファイルを手放すのを待つ間隔。
 const READ_AGAIN: Duration = Duration::from_millis(50);
-const READS: usize = 40;
+
+/// 壊れた本棚を残すフォルダの名前の頭。あとに時刻が付く。
+const DAMAGED: &str = "shelf-damaged-";
 
 /// `[ASK, 諦める時刻]` の形で送る。
 const ASK: &str = "ask";
@@ -44,7 +46,7 @@ const NO_ANSWER: &str = "no-answer";
 
 struct Desk {
     scope: DedicatedWorkerGlobalScope,
-    work: String,
+    store: Store,
     channel: BroadcastChannel,
     writer: RefCell<Option<Writer>>,
     /// 権利が移るのを待っている間だけある
@@ -57,17 +59,20 @@ struct Writer {
     lock: Lock,
 }
 
-/// 裏の処理を始める。作品の名前は、Worker の名前で受け取る。
+/// 裏の処理を始める。置き場は、Worker の名前で受け取る。
 pub fn run() {
     let scope: DedicatedWorkerGlobalScope = js_sys::global().unchecked_into();
-    let work = scope.name();
-    let channel = match BroadcastChannel::new(&format!("fuminel-work:{work}")) {
+    let Some(store) = Store::decode(&scope.name()) else {
+        let error = StorageError::Other("知らない置き場".to_owned());
+        return post(&scope, &Reply::Stopped(error));
+    };
+    let channel = match BroadcastChannel::new(&store.key()) {
         Ok(channel) => channel,
         Err(error) => return post(&scope, &Reply::Stopped(unavailable(error))),
     };
     let desk = Rc::new(Desk {
         scope,
-        work,
+        store,
         channel,
         writer: RefCell::default(),
         taking: RefCell::default(),
@@ -113,7 +118,8 @@ impl Desk {
         match self.lock_soon().await {
             Ok(lock) => self.write_here(&directory, lock).await,
             Err(reason) if reason == NO_ANSWER => {
-                let body = read(&directory).await?;
+                let body = files::read(&directory, true).await?;
+                let body = body.map(|(body, _)| body);
                 let writable = false;
                 self.reply(&Reply::Opened { writable, body });
                 Ok(())
@@ -123,7 +129,7 @@ impl Desk {
     }
 
     async fn lock(&self, controller: &AbortController) -> Result<Lock, JsValue> {
-        Lock::take(&format!("fuminel-work:{}", self.work), &controller.signal()).await
+        Lock::take(&self.store.key(), &controller.signal()).await
     }
 
     /// 鍵を [`REOPEN`] の間だけ待つ。取れなければ [`NO_ANSWER`] を返す。
@@ -137,14 +143,7 @@ impl Desk {
     }
 
     async fn directory(&self) -> Result<FileSystemDirectoryHandle, JsValue> {
-        let options = FileSystemGetDirectoryOptions::new();
-        options.set_create(true);
-        let mut directory = browser::root().await?;
-        for name in [ROOT, &self.work] {
-            let next = directory.get_directory_handle_with_options(name, &options);
-            directory = JsFuture::from(next).await?.unchecked_into();
-        }
-        Ok(directory)
+        files::make_directory(&self.store.path()).await
     }
 
     /// 鍵を取ったので、書けるように開く。
@@ -154,10 +153,10 @@ impl Desk {
         lock: Lock,
     ) -> Result<(), StorageError> {
         let opened = match open_handles(directory).await {
-            Ok(handles) => {
-                let files = handles.clone().map(Handle);
-                Slots::open(files).inspect_err(|_| handles.iter().for_each(|h| h.close()))
-            }
+            Ok(handles) => self
+                .open_slots(&handles)
+                .await
+                .inspect_err(|_| handles.iter().for_each(|h| h.close())),
             Err(error) => Err(error),
         };
         match opened {
@@ -174,6 +173,54 @@ impl Desk {
                 Err(error)
             }
         }
+    }
+
+    /// 保存してあるものを読む。本棚は、中身が壊れていたら、別の名前で残して空にする。
+    async fn open_slots(
+        &self,
+        handles: &[FileSystemSyncAccessHandle; 2],
+    ) -> Result<(Slots<Handle>, Option<Vec<u8>>), StorageError> {
+        let open = || Slots::open(handles.clone().map(Handle));
+        let opened = open().and_then(|(slots, body)| {
+            let valid = body.as_deref().map_or(Ok(()), slots::validate);
+            valid.map(|()| (slots, body))
+        });
+        match opened {
+            Err(StorageError::Data(error))
+                if self.store == Store::Shelf && error != sync::Error::Format =>
+            {
+                self.keep_damaged(handles).await?;
+                open()
+            }
+            opened => opened,
+        }
+    }
+
+    /// 壊れた本棚を、`shelf-damaged-<時刻>/` に写して、元のファイルを空にする。ほかの写しは消し、
+    /// 残すのは新しいものだけ。写しには題名と字数の一覧しか入っていない。
+    async fn keep_damaged(
+        &self,
+        handles: &[FileSystemSyncAccessHandle; 2],
+    ) -> Result<(), StorageError> {
+        let name = format!("{DAMAGED}{}", js_sys::Date::now() as u64);
+        let copy = files::make_directory(&[&name]).await.map_err(unavailable)?;
+        for (handle, file) in handles.iter().zip(FILES) {
+            let bytes = Handle(handle.clone()).read()?;
+            let target = Handle(open_handle(&copy, file).await?);
+            let mut target = target;
+            let written = target.write(0, &bytes).and_then(|()| target.flush());
+            target.0.close();
+            written?;
+        }
+        // 写せたあとで消す
+        for handle in handles {
+            let mut handle = Handle(handle.clone());
+            handle.truncate(0)?;
+            handle.flush()?;
+        }
+        // 古い写しは、新しいものを残せてから消す。消せなくても、本棚は開く
+        let _ = remove_older(&name).await;
+        Ok(())
     }
 
     fn command(self: &Rc<Self>, command: Command) {
@@ -203,9 +250,10 @@ impl Desk {
 
     async fn read_again(&self) {
         let body = match self.directory().await {
-            Ok(directory) => read(&directory).await.ok().flatten(),
+            Ok(directory) => files::read(&directory, true).await.ok().flatten(),
             Err(_) => None,
         };
+        let body = body.map(|(body, _)| body);
         // 読んでいる間に書けるようになっていたら、もっと新しい中身を渡し終えている
         if self.writer.borrow().is_none() {
             self.reply(&Reply::Read(body));
@@ -315,14 +363,17 @@ impl Desk {
     }
 }
 
-async fn file(
-    directory: &FileSystemDirectoryHandle,
-    name: &str,
-) -> Result<FileSystemFileHandle, JsValue> {
-    let options = FileSystemGetFileOptions::new();
-    options.set_create(true);
-    let file = directory.get_file_handle_with_options(name, &options);
-    Ok(JsFuture::from(file).await?.unchecked_into())
+/// `keep` 以外の、壊れた本棚の写しを消す。1つが消せなくても、残りは消す。
+async fn remove_older(keep: &str) -> Result<(), JsValue> {
+    let root = browser::root().await?;
+    let options = FileSystemRemoveOptions::new();
+    options.set_recursive(true);
+    for name in files::directory_names(&root).await? {
+        if name.starts_with(DAMAGED) && name != keep {
+            let _ = JsFuture::from(root.remove_entry_with_options(&name, &options)).await;
+        }
+    }
+    Ok(())
 }
 
 async fn open_handles(
@@ -342,7 +393,9 @@ async fn open_handle(
     directory: &FileSystemDirectoryHandle,
     name: &str,
 ) -> Result<FileSystemSyncAccessHandle, StorageError> {
-    let file = file(directory, name).await.map_err(unavailable)?;
+    let file = files::make_file(directory, name)
+        .await
+        .map_err(unavailable)?;
     let until = browser::clock() + HANDLES;
     loop {
         match browser::access_handle(&file).await {
@@ -351,49 +404,6 @@ async fn open_handle(
             Err(_) => sleep(READ_AGAIN).await,
         }
     }
-}
-
-/// 別のタブが書いている間に、今の中身を読む。
-async fn read(directory: &FileSystemDirectoryHandle) -> Result<Option<Vec<u8>>, StorageError> {
-    let mut result = Err(StorageError::Other("読めない".to_owned()));
-    for _ in 0..READS {
-        result = match copies(directory).await {
-            Ok(Some([a, b])) => slots::read([&a, &b]),
-            Ok(None) => Err(StorageError::Other("書き換わり続けている".to_owned())),
-            Err(error) => Err(failed(error)),
-        };
-        if result.is_ok() {
-            break;
-        }
-        sleep(READ_AGAIN).await;
-    }
-    result
-}
-
-/// 2つのファイルの、同じ時の写し。読んでいる間に書き換わったら `None`。
-///
-/// 片方を読んだあとで作り直しが終わると、どちらにも中身が無いように見えるため、
-/// 前後で大きさと時刻を比べる。
-async fn copies(directory: &FileSystemDirectoryHandle) -> Result<Option<[Vec<u8>; 2]>, JsValue> {
-    let before = look(directory).await?;
-    let mut read = [Vec::new(), Vec::new()];
-    for (bytes, file) in read.iter_mut().zip(&before) {
-        let buffer = JsFuture::from(file.array_buffer()).await?;
-        *bytes = Uint8Array::new(&buffer).to_vec();
-    }
-    let after = look(directory).await?;
-    let same =
-        |(a, b): (&File, &File)| (a.size(), a.last_modified()) == (b.size(), b.last_modified());
-    Ok(before.iter().zip(&after).all(same).then_some(read))
-}
-
-async fn look(directory: &FileSystemDirectoryHandle) -> Result<[File; 2], JsValue> {
-    let mut found = Vec::new();
-    for name in FILES {
-        let file = file(directory, name).await?;
-        found.push(JsFuture::from(file.get_file()).await?.unchecked_into());
-    }
-    Ok(found.try_into().expect("2つ"))
 }
 
 struct Handle(FileSystemSyncAccessHandle);

@@ -1,0 +1,146 @@
+// `?record` で取った記録（crates/web/www/record.js）を、開いた画面に流す（#162）。
+//
+// 指は `touching` と同じ CDP の出来事で、見えている範囲は `fakeKeyboard` の値で、文字は同じ数の「あ」で、記録の時刻の順に流す。
+// 記録に入っているのは、字数だけで、本文の文字は無い。流す画面には、取ったときと同じ本文を入れておく。
+// 画面は、`fakeKeyboard` を入れて開いたもの（`window.keyboard` がある）。
+import { setTimeout as wait } from 'node:timers/promises'
+
+/** 取った記録の中で、流すときに押し直す名前のあるキー。Enter・Backspace・Delete は、入力の出来事から押し直す。 */
+const KEYS = new Set(['ArrowLeft', 'ArrowRight', 'ArrowUp', 'ArrowDown', 'Home', 'End', 'PageUp', 'PageDown', 'Escape', 'Tab'])
+const LETTER = 'あ'
+
+/** 出来事の種類ごとの、流すものの数。流さないもの（結果として起きるもの）は数えない。 */
+const REPLAYED = new Set([
+  'pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'compositionupdate', 'compositionend', 'input',
+  'keydown', 'keyup', 'vv-resize', 'vv-scroll', 'resize',
+])
+
+/** 記録（文字列でも、読んだものでもよい）を、時刻の順に並べて返す。 */
+export const parse = (record) => {
+  const parsed = typeof record === 'string' ? JSON.parse(record) : record
+  const events = parsed.events.map((entry, order) => [entry, order]).sort((a, b) => a[0][0] - b[0][0] || a[1] - b[1]).map(([entry]) => entry)
+  return { ...parsed, events }
+}
+
+/** 記録に残った「キーボードを頼んだ」回数（`inputmode` を `text` にした回数）。 */
+export const asked = (record) => parse(record).events.filter(([, name, value]) => name === 'inputmode' && value === 'text').length
+
+/** 記録の終わりの、見えている範囲と canvas の位置。 */
+export const lastView = (record) => {
+  const entry = parse(record).events.findLast(([, name]) => name === 'vv-resize' || name === 'vv-scroll' || name === 'resize')
+  return entry ? entry.slice(1) : null
+}
+
+/**
+ * `record` を `screen` に流す。`speed` が 2 なら、2倍の速さで流す。
+ * 流しながら、1コマごとの `probe` を集めて返す。`played` は、流した出来事の数。
+ */
+export const replay = async (screen, record, { speed = 1 } = {}) => {
+  const { events, screen: size } = parse(record)
+  const { page } = screen
+  const current = page.viewportSize()
+  if (current.width !== size[0] || current.height !== size[1]) await page.setViewportSize({ width: size[0], height: size[1] })
+  if (!(await page.evaluate(() => typeof window.keyboard === 'function'))) throw new Error('fakeKeyboard を入れて開いた画面が要る')
+
+  const touch = (type, fingers) =>
+    screen.cdp.send('Input.dispatchTouchEvent', { type, touchPoints: [...fingers.values()].map(({ id, x, y }) => ({ id, x, y })) })
+  const fingers = new Map()
+  let composing = false
+
+  const act = async ([, name, ...values]) => {
+    switch (name) {
+      case 'pointerdown':
+      case 'pointermove':
+      case 'pointerup':
+      case 'pointercancel': {
+        const [id, type, x, y] = values
+        if (type === 'touch') {
+          if (name === 'pointerdown') {
+            fingers.set(id, { id, x, y })
+            await touch('touchStart', fingers)
+          } else if (name === 'pointermove') {
+            if (fingers.has(id)) {
+              fingers.set(id, { id, x, y })
+              await touch('touchMove', fingers)
+            }
+          } else if (fingers.delete(id)) {
+            await touch(name === 'pointerup' ? 'touchEnd' : 'touchCancel', fingers)
+          }
+        } else if (type === 'mouse') {
+          await page.mouse.move(x, y)
+          if (name === 'pointerdown') await page.mouse.down()
+          if (name === 'pointerup') await page.mouse.up()
+        }
+        return
+      }
+      case 'compositionupdate':
+        composing = true
+        await screen.compose(LETTER.repeat(values[1]))
+        return
+      case 'compositionend':
+        composing = false
+        // 確定した字数。0 なら、取り消し
+        await (values[1] > 0 ? screen.commit(LETTER.repeat(values[1])) : screen.compose(''))
+        return
+      case 'input': {
+        const [type, length] = values
+        if (composing) return
+        if (type === 'insertText' || type === 'insertReplacementText') {
+          if (length > 0) await screen.commit(LETTER.repeat(length))
+        } else if (type === 'deleteContentBackward') await page.keyboard.press('Backspace')
+        else if (type === 'deleteContentForward') await page.keyboard.press('Delete')
+        else if (type === 'insertParagraph' || type === 'insertLineBreak') await page.keyboard.press('Enter')
+        return
+      }
+      case 'keydown':
+        if (KEYS.has(values[0])) await page.keyboard.down(values[0])
+        return
+      case 'keyup':
+        if (KEYS.has(values[0])) await page.keyboard.up(values[0])
+        return
+      case 'vv-resize':
+      case 'vv-scroll': {
+        const [top, height, scale, inner] = values
+        await page.evaluate(
+          ([type, top, height, scale, inner]) => {
+            const seen = window.visualViewport
+            seen.scale = scale || 1
+            seen.hidden = Math.max(0, Math.round(inner - height * seen.scale))
+            seen.top = top ?? 0
+            seen.dispatchEvent(new Event(type))
+          },
+          [name === 'vv-resize' ? 'resize' : 'scroll', top, height, scale, inner],
+        )
+        return
+      }
+      case 'resize': {
+        const height = Math.round(values[3])
+        if (height > 0 && height !== page.viewportSize().height) await page.setViewportSize({ width: page.viewportSize().width, height })
+        return
+      }
+    }
+  }
+
+  const probes = []
+  let running = true
+  const collecting = (async () => {
+    while (running) probes.push(await screen.probe())
+  })()
+  let played = 0
+  try {
+    const began = performance.now()
+    const first = events.find(([, name]) => REPLAYED.has(name))?.[0] ?? 0
+    for (const entry of events) {
+      if (!REPLAYED.has(entry[1])) continue
+      const left = began + (entry[0] - first) / speed - performance.now()
+      if (left > 1) await wait(left)
+      await act(entry)
+      played++
+    }
+    await wait(300)
+  } finally {
+    running = false
+    await collecting
+  }
+  return { probes, played }
+}

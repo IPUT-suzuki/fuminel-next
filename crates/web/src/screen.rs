@@ -134,6 +134,7 @@ impl Room {
 
 impl Screen {
     pub fn new(fonts: Fonts, ready: Function, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        crate::mark("screen");
         let settings = Settings::load();
         ui::set_dark(settings.dark, cx);
         let changed = Self::from_outside(window, cx, |screen, (), window, cx| {
@@ -232,6 +233,11 @@ impl Screen {
         }
     }
 
+    /// 本文の字数。
+    pub fn text_length(&self, cx: &App) -> usize {
+        self.editor.read(cx).text().chars().count()
+    }
+
     fn on_work_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let access = self.book.access();
         if self.book.is_opened() {
@@ -249,6 +255,9 @@ impl Screen {
                 self.book.find_scene();
             }
             let first = !std::mem::replace(&mut self.opened, true);
+            if first {
+                crate::mark("opened");
+            }
             self.editor.update(cx, |editor, cx| {
                 if first {
                     editor.open(cx);
@@ -270,8 +279,9 @@ impl Screen {
         {
             // 描いた画面を見せてから、読み込み中の画面を外す
             cx.on_next_frame(window, move |_, window, cx| {
-                cx.on_next_frame(window, move |_, _, _| {
+                cx.on_next_frame(window, move |screen, _, _| {
                     let _ = ready.call0(&JsValue::NULL);
+                    screen.book.open_shelf();
                 });
                 cx.notify();
             });
@@ -340,12 +350,14 @@ impl Screen {
                 "コピーできませんでした。本文はそのままです。もう一度お試しください。",
                 cx,
             ),
-            EditorEvent::PasteFailed => {
-                self.toast(
-                    "貼り付けできませんでした。Ctrl+V なら貼り付けられます。",
-                    cx,
-                );
-            }
+            EditorEvent::PasteFailed { finger: true } => self.toast(
+                "貼り付けできませんでした。ブラウザの確認で「ペースト」か「許可」を押してください。",
+                cx,
+            ),
+            EditorEvent::PasteFailed { finger: false } => self.toast(
+                "貼り付けできませんでした。Ctrl+V なら貼り付けられます。",
+                cx,
+            ),
             EditorEvent::NothingToPaste => self.toast("貼り付けられる文字がありません。", cx),
         }
     }
@@ -414,6 +426,7 @@ impl Screen {
         self.editor.update(cx, |editor, cx| {
             editor.set_style(style, cx);
             editor.set_split(hidden, cx);
+            editor.set_keyboard(self.room.is_some(), cx);
         });
     }
 

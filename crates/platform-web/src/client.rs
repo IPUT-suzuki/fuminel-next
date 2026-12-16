@@ -9,6 +9,7 @@ use crate::{
     browser,
     message::{Command, Reply},
     slots,
+    store::Store,
 };
 
 pub struct WebStorage {
@@ -19,11 +20,11 @@ pub struct WebStorage {
 type Listener = Closure<dyn FnMut(web_sys::Event)>;
 
 impl WebStorage {
-    /// 裏の処理を始める。裏の処理は、すぐに `work` を開く。
-    pub fn start(worker_url: &str, work: &str) -> Result<Self, StorageError> {
+    /// 裏の処理を始める。裏の処理は、すぐに `store` を開く。
+    pub fn start(worker_url: &str, store: &Store) -> Result<Self, StorageError> {
         let options = WorkerOptions::new();
         options.set_type(WorkerType::Module);
-        options.set_name(work);
+        options.set_name(&store.encode());
         let worker = Worker::new_with_options(worker_url, &options);
         Ok(Self {
             worker: worker.map_err(browser::unavailable)?,

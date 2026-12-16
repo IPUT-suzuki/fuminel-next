@@ -6,10 +6,11 @@
 //! 読む処理は [`State`] を見るだけで、書かない。操作は [`Work`] に足してあり、どれも先に失敗する条件を
 //! 全部確かめてから書き始める。失敗したときは何も書いていない。
 
-use std::{collections::HashMap, time::Duration};
+use std::{collections::HashMap, sync::Arc, time::Duration};
 
 use model::{
-    DeviceId, Home, Kind, Node, NodeId, Op, OpId, Order, ParaId, Part, Place, State, Version,
+    Content, DeviceId, Home, Kind, Node, NodeId, Op, OpId, Order, ParaId, Part, Place, State,
+    Version,
 };
 use sync::Replica;
 
@@ -120,10 +121,12 @@ fn rows_below(
 
 /// 節とその下の本文の字数。数え方は `EditorView::character_count` と同じで、改行と空白を数えない。
 ///
-/// 段落の id と版ごとに覚え、[`Self::update`] では変わった段落だけ数え直す。
+/// 段落ごとに、数えた中身と字数を覚え、[`Self::update`] では中身が替わった段落だけ数え直す。
+/// 続けて書いた分は1つの変更にまとまり、段落の版が変わらないので、版では見分けない。中身を持ち続ける
+/// ので、書き換えは必ず別の `Arc` になる。
 #[derive(Debug, Default)]
 pub struct Counts {
-    paragraphs: HashMap<(ParaId, Version), usize>,
+    paragraphs: HashMap<ParaId, (Arc<Content>, usize)>,
     totals: HashMap<NodeId, usize>,
     recounted: usize,
 }
@@ -143,12 +146,13 @@ impl Counts {
                 let Some(shown) = &paragraph.main else {
                     continue;
                 };
-                let key = (paragraph.id, shown.version);
-                let count = self.paragraphs.get(&key).copied().unwrap_or_else(|| {
+                let known = self.paragraphs.get(&paragraph.id);
+                let known = known.filter(|(content, _)| Arc::ptr_eq(content, &shown.content));
+                let count = known.map(|(_, count)| *count).unwrap_or_else(|| {
                     self.recounted += 1;
                     characters(&shown.content.text)
                 });
-                seen.insert(key, count);
+                seen.insert(paragraph.id, (shown.content.clone(), count));
                 *own.entry(home.node).or_default() += count;
             }
         }
