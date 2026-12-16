@@ -8,11 +8,15 @@
     const query = new URLSearchParams(location.search)
     await init()
     const start = performance.now()
-    app.open(query.get('worker') ?? './worker.js', query.get('work') ?? 'work', () => {
-      // 開くのにかかった時間
-      window.took ??= performance.now() - start
-      window.changed?.()
-    })
+    // 本棚だけを開くときは、`nowork` を付ける
+    if (!query.has('nowork')) {
+      app.open(query.get('worker') ?? './worker.js', query.get('work') ?? 'work', () => {
+        // 開くのにかかった時間
+        window.took ??= performance.now() - start
+        window.changed?.()
+      })
+    }
+    if (query.has('shelf')) app.shelf_open(query.get('shelf-worker') ?? query.get('worker') ?? './worker.js', () => window.shelfChanged?.())
     window.app = app
   </script>
 </html>

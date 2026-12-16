@@ -201,6 +201,13 @@ fn length(size: usize) -> [u8; 4] {
     size.to_le_bytes()
 }
 
+/// 開けるか。壊れていれば [`StorageError::Data`]。
+pub fn validate(body: &[u8]) -> Result<()> {
+    let stored = unpack(body)?;
+    let opened = sync::Replica::open(stored, 0);
+    opened.map(|_| ()).map_err(StorageError::Data)
+}
+
 pub fn unpack(body: &[u8]) -> Result<Stored> {
     let (mut rest, journal) = split(body)?;
     let mut parts = Vec::new();

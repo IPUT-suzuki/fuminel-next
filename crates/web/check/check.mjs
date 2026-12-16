@@ -1199,6 +1199,88 @@ await check('保存の処理が止まっても、文が残っていれば、ふ�
   assert.equal(await screen.text(), '保存した文')
 })
 
+/** 端末にある作品のフォルダの名前。 */
+const folders = (page) =>
+  page.evaluate(async () => {
+    const names = []
+    try {
+      const works = await (await navigator.storage.getDirectory()).getDirectoryHandle('works')
+      for await (const name of works.keys()) names.push(name)
+    } catch (error) {
+      if (error.name !== 'NotFoundError') throw error
+    }
+    return names.sort()
+  })
+
+/** 本棚の記録のファイルの中身。 */
+const shelfBytes = (page) =>
+  page.evaluate(async () => {
+    const bytes = []
+    try {
+      const shelf = await (await navigator.storage.getDirectory()).getDirectoryHandle('shelf')
+      for (const name of ['a', 'b']) {
+        const file = await (await shelf.getFileHandle(name)).getFile()
+        bytes.push(...new Uint8Array(await file.arrayBuffer()))
+      }
+    } catch (error) {
+      if (error.name !== 'NotFoundError') throw error
+    }
+    return bytes
+  })
+
+await check('アドレスの ?work= で開く作品を選べる。使えない名前は無いものとして、今までの work を開く', async ({ context }) => {
+  const named = await Screen.open(context, url, undefined, '&work=abc123')
+  await named.commit('名前のある作品')
+  await named.saved()
+  await named.page.close()
+  const plain = await Screen.open(context, url)
+  assert.equal(await plain.text(), '', '別の作品の文が出た')
+  await plain.commit('今までの作品')
+  await plain.saved()
+  await plain.page.close()
+  // 英小文字と数字だけの64字まで。ほかは、パスに使えないので無いものとする
+  const bad = ['ABC', 'a-b', '..%2Fx', '%E3%81%82', 'a'.repeat(65), '']
+  for (const name of bad) {
+    const screen = await Screen.open(context, url, undefined, `&work=${name}`)
+    assert.equal(await screen.text(), '今までの作品', name)
+    await screen.page.close()
+  }
+  const longest = 'z'.repeat(64)
+  const edge = await Screen.open(context, url, undefined, `&work=${longest}`)
+  assert.equal(await edge.text(), '')
+  await edge.commit('64字の名前')
+  await edge.saved()
+  await edge.page.close()
+  const again = await Screen.open(context, url, undefined, '&work=abc123')
+  assert.equal(await again.text(), '名前のある作品')
+  assert.deepEqual(await folders(again.page), ['abc123', longest, 'work'].sort())
+})
+
+await check('開いた作品の名前と題名が、本棚に写る', async ({ context }) => {
+  const screen = await Screen.open(context, url, undefined, '&work=abc123')
+  await screen.commit('本文')
+  await screen.saved()
+  await screen.page.mouse.click(40, 24)
+  await screen.settle()
+  await screen.commit('霧笛')
+  await screen.press('Enter')
+  await screen.saved()
+  const shows = async (words) => {
+    for (let wait = 0; wait < 100; wait++) {
+      const bytes = Buffer.from(await shelfBytes(screen.page))
+      if (words.every((word) => bytes.includes(word))) return
+      await new Promise((done) => setTimeout(done, 100))
+    }
+    throw new Error(`本棚に ${words} が無い`)
+  }
+  await shows(['abc123', '霧笛'])
+  // 作品の側は、本棚に関係なく開き直せる
+  await screen.page.reload()
+  await screen.ready()
+  assert.equal(await screen.text(), '本文')
+  assert.deepEqual(screen.errors, [])
+})
+
 await check('保存した文章が壊れていたら、新しい作品として始めない', async ({ context, open }) => {
   const first = await open()
   await first.commit('大事な文')
