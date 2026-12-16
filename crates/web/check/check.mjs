@@ -1229,18 +1229,43 @@ const NARROW = { viewport: PHONE.viewport }
 const touching = (screen) => (type, ...points) =>
   screen.cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y]) => ({ x, y })) })
 /**
- * 指で速くなぞって離す。本物の指のように、返事を待たずに 12 ミリ秒おきに動かす。
- * 返事を待つと、混んだ機械ではゆっくりなぞったことになり、勢いが付かない。一度に送ると、速さが決まらない。
+ * 指で速くなぞって離す。指の速さは、ページの時計（`performance.now`）で決まる。
+ * 混んだ機械では動きの間が空き、ゆっくりなぞったことになって勢いが付かないので、
+ * なぞる間は時計を止め、指が動くたびに 12 ミリ秒ずつ進める。離したら、続きから普通に進む。
+ * `hold` を渡すと、離したあとも時計を止めておく。`window.clock.pass(ms)` で進め、`window.clock.run()` で動かす。
  */
-const flick = async (screen, [x, y], [dx, dy]) => {
+const flick = async (screen, [x, y], [dx, dy], hold = false) => {
+  await screen.page.evaluate((hold) => {
+    window.clock?.run()
+    const real = window.clock?.real ?? performance.now.bind(performance)
+    let now = performance.now()
+    performance.now = () => now
+    const pass = (ms) => (now += ms)
+    let stopped = true
+    const run = () => {
+      if (!stopped) return
+      stopped = false
+      const ahead = now - real()
+      performance.now = () => real() + ahead
+      stop()
+    }
+    const moved = () => pass(12)
+    const left = () => {
+      stop()
+      if (!hold) setTimeout(run)
+    }
+    const stop = () => {
+      removeEventListener('pointermove', moved, true)
+      removeEventListener('pointerup', left, true)
+    }
+    addEventListener('pointermove', moved, true)
+    addEventListener('pointerup', left, true)
+    window.clock = { real, pass, run }
+  }, hold)
   const touch = touching(screen)
   await touch('touchStart', [x, y])
-  const sent = []
-  for (let i = 1; i <= 10; i++) {
-    await wait(12)
-    sent.push(touch('touchMove', [x + (dx * i) / 10, y + (dy * i) / 10]))
-  }
-  await Promise.all([...sent, touch('touchEnd')])
+  for (let i = 1; i <= 10; i++) await touch('touchMove', [x + (dx * i) / 10, y + (dy * i) / 10])
+  await touch('touchEnd')
 }
 const tap = async (screen, x, y) => {
   const touch = touching(screen)
@@ -1310,24 +1335,19 @@ await check('スマホ：なぞって送ったときと、読むだけのとき�
   // 勢いで末尾まで届かない長さ
   await first.paste(Array(200).fill(SAMPLE).join('\n'))
   await first.press('Control+Home')
-  const swipe = () => flick(first, [200, 600], [0, -300])
   const { caretY } = await first.probe()
-  await swipe()
+  await flick(first, [200, 600], [0, -300])
   const sent = (await first.probe()).caretY
   assert.ok(sent === undefined || sent < caretY - 60, `送られていない：${caretY} → ${sent}`)
   assert.equal(await asksKeyboard(first), false, '送ったら出た')
-  // 勢いで送られている途中に指を置いて、止める
-  const rolls = async () => {
-    await swipe()
-    const { paints } = await first.probe()
-    await wait(60)
-    return (await first.probe()).paints > paints
-  }
-  // 機械が遅れると、ゆっくりなぞったことになり、勢いが付かない。何度か試す
-  let rolling = false
-  for (let i = 0; i < 5 && !rolling; i++) rolling = await rolls()
-  assert.ok(rolling, '勢いで送られていない')
+  // 勢いで送られている途中に指を置いて、止める。時計を止めておくので、押す前に勢いが終わらない
+  await first.press('Control+Home')
+  await flick(first, [200, 600], [0, -300], true)
+  const { position } = await first.probe()
+  await first.page.evaluate(() => window.clock.pass(60))
+  await first.until((now) => now.position > position + 10)
   await tap(first, 200, 400)
+  await first.page.evaluate(() => window.clock.run())
   assert.equal(await asksKeyboard(first), false, '止めたら出た')
   assert.equal((await first.probe()).head, 0)
   await first.saved()
@@ -1769,21 +1789,17 @@ await check('スマホ：読む画面のなぞる・長押しでは切り替わ�
   await wait(200)
   assert.equal(await screen.page.evaluate(() => navigator.clipboard.readText()), word)
   assert.equal(await asksKeyboard(screen), false)
-  const swipe = () => flick(screen, [100, 400], [200, 0])
-  await swipe()
+  await flick(screen, [100, 400], [200, 0])
   await wait(1200)
   assert.equal((await screen.probe()).reading, true, 'なぞったら切り替わった')
   // 勢いで動いている所を指で止めても、切り替えない
-  // 機械が遅れると勢いが付かない。付くまで何度か試す
-  let rolling = false
-  for (let i = 0; i < 5 && !rolling; i++) {
-    await swipe()
-    const { paints } = await screen.probe()
-    await wait(60)
-    rolling = (await screen.probe()).paints > paints
-  }
-  assert.ok(rolling, '勢いで送られていない')
+  await screen.press('Control+Home')
+  await flick(screen, [100, 400], [200, 0], true)
+  const { position } = await screen.probe()
+  await screen.page.evaluate(() => window.clock.pass(60))
+  await screen.until((now) => now.position > position + 10)
   await tap(screen, 200, 400)
+  await screen.page.evaluate(() => window.clock.run())
   assert.equal((await screen.probe()).reading, true, '勢いを止めたら切り替わった')
   assert.equal(await screen.text(), Array(200).fill(SAMPLE).join('\n'))
   assert.deepEqual(screen.errors, [])
@@ -2359,16 +2375,11 @@ await check('スマホ・縦書きで書く：右は行を送り縦にも動か�
   assert.equal((await screen.probe()).shift, 18)
   await screen.commit('あ')
   assert.equal((await screen.probe()).shift, 0, '打ったのにカーソルの所へ戻らない')
-  // 勢いのあるなぞりも、右の面でも左の面でも、勢いが付いて送られる。機械が遅れると勢いが付かないので、何度か試す
+  // 勢いのあるなぞりも、右の面でも左の面でも、勢いが付いて送られる
   for (const x of [300, 60]) {
-    let rolled = false
-    for (let i = 0; i < 5 && !rolled; i++) {
-      const before = (await screen.probe()).position
-      await flick(screen, [x, 250], [120, 0])
-      await wait(600)
-      rolled = (await screen.probe()).position - before > (x > 200 ? 120 : 120 / k) + 20
-    }
-    assert.ok(rolled, `${x}：勢いで送られない`)
+    const before = (await screen.probe()).position
+    await flick(screen, [x, 250], [120, 0])
+    await screen.until((now) => now.position - before > (x > 200 ? 120 : 120 / k) + 20)
   }
   assert.deepEqual(screen.errors, [])
 }, PHONE)
