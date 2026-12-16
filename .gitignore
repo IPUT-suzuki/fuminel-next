@@ -5,3 +5,15 @@ node_modules/
 /tools/fonts/corpus/
 __pycache__/
 /tools/fonts/.cache/
+
+# 上げてはいけないもの（push の前と CI でも、scripts/secrets.sh が調べる）
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.p8
+*.p12
+*.pfx
+*.log
+.DS_Store

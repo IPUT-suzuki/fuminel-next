@@ -51,5 +51,10 @@ for (const file of files) {
 }
 console.log(`\n${'='.repeat(40)}`)
 summarize(results)
-console.log(`${Math.round((Date.now() - began) / 1000)}秒`)
+const took = Math.round((Date.now() - began) / 1000)
+console.log(`${took}秒`)
+const slowest = results.filter(({ time }) => time).sort((a, b) => b.time - a.time).slice(0, 5)
+console.log(`時間のかかった試験\n${slowest.map(({ name, time }) => `　${time}秒　${name}`).join('\n')}`)
+// GitHub では、PR の画面に注意として出る
+if (process.env.CI && took > 300) console.log(`::warning::ブラウザの試験が${took}秒かかった。scripts/changed.mjs の PER_SHARD を減らすか、上の遅い試験を短くする`)
 process.exit(results.every(({ ok }) => ok) ? 0 : 1)
