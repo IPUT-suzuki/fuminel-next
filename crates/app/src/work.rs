@@ -62,6 +62,16 @@ pub enum WriteError {
     /// 今は書けない。[`Work::access`] を見る
     NotWriting,
     Edit(sync::Error),
+    /// 置けない所、または並べる基準の節が同じ親の下に無い。何も書いていない
+    Misplaced,
+    /// 節か文章が無い。何も書いていない
+    Missing,
+    /// 節か、その親がゴミ箱にある。何も書いていない
+    Trashed,
+    /// ゴミ箱に無い節を、戻すか完全に消そうとした。何も書いていない
+    NotTrashed,
+    /// ゴミ箱の文章の元の場面が使えない。置く所を渡して呼び直す。何も書いていない
+    NoHome,
 }
 
 fn body(node: NodeId) -> Home {
@@ -184,11 +194,20 @@ impl<S: Storage> Work<S> {
         now: Duration,
         edit: impl FnOnce(&mut Replica) -> Result<T, sync::Error>,
     ) -> Result<T, WriteError> {
+        self.write_with(now, |replica| edit(replica).map_err(WriteError::Edit))
+    }
+
+    /// 書けるときだけ `edit` を呼ぶ。変更をいくつも書くときは、`edit` の中で、先に失敗する条件を全部確かめる。
+    pub(crate) fn write_with<T>(
+        &mut self,
+        now: Duration,
+        edit: impl FnOnce(&mut Replica) -> Result<T, WriteError>,
+    ) -> Result<T, WriteError> {
         let replica = self.replica.as_mut();
         let replica = replica.filter(|_| self.access == Access::Writing);
         let result = edit(replica.ok_or(WriteError::NotWriting)?);
         self.schedule.edited(now);
-        result.map_err(WriteError::Edit)
+        result
     }
 
     // --- 保存する ---
