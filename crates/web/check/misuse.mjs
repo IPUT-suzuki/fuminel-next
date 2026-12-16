@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { setTimeout as wait } from 'node:timers/promises'
 import { fakeKeyboard, faulty, keyboard, killable, tell } from './browser.mjs'
 
-const SAMPLE = `　吾輩は猫である。名前はまだ無い。
+export const SAMPLE = `　吾輩は猫である。名前はまだ無い。
 　どこで生れたかとんと見当がつかぬ。何でも薄暗いじめじめした所でニャーニャー泣いていた事だけは記憶している。吾輩はここで始めて人間というものを見た。
 
 「え、12月25日!?　それは本当ですか」
@@ -15,10 +15,10 @@ const SAMPLE = `　吾輩は猫である。名前はまだ無い。
 const PHONE = { viewport: { width: 390, height: 720 }, hasTouch: true, isMobile: true }
 const LINE = 'ふつうの1行。'
 /** 本文の字の無い所（縦書きでも横書きでも）。 */
-const BLANK = [200, 600]
+export const BLANK = [200, 600]
 
 /** 端末ごとの条件と、画面の上の帯の押す所。スマホの画面は幅 390、パソコンは 900。 */
-const ENVS = [
+export const ENVS = [
   { name: 'パソコン・縦書き', phone: false, vertical: true },
   { name: 'パソコン・横書き', phone: false, vertical: false },
   { name: 'スマホ・縦書き', phone: true, vertical: true },
@@ -44,12 +44,12 @@ const ENVS = [
 
 /** 道具のボタン1つの高さ。 */
 const bar = (env) => (env.phone ? 40 : 34)
-const direction = (env) => `localStorage.setItem('fuminel-direction', '${env.vertical ? 'vertical' : 'horizontal'}')`
-const touching = (screen) => (type, ...points) =>
+export const direction = (env) => `localStorage.setItem('fuminel-direction', '${env.vertical ? 'vertical' : 'horizontal'}')`
+export const touching = (screen) => (type, ...points) =>
   screen.cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y]) => ({ x, y })) })
 
 /** パソコンはマウス、スマホは指で押す。待たずに続けて送れる。 */
-const hand = (screen, env) => {
+export const hand = (screen, env) => {
   const touch = touching(screen)
   const { mouse } = screen.page
   return {
@@ -95,7 +95,7 @@ const hand = (screen, env) => {
 }
 
 /** 本文を入れる。カーソルは先頭。 */
-const prepare = async (screen, text = SAMPLE) => {
+export const prepare = async (screen, text = SAMPLE) => {
   await screen.paste(text)
   await screen.press('Control+Home')
 }
@@ -104,7 +104,7 @@ const prepare = async (screen, text = SAMPLE) => {
  * 1つ試したあと。ふつうに1行書け、増えも消えもせず、保存される。
  * 書く所は、いまの選択（なければカーソル）。`expect` は、書く前の本文。
  */
-const ordinary = async (screen, env, expect) => {
+export const ordinary = async (screen, env, expect) => {
   const before = await screen.text()
   if (expect !== undefined) assert.equal(before, expect, '本文が変わった')
   const { start, end, marked } = await screen.probe()
@@ -119,7 +119,7 @@ const ordinary = async (screen, env, expect) => {
 }
 
 /** 「吾輩」を選ぶ。矢印で選んだあと、スマホは長押しで選び直す（`byKeys` なら矢印のまま。時間の節約）。選んだ帯の位置と道具の出る所を返す。 */
-const choose = async (screen, env, byKeys = false) => {
+export const choose = async (screen, env, byKeys = false) => {
   const next = env.vertical ? 'ArrowDown' : 'ArrowRight'
   await screen.press('Control+Home', next, `Shift+${next}`, `Shift+${next}`)
   const chosen = await screen.until((now) => now.toolsX !== undefined)
@@ -137,7 +137,7 @@ const choose = async (screen, env, byKeys = false) => {
 
 /** 選んだ文の道具の、index 番目（ルビ・傍点・コピー・切り取り）の真ん中。 */
 const LABELS = ['ルビ', '傍点', 'コピー', '切り取り']
-const toolSpot = (now, env, index) => {
+export const toolSpot = (now, env, index) => {
   const width = (label) => 13 * label.length + 20
   const height = bar(env)
   if (now.vertical) {
@@ -187,7 +187,7 @@ const gap = (screen, a, b) =>
  * `menuOpen(screen, env, true)` で、閉じているときの絵を覚える（そのあいだ、本文の字は同じにしておく）。
  */
 const closed = new WeakMap()
-const menuOpen = async (screen, env, remember = false) => {
+export const menuOpen = async (screen, env, remember = false) => {
   await screen.settle()
   const { width, height } = screen.page.viewportSize()
   const shot = await screen.page.screenshot({ clip: { x: width - 262, y: 60, width: 248, height: Math.min(240, height - 60) } })
@@ -197,7 +197,7 @@ const menuOpen = async (screen, env, remember = false) => {
 
 const count = (text, part) => text.split(part).length - 1
 /** ページを離れずに、その場で待つ。 */
-const calm = async (screen) => {
+export const calm = async (screen) => {
   await wait(150)
   await screen.settle()
 }
@@ -260,9 +260,6 @@ export const checkMisuse = async ({ check, server }) => {
       await calm(screen)
       assert.equal(await screen.text(), full, 'ずらして離したのに戻った')
       await slide(env.redo, BLANK)
-      // スマホは、ずらして離した直後の最初の押しが効かない（#187）ので、本文を1回押してから確かめる
-      await tap(...BLANK)
-      await calm(screen)
       // 長押しは1回ぶん
       await hold(...env.undo)
       await calm(screen)
