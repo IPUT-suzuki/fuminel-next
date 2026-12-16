@@ -413,7 +413,7 @@ export const checkMisuse = async ({ check, server }) => {
     }
 
     const ruby = async (screen) => {
-      const { tap } = hand(screen, env)
+      const { tap, mash } = hand(screen, env)
       const height = bar(env)
       const notes = []
       const cases = [
@@ -446,24 +446,76 @@ export const checkMisuse = async ({ check, server }) => {
           assert.equal((await screen.probe()).marks, '', `${name}：戻せない`)
         }
       }
-      // 「付ける」を続けて2回押す（0.12秒おき）。縦書きでは、2回目は何も起こさない。
-      // 横書きでは、2回目が、同じ場所に出た「切り取り」を押してしまい、選んだ文が消える（#182）ので、縦書きだけ確かめる
-      if (env.vertical) {
-        let ruby = await choose(screen, env, true)
-        await tap(...toolSpot(ruby, env, 0))
+      // 帯が入れ替わるボタン（#182）：押した所に、次の帯の別のボタンが重なっても、続けて押した2回目以降は効かない。
+      // 読みを付けて、押し直した人が、本文を変えたり、別の道具を押したりしないこと。
+      const clipboard = () => screen.page.evaluate(() => navigator.clipboard.readText())
+      const sentinel = 'さいしょの中身'
+      await screen.page.evaluate((text) => navigator.clipboard.writeText(text), sentinel)
+      const open = async (byKeys) => {
+        const now = await choose(screen, env, byKeys)
+        await tap(...toolSpot(now, env, 0))
         await calm(screen)
         await screen.commit('わがはい')
-        ruby = await screen.probe()
-        const apply = [ruby.toolsX + 4 + 150 + 29, ruby.toolsY + 4 + height / 2]
-        await tap(...apply)
-        await wait(120)
-        await tap(...apply)
+        return screen.probe()
+      }
+      const applySpot = (now) => [now.toolsX + 4 + 150 + 29, now.toolsY + 4 + height / 2]
+      // 「付ける」を、0.12秒おきに2回、0.06秒おきに10回押す
+      for (const [name, press] of [
+        ['2回', async (spot) => (await tap(...spot), await wait(120), await tap(...spot))],
+        ['10回', (spot) => mash(spot, 10)],
+      ]) {
+        const opened = await open(true)
+        await press(applySpot(opened))
         await calm(screen)
-        assert.equal(await screen.text(), SAMPLE, '「付ける」を続けて押して、本文が変わった')
-        assert.equal((await screen.probe()).marks, '吾輩《わがはい》')
+        assert.equal(await screen.text(), SAMPLE, `「付ける」を${name}押して、本文が変わった`)
+        assert.equal((await screen.probe()).marks, '吾輩《わがはい》', `「付ける」を${name}押して、ルビだけが付かない`)
+        assert.equal(await clipboard(), sentinel, `「付ける」を${name}押して、コピーか切り取りが効いた`)
+        assert.deepEqual(screen.errors, [], name)
+        // 連打が止まって0.4秒たてば、道具は今までどおり1回で効く
+        await screen.until((now) => now.toolsX !== undefined)
+        await wait(500)
+        const settled = await screen.probe()
+        await tap(settled.tool2X, settled.tool2Y)
+        await calm(screen)
+        assert.equal(await clipboard(), '吾輩', `${name}のあと、「コピー」が効かない`)
         await tap(...env.undo)
         await calm(screen)
-        assert.equal((await screen.probe()).marks, '')
+        assert.equal((await screen.probe()).marks, '', `${name}：戻せない`)
+        await screen.page.evaluate((text) => navigator.clipboard.writeText(text), sentinel)
+      }
+      // ルビがあるときの、読みの欄の「外す」を、続けて2回押す。外した所に、別のボタンが重なる
+      {
+        let now = await open(true)
+        await tap(...applySpot(now))
+        await calm(screen)
+        await screen.until((now) => now.toolsX !== undefined)
+        await wait(500)
+        now = await screen.probe()
+        await tap(now.tool0X, now.tool0Y)
+        await calm(screen)
+        now = await screen.probe()
+        assert.equal(now.toolCount, 3, '読みの欄に「外す」が出ない')
+        const remove = [now.tool2X, now.tool2Y]
+        await tap(...remove)
+        await wait(120)
+        await tap(...remove)
+        await calm(screen)
+        assert.equal(await screen.text(), SAMPLE, '「外す」を続けて押して、本文が変わった')
+        assert.equal((await screen.probe()).marks, '', '「外す」を続けて押して、ルビが残った・傍点が付いた')
+        assert.equal(await clipboard(), sentinel, '「外す」を続けて押して、コピーか切り取りが効いた')
+      }
+      // 「ルビ」を続けて2回押しても、読みの欄が開くだけ
+      {
+        const now = await choose(screen, env, true)
+        const spot = toolSpot(now, env, 0)
+        await tap(...spot)
+        await wait(120)
+        await tap(...spot)
+        await calm(screen)
+        assert.equal(await screen.text(), SAMPLE, '「ルビ」を続けて押して、本文が変わった')
+        assert.equal((await screen.probe()).marks, '', '「ルビ」を続けて押して、ルビか傍点が付いた')
+        await tap(...BLANK)
+        await calm(screen)
       }
       // 変換の途中で「付ける」を押す。変換の文字が重ならず、読みは1つだけ
       let now = await choose(screen, env, true)
