@@ -1765,7 +1765,7 @@ await check('スマホ・縦書き：長押しで選んだ文をコピーでき�
   assert.deepEqual(screen.errors, [])
 }, PHONE)
 
-await check('20万字・スマホ・縦書き：中ほどを見ているときにメニューを開け閉めしても、見ていた所が動かない', async ({ open }) => {
+await check('20万字・スマホ・縦書き：中ほどを見ているときにメニューを開け閉めしても、書き方を替えても、見ていた所が残る', async ({ open }) => {
   const screen = await open(DIRECTION)
   await screen.paste(longText())
   await screen.saved()
@@ -1790,6 +1790,14 @@ await check('20万字・スマホ・縦書き：中ほどを見ているとき�
     assert.equal(now.position, seen.position, `${round}回目：見ていた所が動いた`)
     assert.equal(now.caretX, undefined, `${round}回目：カーソルへ戻った`)
   }
+  // 書き方を替えても、先頭に見えていた文が画面に残る
+  for (const vertical of [false, true, false]) {
+    const now = await chooseWriting(screen, vertical)
+    assert.equal(now.caretX, undefined, '書き方を替えたら、カーソルへ戻った')
+  }
+  await tap(screen, 200, 400)
+  const { head, length } = await screen.probe()
+  assert.ok(head / length > 0.3 && head / length < 0.7, `書き方を替えたら、見ていた所が外れた：${head / length}`)
   assert.deepEqual(screen.errors, [])
 }, PHONE)
 
