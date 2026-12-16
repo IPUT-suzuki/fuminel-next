@@ -20,6 +20,20 @@ dev のページの `/measure/`（`https://fuminel-dev.mobula-labs.dev/measure/`
 - `wasm-opt` で書く画面のプログラムがどれだけ小さくなるかは、`crates/web/build.sh` のあとに `node spikes/crypto-bench/wasm-opt.mjs` で測る。binaryen は公式の配布物を、版と SHA-256 を固定して取る
 - 仮説：旧版を開いたことのある端末では、残った旧版の Service Worker が `/measure/` を横取りして、旧版の画面を出すことがある（確かめていない。新しい `/` にその Service Worker は無い）。そうなったら `/` を1度開く。`deploy/sw.js` が旧版の Service Worker を外す
 
+## 画面の位置の値を見る（?viewport）
+
+iPhone で画面が下へずれたとき（#130）、原因を見るためのもの。dev のページのアドレスの終わりに `?viewport` を付けて開く（例：`https://fuminel-dev.mobula-labs.dev/?viewport`）と、見えている範囲の左下（キーボードに隠れない所）に、黒地に緑の文字で値が出る。押しても邪魔にならず（`pointer-events: none`）、0.5秒ごとに書き換わる。付けなければ、何も作らず、何も動かさない。本文や題名は出さない。
+
+| 表示 | 意味 |
+|---|---|
+| `offsetTop` `height` `scale` | ブラウザの `visualViewport` の値。`offsetTop` が0より大きいまま動かなければ、ブラウザが画面を動かしている。`scale` が1でなければ、指で拡大している |
+| `innerHeight` `scrollY` | ページ（layout viewport）の高さと、送られている量。キーボードが出ていると、Safari では `height` だけが小さくなる |
+| `canvas 上端` `高さ` | 本文を描く canvas の位置と高さ |
+| `入力欄 フォーカス` `inputmode` | 変換を受ける見えない入力欄に焦点があるか。`inputmode` が `text` ならキーボードを頼んでいて、`none` なら頼んでいない |
+| `画面 上端` `高さ` | 画面が使っている位置と高さ。全面なら「全面」。キーボードが出ている間は、`offsetTop` と `height` に合わせた値になる |
+
+見るとき：キーボードを開いたまま、送る・行の上端を押す・下端を押す、を繰り返し、ずれたら画面を撮って送る。`offsetTop` が大きいのに「画面 上端」が0なら、画面は正しく全面に戻している。逆に、キーボードを閉じて `入力欄 フォーカス` が「なし」になっても `画面 上端` が戻らなければ、読み直しか、キーボードが無いと見なす処理が働いていない。
+
 ## 新しくなる仕組み
 
 PR を `dev` に取り込むと、Coolify が `Dockerfile` で組み立て、成功したら入れ替える。失敗したときは前の版が動き続ける。

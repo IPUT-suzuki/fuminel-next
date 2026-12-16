@@ -56,3 +56,11 @@ pub fn start(font: Vec<u8>, ready: Function) {
 pub fn has_unsaved() -> bool {
     with_screen(|screen, cx| screen.has_unsaved(cx)).unwrap_or(false)
 }
+
+/// 画面が使っている位置と高さ（`?viewport` の表示用）。「上端 高さ」の形で、全面を使っているときは空。
+#[wasm_bindgen]
+pub fn room() -> String {
+    with_screen(|screen, _| screen.room_text())
+        .flatten()
+        .unwrap_or_default()
+}

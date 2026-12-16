@@ -31,7 +31,9 @@ try {
   const [font] = await Promise.all([read('CORE_FONT'), init()])
   started = true
   app.start(font, () => find('loading')?.remove())
-  if (new URLSearchParams(location.search).has('check')) window.fuminel = app
+  const query = new URLSearchParams(location.search)
+  if (query.has('check')) window.fuminel = app
+  if (query.has('viewport')) (await import('./viewport.js')).show(app)
 } catch (error) {
   if (!stopped) {
     find('status').textContent = '読み込めませんでした。つながりを確かめて、開き直してください。'
