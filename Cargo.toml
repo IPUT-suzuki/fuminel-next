@@ -26,3 +26,10 @@ opt-level = 3
 lto = "fat"
 codegen-units = 1
 strip = "debuginfo"
+
+# ブラウザの試験で開く Web 版。動きは release と同じで、組み立てが速い
+[profile.fast]
+inherits = "release"
+opt-level = 1
+lto = "off"
+codegen-units = 16

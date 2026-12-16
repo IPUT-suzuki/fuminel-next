@@ -1,7 +1,8 @@
 // 分けたフォントを後から読む所と、読めなくなったときの案内を確かめる。check.mjs から呼ぶ。
 import assert from 'node:assert/strict'
 import { setTimeout as wait } from 'node:timers/promises'
-import { channel, faulty, tell } from './browser.mjs'
+import { slack } from '../../../scripts/browser/suite.mjs'
+import { channel, faulty, launch, tell } from './browser.mjs'
 
 /** 核に無い字（第2水準・人名用・異体字）を、7個の部品から使う。 */
 const RARE = `　鬱蒼とした森の奥で、朧な灯りが揺れていた。
@@ -90,7 +91,7 @@ const rare = async (context, server, screen) => {
   await setTitle(screen, TITLE)
   await screen.press('Enter')
   await screen.saved()
-  const end = Date.now() + 15000
+  const end = Date.now() + 15000 * slack
   while (new Set(server.parts()).size < PARTS && Date.now() < end) await wait(50)
   await wait(500)
   await reload(screen)
@@ -185,7 +186,7 @@ export const checkFonts = async ({ check, server, reopens, asks }) => {
     assert.ok(server.asked.includes('web.js'))
     assert.deepEqual(server.fonts(), [])
     return `1度目 ${first}個、ブラウザを閉じて開き直した2度目 0個`
-  })
+  }, {}, launch)
 
   await check('フォント：端末に残せないブラウザでも読める', async ({ context, open }) => {
     const screen = await open(() => delete window.caches)
@@ -242,7 +243,7 @@ export const checkFonts = async ({ check, server, reopens, asks }) => {
     }
     await reload(screen)
     const often = () => [...new Set(server.parts())].filter((name) => server.parts().filter((n) => n === name).length > 2)
-    const end = Date.now() + 20000
+    const end = Date.now() + 20000 * slack
     while (often().length < PARTS && Date.now() < end) await wait(50)
     assert.equal(often().length, PARTS, 'やり直していない')
     assert.equal((await screen.probe()).notice, undefined)
@@ -350,6 +351,8 @@ export const checkFonts = async ({ check, server, reopens, asks }) => {
     await page.waitForSelector('#loading', { state: 'detached' })
   })
 
+  // 1コマに収まるかは、ほかの仕事と分け合う CI の機械では分からない
+  if (process.env.CI) return
   await check('フォント：部品が届いても、待つ間に打っても、画面の処理が1コマ（16.7ms）を超えて塞がらない', async ({ context, open }) => {
     const screen = await open()
     await rare(context, server, screen)
