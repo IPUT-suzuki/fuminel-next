@@ -2589,6 +2589,15 @@ await check('スマホ：キーボードが出ているのに offsetTop が残�
   assert.equal(await scrolled(screen), 2, '離しても頼まない')
   await wait(1500)
   assert.equal(await scrolled(screen), 2, '何度も頼んでいる')
+  // 指を離すたびに、あと1度ずつ頼める。触っていない間は増えない
+  for (const total of [3, 4]) {
+    await touch('touchStart', [300, 300])
+    await touch('touchEnd')
+    await wait(1200)
+    assert.equal(await scrolled(screen), total, `${total - 2}回目に離しても頼まない`)
+  }
+  await wait(1500)
+  assert.equal(await scrolled(screen), 4, '触っていないのに頼んでいる')
   assert.deepEqual(screen.errors, [])
 }, PHONE)
 
@@ -2643,6 +2652,174 @@ await check('スマホ・横書きで書く：題名とルビの入力欄でも�
   await caretSeen(screen, KEYBOARD, 'ルビ')
   assert.deepEqual(screen.errors, [])
 }, PHONE)
+
+// --- iPhone で、押せば必ずキーボードが出て、画面が下へずれない（#144） ---
+
+const IPHONE = {
+  ...PHONE,
+  userAgent:
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
+}
+const ANDROID = {
+  ...PHONE,
+  userAgent:
+    'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36',
+}
+/** 指の出入りと、入力欄の `inputmode`・`focus`・`blur` が起きた順を、`window.trail` に残す。 */
+const TRAIL = `(${() => {
+  window.trail = []
+  const log = (what) => window.trail.push(what)
+  for (const name of ['pointerdown', 'pointerup', 'pointercancel']) addEventListener(name, () => log(name), true)
+  const set = Element.prototype.setAttribute
+  Element.prototype.setAttribute = function (name, value) {
+    if (this.tagName === 'TEXTAREA' && name === 'inputmode') log(`inputmode=${value}`)
+    return set.call(this, name, value)
+  }
+  for (const name of ['focus', 'blur']) {
+    const original = HTMLElement.prototype[name]
+    HTMLElement.prototype[name] = function (...args) {
+      if (this.tagName === 'TEXTAREA') log(name)
+      return original.apply(this, args)
+    }
+  }
+}})()`
+const trailed = async (screen, act) => {
+  await screen.page.evaluate(() => (window.trail.length = 0))
+  await act()
+  await screen.settle()
+  return screen.page.evaluate(() => window.trail.join(' '))
+}
+const focusedField = (screen) => screen.page.evaluate(() => document.activeElement.tagName === 'TEXTAREA')
+
+await check('iPhone：キーボードが閉じてフォーカスが残っていても、押すと、置いた時に blur、離した処理の中で inputmode=text → focus の順に起きる。なぞったときはキーボードを頼まない', async ({ open }) => {
+  const screen = await open(TRAIL)
+  await screen.paste(SAMPLE)
+  await screen.press('Control+Home')
+  const { caretX, caretY } = await screen.probe()
+  assert.ok(await focusedField(screen), '始めにフォーカスが無い')
+  const press = [caretX, caretY + 60]
+  // 押すたびに、閉じてフォーカスが残った状態から始める（Chrome の iOS が、閉じてもフォーカスを外さないのと同じ）
+  const from = () => screen.page.evaluate(() => document.querySelector('textarea').focus())
+  const tapped = 'pointerdown inputmode=none blur pointerup inputmode=text focus'
+  for (let i = 1; i <= 3; i++) {
+    await from()
+    assert.equal(await trailed(screen, () => tap(screen, ...press)), tapped, `${i}回目`)
+    assert.ok(await asksKeyboard(screen), `${i}回目：出ない`)
+  }
+  // なぞる：置いた時に外れ、離しても頼まない。フォーカスは外れたまま。勢いが残ると、次に押したのが「勢いを止める」ことになるので、勢いを付けずになぞる
+  await from()
+  const panned = await trailed(screen, () => drag(screen, [200, 500], [0, -120]))
+  assert.equal(panned.replace(/ pointermove/g, ''), 'pointerdown inputmode=none blur pointerup', 'なぞった')
+  assert.equal(await focusedField(screen), false)
+  // そのあとの、フォーカスが外れた状態から押しても、キーボードを頼み、書ける。なぞって動いたので、カーソルの位置を取り直す
+  await screen.press('Control+Home')
+  assert.equal(await trailed(screen, () => tap(screen, ...press)), 'pointerdown inputmode=none pointerup inputmode=text focus', '外れたまま押した')
+  assert.ok(await asksKeyboard(screen))
+  await screen.commit('あ')
+  assert.ok((await screen.text()).includes('あ'), '打てない')
+  // 長押し：置いた時に外れ、単語を選ぶ
+  await from()
+  const long = await trailed(screen, async () => {
+    const touch = touching(screen)
+    await touch('touchStart', press)
+    await wait(800)
+    await touch('touchEnd')
+  })
+  assert.ok(long.startsWith('pointerdown inputmode=none blur'), long)
+  // 途中で取り消す
+  await from()
+  const cancelled = await trailed(screen, async () => {
+    const touch = touching(screen)
+    await touch('touchStart', press)
+    await touch('touchCancel')
+  })
+  assert.equal(cancelled, 'pointerdown inputmode=none blur pointercancel', '取り消した')
+  assert.deepEqual(screen.errors, [])
+}, IPHONE)
+
+await check('iPhone：キーボードが出ている間は、押しても blur しない', async ({ open }) => {
+  const screen = await open(`${TRAIL};${SPLIT}`)
+  await screen.paste(SAMPLE)
+  await screen.press('Control+Home')
+  const { caretX, caretY } = await screen.probe()
+  await tap(screen, caretX, caretY + 60)
+  await keyboard(screen, KEYBOARD)
+  await wait(300)
+  const again = await trailed(screen, () => tap(screen, caretX, caretY + 60))
+  assert.ok(!again.includes('blur'), again)
+  assert.ok(await asksKeyboard(screen))
+  assert.deepEqual(screen.errors, [])
+}, IPHONE)
+
+await check('Android：押すと、今までどおり、離した処理の中で blur → focus。置いた時には blur しない', async ({ open }) => {
+  const screen = await open(TRAIL)
+  await screen.paste(SAMPLE)
+  await screen.press('Control+Home')
+  const { caretX, caretY } = await screen.probe()
+  for (let i = 1; i <= 2; i++) {
+    await screen.page.evaluate(() => document.querySelector('textarea').focus())
+    assert.equal(
+      await trailed(screen, () => tap(screen, caretX, caretY + 60)),
+      'pointerdown inputmode=none pointerup inputmode=text blur focus',
+      `${i}回目`,
+    )
+  }
+  const panned = await trailed(screen, () => drag(screen, [200, 500], [0, -120]))
+  assert.ok(!panned.includes('blur') && !panned.includes('focus'), panned)
+  assert.deepEqual(screen.errors, [])
+}, ANDROID)
+
+/** 入力欄の style と送りへの書き込みを、`window.writes` に残す。 */
+const WRITES = `(${() => {
+  window.writes = []
+  const set = CSSStyleDeclaration.prototype.setProperty
+  CSSStyleDeclaration.prototype.setProperty = function (name, value, priority) {
+    if (this === document.querySelector('textarea')?.style) window.writes.push(`${name}:${value}`)
+    return set.call(this, name, value, priority)
+  }
+  for (const name of ['scrollLeft', 'scrollTop']) {
+    const original = Object.getOwnPropertyDescriptor(Element.prototype, name)
+    Object.defineProperty(Element.prototype, name, {
+      ...original,
+      set(value) {
+        if (this.tagName === 'TEXTAREA') window.writes.push(`${name}=${value}`)
+        original.set.call(this, value)
+      },
+    })
+  }
+}})()`
+
+for (const [name, side] of [['縦書き', true], ['横書き', false]]) {
+  await check(`スマホ・${name}で書く：下の方を押して面を寄せる間、入力欄を書き直さない。書くのは、選択が変わった1回ぶんだけで、カーソルはいつも箱の中にある`, async ({ open }) => {
+    const screen = await open(`${WRITES};${SPLIT}`)
+    await screen.paste(Array(12).fill(SAMPLE).join('\n'))
+    if (side) await splitUp(screen)
+    else {
+      await keyboard(screen, KEYBOARD)
+      await screen.page.mouse.click(200, 200)
+    }
+    await landed(screen)
+    await wait(300)
+    for (const [round, y] of [[1, 400], [2, 60], [3, 400]]) {
+      await screen.page.evaluate(() => (window.writes.length = 0))
+      const touch = touching(screen)
+      await Promise.all([touch('touchStart', [300, y]), touch('touchEnd')])
+      // 寄せている間、毎コマ見る
+      for (let i = 0; i < 12; i++) await caretSeen(screen, KEYBOARD, `${round}回目・寄せる間 ${i}`)
+      await landed(screen)
+      await wait(300)
+      const written = await screen.page.evaluate(() => window.writes.slice())
+      // 選択が変わった1回の置き直しで、書く値は、箱と字の大きさの7つ、送りの2つまで
+      assert.ok(written.filter((one) => one.includes(':')).length <= 7, `${round}回目：style を書き直している ${written}`)
+      assert.ok(written.filter((one) => one.includes('=')).length <= 2, `${round}回目：送りを書き直している ${written}`)
+      // 落ち着いたら、もう書かない
+      await screen.page.evaluate(() => (window.writes.length = 0))
+      await wait(500)
+      assert.deepEqual(await screen.page.evaluate(() => window.writes.slice()), [], `${round}回目：落ち着いたあとも書いている`)
+    }
+    assert.deepEqual(screen.errors, [])
+  }, PHONE)
+}
 
 await check('?viewport を付けると、値が左下に出て、押しても邪魔にならない。付けなければ何も出さない', async ({ context, open }) => {
   const plain = await open(SPLIT)
