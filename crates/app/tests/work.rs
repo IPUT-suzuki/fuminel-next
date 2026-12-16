@@ -12,6 +12,7 @@ struct Calls {
     released: usize,
     refused: usize,
     taken: usize,
+    read: usize,
     closed: usize,
 }
 
@@ -31,6 +32,9 @@ impl Storage for Fake {
     }
     fn take_over(&mut self) {
         self.0.borrow_mut().taken += 1;
+    }
+    fn read(&mut self) {
+        self.0.borrow_mut().read += 1;
     }
     fn close(&mut self) {
         self.0.borrow_mut().closed += 1;
@@ -60,6 +64,13 @@ fn opened(writable: bool, file: Option<&[u8]>) -> Event {
         stored,
         at: 0,
     }
+}
+
+fn read(file: &[u8]) -> Event {
+    let Event::Opened { stored, at, .. } = opened(false, Some(file)) else {
+        unreachable!();
+    };
+    Event::Read { stored, at }
 }
 
 impl Desk {
@@ -292,6 +303,63 @@ fn a_reader_takes_over_and_reads_again() {
     reader.handle(opened(true, Some(&desk.file)), ms(2));
     assert_eq!(reader.access(), Access::Writing);
     assert_eq!(shown(&reader, desk.para), "後から");
+}
+
+#[test]
+fn a_reader_follows_what_is_saved_elsewhere() {
+    let mut desk = Desk::new();
+    let fake = Fake::default();
+    let calls = fake.0.clone();
+    let mut reader = Work::new(fake, 1, ms(0));
+    // 開いている途中に保存されても、忘れない
+    reader.handle(Event::Changed, ms(0));
+    assert_eq!(calls.borrow().read, 0);
+    reader.handle(opened(false, Some(&desk.file)), ms(0));
+    assert_eq!(calls.borrow().read, 1);
+
+    let mut save = |text: &str, at: u64| {
+        desk.type_in(text, at);
+        desk.work.save_now(ms(at));
+        desk.finish(at);
+        (desk.file.clone(), desk.para)
+    };
+    let (first, para) = save("一", 1000);
+    let (second, _) = save("二", 2000);
+    // 読んでいる間に何度保存されても、読み直すのはあと1度だけ
+    reader.handle(Event::Changed, ms(1));
+    reader.handle(Event::Changed, ms(2));
+    assert_eq!(calls.borrow().read, 1);
+    reader.handle(read(&first), ms(3));
+    assert_eq!(shown(&reader, para), "一");
+    assert_eq!(calls.borrow().read, 2);
+    reader.handle(read(&second), ms(4));
+    assert_eq!(shown(&reader, para), "一二");
+    assert_eq!(calls.borrow().read, 2);
+    assert_eq!(reader.access(), Access::ReadOnly);
+
+    // 読めなければ、今の文を残して次を待つ
+    reader.handle(Event::Changed, ms(5));
+    let (stored, at) = (None, 0);
+    reader.handle(Event::Read { stored, at }, ms(6));
+    assert_eq!(shown(&reader, para), "一二");
+    assert_eq!(
+        (reader.access(), reader.problem()),
+        (Access::ReadOnly, None)
+    );
+
+    // 編集を待つ間は読み直さず、移せなかったら読み直す
+    reader.take_over(ms(7));
+    reader.handle(Event::Changed, ms(8));
+    assert_eq!(calls.borrow().read, 3);
+    reader.handle(Event::TakeOverFailed(StorageError::NoAnswer), ms(9));
+    assert_eq!(calls.borrow().read, 4);
+    // 書けるようになったあとに届いた古い中身は、使わない
+    reader.take_over(ms(10));
+    reader.handle(opened(true, Some(&second)), ms(11));
+    reader.handle(read(&first), ms(12));
+    reader.handle(Event::Changed, ms(13));
+    assert_eq!(shown(&reader, para), "一二");
+    assert_eq!(calls.borrow().read, 4);
 }
 
 #[test]

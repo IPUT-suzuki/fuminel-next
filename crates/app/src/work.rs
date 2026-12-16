@@ -25,6 +25,9 @@ pub struct Work<S> {
     answer_by: Option<Duration>,
     /// 保存したものを読んだか、保存したことがある。無くなったか壊れたと分かったら偽に戻す
     on_disk: bool,
+    /// 別の所が保存したものを、まだ読み直していない
+    outdated: bool,
+    reading: bool,
     problem: Option<Problem>,
 }
 
@@ -81,6 +84,8 @@ impl<S: Storage> Work<S> {
             hurry: false,
             answer_by: Some(now + ANSWER),
             on_disk: false,
+            outdated: false,
+            reading: false,
             problem: None,
         }
     }
@@ -219,6 +224,7 @@ impl<S: Storage> Work<S> {
         if self.save_at().is_some_and(|due| due <= now) {
             self.save(now);
         }
+        self.read_again();
     }
 
     /// 時刻を待たずに保存する。画面が隠れるときや、閉じるときに呼ぶ。
@@ -270,6 +276,15 @@ impl<S: Storage> Work<S> {
         }
     }
 
+    /// 別の所が保存していたら読み直す。編集が移るのを待つ間は、移ったときに全部を読むので待つ。
+    fn read_again(&mut self) {
+        if self.outdated && !self.reading && self.access == Access::ReadOnly {
+            self.outdated = false;
+            self.reading = true;
+            self.storage.read();
+        }
+    }
+
     // --- 窓口から届いたもの ---
 
     /// [`Event::Asked`] を渡すと、すぐに書けなくなる。変換の途中なら、画面は確定してから渡す。
@@ -283,6 +298,17 @@ impl<S: Storage> Work<S> {
                 stored,
                 at,
             } => self.opened(writable, stored, at, now),
+            Event::Changed => self.outdated = true,
+            Event::Read { stored, at } => {
+                self.reading = false;
+                let reader = matches!(self.access, Access::ReadOnly | Access::TakingOver);
+                // 読めなければ、今の画面のまま次の知らせを待つ
+                let stored = stored.filter(|_| reader);
+                if let Some(Ok((replica, _))) = stored.map(|stored| Replica::open(stored, at)) {
+                    self.replica = Some(replica);
+                    self.on_disk = true;
+                }
+            }
             Event::Saved => {
                 if !std::mem::take(&mut self.saving) {
                     return;
@@ -330,6 +356,7 @@ impl<S: Storage> Work<S> {
                 self.stop(error);
             }
         }
+        self.read_again();
     }
 
     fn opened(&mut self, writable: bool, stored: Option<sync::Stored>, at: u64, now: Duration) {
@@ -347,7 +374,9 @@ impl<S: Storage> Work<S> {
                 self.on_disk |= !replica.has_unsaved();
                 self.replica = Some(replica);
                 self.problem = None;
+                self.reading = false;
                 self.access = if writable {
+                    self.outdated = false;
                     Access::Writing
                 } else {
                     Access::ReadOnly

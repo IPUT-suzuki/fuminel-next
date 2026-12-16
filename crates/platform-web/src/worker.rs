@@ -38,6 +38,8 @@ const READS: usize = 40;
 /// `[ASK, 諦める時刻]` の形で送る。
 const ASK: &str = "ask";
 const REFUSED: &str = "refused";
+/// 保存が済んだ。
+const SAVED: &str = "saved";
 const NO_ANSWER: &str = "no-answer";
 
 struct Desk {
@@ -192,6 +194,21 @@ impl Desk {
                 let desk = self.clone();
                 spawn_local(async move { desk.take_over().await });
             }
+            Command::Read => {
+                let desk = self.clone();
+                spawn_local(async move { desk.read_again().await });
+            }
+        }
+    }
+
+    async fn read_again(&self) {
+        let body = match self.directory().await {
+            Ok(directory) => read(&directory).await.ok().flatten(),
+            Err(_) => None,
+        };
+        // 読んでいる間に書けるようになっていたら、もっと新しい中身を渡し終えている
+        if self.writer.borrow().is_none() {
+            self.reply(&Reply::Read(body));
         }
     }
 
@@ -201,6 +218,9 @@ impl Desk {
             Some(writer) => run(&mut writer.slots),
             None => Err(StorageError::Other("書く権利が無い".to_owned())),
         };
+        if result.is_ok() {
+            self.tell(&Array::of1(&SAVED.into()));
+        }
         self.reply(&result.map_or_else(Reply::SaveFailed, |()| Reply::Saved));
     }
 
@@ -240,6 +260,7 @@ impl Desk {
                 self.reply(&Reply::Asked { until });
             }
             Some(REFUSED) => self.stop_taking(REFUSED),
+            Some(SAVED) if self.writer.borrow().is_none() => self.reply(&Reply::Changed),
             _ => {}
         }
     }

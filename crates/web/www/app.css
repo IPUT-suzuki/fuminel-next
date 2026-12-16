@@ -5,8 +5,6 @@ html, body { margin: 0; height: 100%; overflow: hidden; background: var(--backgr
 body { font: 13px/1.6 'Noto Sans JP', system-ui, 'Hiragino Sans', 'Yu Gothic UI', sans-serif; }
 canvas { display: block; width: 100%; height: 100%; outline: none; touch-action: none; }
 [hidden] { display: none !important; }
-/* 変換を受ける見えない入力欄と、その隣の長さを測る箱。直前の字と変換の1文字目の間に字詰めが効くと、測った長さと合わず、変換の候補がずれて出る */
-textarea, textarea + div[aria-hidden] { font-kerning: none; font-variant-ligatures: none; text-spacing-trim: space-all; text-autospace: no-autospace; }
 #loading, #stopped { position: fixed; inset: 0; display: grid; place-content: center; justify-items: center; gap: 12px; }
 #loading { background: var(--background); z-index: 1; }
 #status { margin: 0 24px; color: var(--muted); }

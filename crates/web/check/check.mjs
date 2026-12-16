@@ -483,6 +483,24 @@ const tool = async (screen, index) => {
   return screen.probe()
 }
 
+await check('選んだ文を、同じ字で始まる文に置き換えても、頭の字が消えない', async ({ open }) => {
+  const screen = await open()
+  await screen.paste('わがはい')
+  const put = async (keys, selected, text) => {
+    await screen.press(...keys)
+    // 見えない入力欄にも選択が写ってから入れる。写る前だと、この不具合は出ない
+    await screen.page.waitForFunction((selected) => {
+      const { value, selectionStart, selectionEnd } = document.querySelector('textarea')
+      return value.slice(selectionStart, selectionEnd) === selected
+    }, selected)
+    await screen.commit(text)
+    return screen.text()
+  }
+  assert.equal(await put(['Control+Home', 'ArrowDown', 'Shift+ArrowDown', 'Shift+ArrowDown'], 'がは', 'がき'), 'わがきい')
+  assert.equal(await put(['Control+a'], 'わがきい', 'われ'), 'われ')
+  assert.deepEqual(screen.errors, [])
+})
+
 await check('ルビと傍点を付け、直し、外せる。元に戻せて、開き直しても残る', async ({ open }) => {
   const screen = await open()
   await sample(screen, 1)
@@ -743,6 +761,72 @@ await check('2つ目のタブは読むだけで、「このタブで書く」で
   assert.equal(await first.text(), await second.text())
   assert.deepEqual([...first.errors, ...second.errors], [])
 })
+
+for (const [name, init] of [['縦書き'], ['横書き', horizontal]]) {
+  await check(`読むだけのタブにも保存した文が出て、見ている位置は動かない・${name}`, async ({ open }) => {
+    const first = await open(init)
+    const second = await open()
+    await second.until((now) => now.mode === 'ReadOnly')
+    const same = async () => {
+      const text = await first.text()
+      await second.page.waitForFunction((text) => window.fuminel.text() === text, text)
+      return second.probe()
+    }
+    // まだ何も保存していない作品を開いていても届く
+    const lines = Array.from({ length: 60 }, (_, i) => `${i}番の段落。${SAMPLE.split('\n')[1]}`)
+    await first.paste(lines.join('\n'))
+    assert.ok((await same()).count > 1000, '字数が変わらない')
+    await first.page.mouse.click(60, 24)
+    await first.press('Control+a')
+    await first.commit('新しい題名')
+    await first.press('Enter')
+    await second.until((now) => now.title === '新しい題名')
+
+    // 途中まで送り、文字を選んでおく
+    await second.page.mouse.move(400, 300)
+    await second.page.mouse.wheel(0, 3003)
+    await second.settle()
+    await second.page.mouse.click(400, 300)
+    await second.press(...Array(2).fill(init ? 'Shift+ArrowRight' : 'Shift+ArrowDown'))
+    const chosen = async () => {
+      const now = await second.probe()
+      const text = await second.text()
+      return [text.slice(now.start, now.end), text.slice(now.start - 20, now.start), now.toolsX, now.toolsY]
+    }
+    const before = await chosen()
+    assert.equal(before[0].length, 2)
+    await first.press('Control+Home')
+    await first.page.keyboard.type('はじめに足す文。'.repeat(20))
+    await first.press('Enter', 'Enter')
+    await same()
+    assert.deepEqual(await chosen(), before, '前に足したら動いた')
+    await first.press('Control+End')
+    await first.commit('おわりに足す文。')
+    await same()
+    assert.deepEqual(await chosen(), before, '後ろに足したら動いた')
+    await first.saved()
+    await wait(800)
+    const { paints } = await second.probe()
+    await wait(2000)
+    assert.equal((await second.probe()).paints, paints, '何もしていないのに描いた')
+
+    // バーをつかんでいる間に届いても、つかんだまま続けられる
+    const { mouse } = second.page
+    const { barX, barY } = await second.probe()
+    const move = (along) => (init ? mouse.move(barX, barY + along) : mouse.move(barX - along, barY))
+    await move(0)
+    await mouse.down()
+    await move(20)
+    await first.commit('もう1度足す。')
+    await same()
+    await move(60)
+    const held = await second.probe()
+    const moved = init ? held.barY - barY : barX - held.barX
+    assert.ok(Math.abs(moved - 60) < 1, `バーが指から離れた：${moved}`)
+    await mouse.up()
+    assert.deepEqual([...first.errors, ...second.errors], [])
+  })
+}
 
 await check('編集を頼んだタブがすぐ閉じても、その間に打った文字を捨てない', async ({ open }) => {
   const first = await open()

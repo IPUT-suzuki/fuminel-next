@@ -33,14 +33,16 @@ struct Inner {
     waking: Cell<Option<Duration>>,
     changed: Box<dyn Fn()>,
     closing: Box<dyn Fn(Closing)>,
+    /// 隠れている間に、別のタブが保存した。見えるようになったら読み直す
+    missed: Cell<bool>,
     leaving: Vec<Listener>,
 }
 
 impl Session {
     /// `worker_url` は `web/worker.js` を置いた場所。`work` は作品の名前で、置き場のフォルダになる。
     ///
-    /// 開き終わったとき、保存が済んだとき、書けるかどうかや知らせることが変わったときに
-    /// `changed` を呼ぶ。
+    /// 開き終わったとき、保存が済んだとき、別のタブが保存したものを読み直したとき、書けるかどうかや
+    /// 知らせることが変わったときに `changed` を呼ぶ。
     ///
     /// 別のタブに編集を移すときと、ページが隠れるか離れるときは、残りを保存する前に `closing` を
     /// 呼ぶ。この中ではまだ [`Self::update`] で書けるので、打ちかけの文字を入れる。
@@ -57,6 +59,9 @@ impl Session {
             let target = weak.clone();
             storage.listen(move |event| {
                 if let Some(inner) = target.upgrade() {
+                    if matches!(event, Event::Changed) && is_hidden() {
+                        return inner.missed.set(true);
+                    }
                     if matches!(event, Event::Asked) {
                         (inner.closing)(Closing::HandingOver);
                     }
@@ -71,6 +76,7 @@ impl Session {
                 waking: Cell::new(None),
                 changed: Box::new(changed),
                 closing: Box::new(closing),
+                missed: Cell::new(false),
                 leaving: save_when_leaving(weak),
             }
         });
@@ -128,6 +134,11 @@ impl Drop for Inner {
     }
 }
 
+fn is_hidden() -> bool {
+    let document = web_sys::window().and_then(|window| window.document());
+    document.is_some_and(|document| document.visibility_state() == VisibilityState::Hidden)
+}
+
 type Listener = (EventTarget, &'static str, Closure<dyn FnMut()>);
 
 /// 隠れたタブは、時計が遅れるうえ、そのまま閉じられたり捨てられたりする。
@@ -146,6 +157,9 @@ fn save_when_leaving(inner: &Weak<Inner>) -> Vec<Listener> {
     let hidden = Closure::<dyn FnMut()>::new(move || {
         if page.visibility_state() == VisibilityState::Hidden {
             save_now(&target);
+        } else if let Some(inner) = target.upgrade().filter(|inner| inner.missed.take()) {
+            let mut work = inner.work.borrow_mut();
+            work.handle(Event::Changed, browser::clock());
         }
     });
     let target = inner.clone();

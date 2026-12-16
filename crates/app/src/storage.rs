@@ -22,6 +22,9 @@ pub trait Storage {
     /// [`crate::TAKE_OVER`] の間に移らなければ [`Event::TakeOverFailed`] を返す。
     fn take_over(&mut self);
 
+    /// 読むだけで開いている作品を読み直す。結果は [`Event::Read`] で返す。
+    fn read(&mut self);
+
     /// もう使わない。書く権利があれば手放す。このあとは何も呼ばれない。
     fn close(&mut self);
 }
@@ -35,6 +38,13 @@ pub enum Event {
         /// 保存してあるもの。切れた最後の1回分は除いてある。新しい作品なら `None`
         stored: Option<Stored>,
         /// 開いた時刻（1970年からのマイクロ秒）
+        at: u64,
+    },
+    /// 別の所が保存した。読むだけで開いているときに届く。
+    Changed,
+    /// [`Storage::read`] の答え。読めなければ `None`
+    Read {
+        stored: Option<Stored>,
         at: u64,
     },
     Saved,
