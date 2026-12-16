@@ -2088,7 +2088,7 @@ await check('スマホ・縦書きで書く：2行打つ間、書いている字
   assert.deepEqual(screen.errors, [])
 }, PHONE)
 
-await check('スマホ・縦書きで書く：右を押しても面は動かず、続けて打つと決まった所へ動く。左を押すと右の決まった所に写る', async ({ open }) => {
+await check('スマホ・縦書きで書く：右を押しても面は動かず、続けて打っても6字までの後戻りなら動かない。左を押すと右の決まった所に写る', async ({ open }) => {
   const screen = await open(SPLIT)
   await screen.paste(Array(12).fill(SAMPLE.repeat(3)).join('\n'))
   await splitUp(screen)
@@ -2107,13 +2107,14 @@ await check('スマホ・縦書きで書く：右を押しても面は動かず�
     await tap(screen, typed.caretX, typed.caretY)
     await landed(screen)
   }
-  // 続けて1字打つと、決まった所へ動く
+  // 真ん中から4字手前を押して打っても、面は動かない（6字までの後戻りは動かさない）
   await tap(screen, typed.caretX, typed.caretY - 72)
-  await landed(screen)
+  const tapped = await landed(screen)
   await screen.commit('い')
   const after = await landed(screen)
+  assert.equal(after.shift, tapped.shift, '4字手前を押して打ったら、面が動いた')
   assert.ok(Math.abs(after.caretX - x) <= SIZE * 2, `打ったあとの横 ${after.caretX}（${x}）`)
-  assert.ok(Math.abs(after.caretY - y) <= SIZE || after.shift === 0 || after.caretY > y, `打ったあとの縦 ${after.caretY}（${y}）`)
+  assert.ok(Math.abs(after.caretY - (y - 72 + SIZE)) <= SIZE, `打ったあとの縦 ${after.caretY}（${y - 72 + SIZE}）`)
   // 左を押す：右の決まった所に写る
   await screen.press('Control+End')
   const end = await landed(screen)
@@ -2155,7 +2156,7 @@ await check('スマホ・縦書きで書く：作品の始め・終わり・空�
   assert.deepEqual(screen.errors, [])
 }, PHONE)
 
-await check('スマホ・縦書きで書く：変換中は変換の終わりに合わせ、候補を選び直しても行ったり来たりしない', async ({ open }) => {
+await check('スマホ・縦書きで書く：変換中の文字が右の面にあり、候補を選び直しても行ったり来たりしない', async ({ open }) => {
   const screen = await open(SPLIT)
   await screen.paste(Array(8).fill(SAMPLE.repeat(2)).join('\n'))
   await splitUp(screen)
@@ -2173,6 +2174,112 @@ await check('スマホ・縦書きで書く：変換中は変換の終わりに�
   const lengths = [1, 2, 4, 3, 7, 4]
   for (let i = 1; i < seen.length; i++) {
     assert.ok(Math.abs(seen[i] - seen[i - 1]) <= SIZE * Math.abs(lengths[i] - lengths[i - 1]), `面が行ったり来たりした ${seen}`)
+  }
+  assert.deepEqual(screen.errors, [])
+}, PHONE)
+
+/** かな1つぶんの、ローマ字の打ち方。変換中の文字は、ここまでの文を足したものを渡す。 */
+const ROMAJI = { し: ['s', 'sh'], きょ: ['k', 'ky'], っと: ['t', 'tt'], わ: ['w'], た: ['t'], こ: ['k'], ん: ['n'] }
+/**
+ * 変換を確定せずに、かなを1つずつ打つ。s → sh → し と、かなになる前のローマ字も、1つずつ渡す。
+ * 打つたびの状態を返す。`moved` は、直前の状態から面（行に沿う位置と行の送り）が動いたか。
+ */
+const typeKana = async (screen, kana, phrase = '') => {
+  const steps = []
+  let before = await landed(screen)
+  for (const [index, one] of kana.entries()) {
+    for (const text of [...ROMAJI[one], one]) {
+      const marked = phrase + (text === one ? one : text)
+      await screen.compose(marked)
+      const now = await landed(screen)
+      const moved = now.shift !== before.shift || now.position !== before.position
+      steps.push({ ...now, text, kana: one, index, moved, back: now.position < before.position || (now.shift < before.shift && now.position <= before.position) })
+      before = now
+    }
+    phrase += one
+  }
+  return { steps, phrase }
+}
+/** 行の字数を測り、空の行に戻る。 */
+const measure = async (screen) => {
+  await screen.paste(`${'あ'.repeat(120)}\n`)
+  await screen.press('Control+Home', 'End')
+  const columns = (await screen.probe()).head
+  await screen.press('Control+End')
+  return columns
+}
+const assertQuiet = (steps, name) => {
+  for (const step of steps) assert.ok(!step.back, `${name}：${step.text} で面が後ろへ戻った（shift ${step.shift}、位置 ${step.position}）`)
+  // かな1つにつき、動くのは多くて1回
+  for (const [index, group] of Object.entries(Object.groupBy(steps, (step) => step.index))) {
+    const moves = group.filter((step) => step.moved).length
+    assert.ok(moves <= 1, `${name}：${index}つ目の ${group[0].kana} を打つ間に ${moves} 回動いた ${group.map((step) => `${step.text}:${step.shift}/${step.position}`)}`)
+  }
+}
+const LONG = ['し', 'きょ', 'っと', 'わ', 'た', 'し', 'こ', 'ん', 'し', 'きょ', 'っと', 'わ', 'た', 'し']
+
+await check('スマホ・縦書きで書く：ローマ字を打つ間、面が後ろへ戻らず、かな1つにつき動くのは多くて1回', async ({ open }) => {
+  const screen = await open(SPLIT)
+  await splitUp(screen)
+  await screen.press('Control+End')
+  const columns = await measure(screen)
+  await tap(screen, 300, 200)
+  await screen.press('Control+End')
+  // 1行半を打つ
+  const kana = Array.from({ length: Math.ceil(columns * 1.5) }, (_, at) => LONG[at % LONG.length])
+  const { steps } = await typeKana(screen, kana)
+  assertQuiet(steps, '1行半')
+  const first = steps[0]
+  const last = steps.at(-1)
+  assert.ok(last.position > first.position, '次の行へ進まない')
+  assert.ok(steps.some((step) => step.shift > 0), '行の途中で面が動かない')
+  assert.deepEqual(screen.errors, [])
+}, PHONE)
+
+await check('スマホ・縦書きで書く：行の終わりの近くでローマ字だけが次の行へ出ても、行を行き来しない', async ({ open }) => {
+  const screen = await open(SPLIT)
+  await splitUp(screen)
+  await screen.press('Control+End')
+  const columns = await measure(screen)
+  await tap(screen, 300, 200)
+  await screen.press('Control+End')
+  // 行に1字だけ入る所。「sh」は入らず次の行へ出て、「し」になると戻る
+  await screen.commit('あ'.repeat(columns - 1))
+  const { steps } = await typeKana(screen, ['し', 'きょ', 'っと', 'わ'])
+  assertQuiet(steps, '行の終わり')
+  // ローマ字だけが次の行へ出ている間も、行の送りは動かない
+  const shy = steps.find((step) => step.text === 'sh')
+  assert.equal(shy.position, steps[0].position, 'ローマ字が次の行へ出たら、行を送った')
+  assert.deepEqual(screen.errors, [])
+}, PHONE)
+
+await check('スマホ・縦書きで書く：「わたし」→「私」と変換しても、面は動かない。英語を4字以上打つと追いかける', async ({ open }) => {
+  const screen = await open(SPLIT)
+  await splitUp(screen)
+  await screen.press('Control+End')
+  const columns = await measure(screen)
+  await tap(screen, 300, 200)
+  await screen.press('Control+End')
+  await screen.commit('あ'.repeat(Math.floor(columns / 2) - 2))
+  await screen.compose('わたし')
+  const before = await landed(screen)
+  assert.ok(before.shift > 0, '行の途中で面が動かない')
+  await screen.compose('私')
+  const after = await landed(screen)
+  assert.equal(after.shift, before.shift, '変換で面が動いた')
+  assert.equal(after.position, before.position)
+  // 英語：3字までは除くが、4字からはカーソルに合わせる
+  await screen.compose('')
+  const { x, y } = place(after)
+  let word = ''
+  for (const letter of 'typing code') {
+    word += letter
+    await screen.compose(word)
+    const now = await landed(screen)
+    if ([...word].length >= 4 && letter !== ' ') {
+      assert.ok(within(now.caretX, now.caretY, boxes(now).hold), `${word}：カーソルが右にない (${now.caretX}, ${now.caretY})`)
+      assert.ok(Math.abs(now.caretY - y) <= SIZE * 7, `${word}：カーソルが追い付かない ${now.caretY}（${y}）`)
+    }
   }
   assert.deepEqual(screen.errors, [])
 }, PHONE)
@@ -2478,6 +2585,15 @@ await check('スマホ：キーボードが出ているのに offsetTop が残�
   assert.equal(await scrolled(screen), 2, '離しても頼まない')
   await wait(1500)
   assert.equal(await scrolled(screen), 2, '何度も頼んでいる')
+  // 指を離すたびに、あと1度ずつ頼める。触っていない間は増えない
+  for (const total of [3, 4]) {
+    await touch('touchStart', [300, 300])
+    await touch('touchEnd')
+    await wait(1200)
+    assert.equal(await scrolled(screen), total, `${total - 2}回目に離しても頼まない`)
+  }
+  await wait(1500)
+  assert.equal(await scrolled(screen), 4, '触っていないのに頼んでいる')
   assert.deepEqual(screen.errors, [])
 }, PHONE)
 
@@ -2532,6 +2648,174 @@ await check('スマホ・横書きで書く：題名とルビの入力欄でも�
   await caretSeen(screen, KEYBOARD, 'ルビ')
   assert.deepEqual(screen.errors, [])
 }, PHONE)
+
+// --- iPhone で、押せば必ずキーボードが出て、画面が下へずれない（#144） ---
+
+const IPHONE = {
+  ...PHONE,
+  userAgent:
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
+}
+const ANDROID = {
+  ...PHONE,
+  userAgent:
+    'Mozilla/5.0 (Linux; Android 14; Pixel 8) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/130.0.0.0 Mobile Safari/537.36',
+}
+/** 指の出入りと、入力欄の `inputmode`・`focus`・`blur` が起きた順を、`window.trail` に残す。 */
+const TRAIL = `(${() => {
+  window.trail = []
+  const log = (what) => window.trail.push(what)
+  for (const name of ['pointerdown', 'pointerup', 'pointercancel']) addEventListener(name, () => log(name), true)
+  const set = Element.prototype.setAttribute
+  Element.prototype.setAttribute = function (name, value) {
+    if (this.tagName === 'TEXTAREA' && name === 'inputmode') log(`inputmode=${value}`)
+    return set.call(this, name, value)
+  }
+  for (const name of ['focus', 'blur']) {
+    const original = HTMLElement.prototype[name]
+    HTMLElement.prototype[name] = function (...args) {
+      if (this.tagName === 'TEXTAREA') log(name)
+      return original.apply(this, args)
+    }
+  }
+}})()`
+const trailed = async (screen, act) => {
+  await screen.page.evaluate(() => (window.trail.length = 0))
+  await act()
+  await screen.settle()
+  return screen.page.evaluate(() => window.trail.join(' '))
+}
+const focusedField = (screen) => screen.page.evaluate(() => document.activeElement.tagName === 'TEXTAREA')
+
+await check('iPhone：キーボードが閉じてフォーカスが残っていても、押すと、置いた時に blur、離した処理の中で inputmode=text → focus の順に起きる。なぞったときはキーボードを頼まない', async ({ open }) => {
+  const screen = await open(TRAIL)
+  await screen.paste(SAMPLE)
+  await screen.press('Control+Home')
+  const { caretX, caretY } = await screen.probe()
+  assert.ok(await focusedField(screen), '始めにフォーカスが無い')
+  const press = [caretX, caretY + 60]
+  // 押すたびに、閉じてフォーカスが残った状態から始める（Chrome の iOS が、閉じてもフォーカスを外さないのと同じ）
+  const from = () => screen.page.evaluate(() => document.querySelector('textarea').focus())
+  const tapped = 'pointerdown inputmode=none blur pointerup inputmode=text focus'
+  for (let i = 1; i <= 3; i++) {
+    await from()
+    assert.equal(await trailed(screen, () => tap(screen, ...press)), tapped, `${i}回目`)
+    assert.ok(await asksKeyboard(screen), `${i}回目：出ない`)
+  }
+  // なぞる：置いた時に外れ、離しても頼まない。フォーカスは外れたまま。勢いが残ると、次に押したのが「勢いを止める」ことになるので、勢いを付けずになぞる
+  await from()
+  const panned = await trailed(screen, () => drag(screen, [200, 500], [0, -120]))
+  assert.equal(panned.replace(/ pointermove/g, ''), 'pointerdown inputmode=none blur pointerup', 'なぞった')
+  assert.equal(await focusedField(screen), false)
+  // そのあとの、フォーカスが外れた状態から押しても、キーボードを頼み、書ける。なぞって動いたので、カーソルの位置を取り直す
+  await screen.press('Control+Home')
+  assert.equal(await trailed(screen, () => tap(screen, ...press)), 'pointerdown inputmode=none pointerup inputmode=text focus', '外れたまま押した')
+  assert.ok(await asksKeyboard(screen))
+  await screen.commit('あ')
+  assert.ok((await screen.text()).includes('あ'), '打てない')
+  // 長押し：置いた時に外れ、単語を選ぶ
+  await from()
+  const long = await trailed(screen, async () => {
+    const touch = touching(screen)
+    await touch('touchStart', press)
+    await wait(800)
+    await touch('touchEnd')
+  })
+  assert.ok(long.startsWith('pointerdown inputmode=none blur'), long)
+  // 途中で取り消す
+  await from()
+  const cancelled = await trailed(screen, async () => {
+    const touch = touching(screen)
+    await touch('touchStart', press)
+    await touch('touchCancel')
+  })
+  assert.equal(cancelled, 'pointerdown inputmode=none blur pointercancel', '取り消した')
+  assert.deepEqual(screen.errors, [])
+}, IPHONE)
+
+await check('iPhone：キーボードが出ている間は、押しても blur しない', async ({ open }) => {
+  const screen = await open(`${TRAIL};${SPLIT}`)
+  await screen.paste(SAMPLE)
+  await screen.press('Control+Home')
+  const { caretX, caretY } = await screen.probe()
+  await tap(screen, caretX, caretY + 60)
+  await keyboard(screen, KEYBOARD)
+  await wait(300)
+  const again = await trailed(screen, () => tap(screen, caretX, caretY + 60))
+  assert.ok(!again.includes('blur'), again)
+  assert.ok(await asksKeyboard(screen))
+  assert.deepEqual(screen.errors, [])
+}, IPHONE)
+
+await check('Android：押すと、今までどおり、離した処理の中で blur → focus。置いた時には blur しない', async ({ open }) => {
+  const screen = await open(TRAIL)
+  await screen.paste(SAMPLE)
+  await screen.press('Control+Home')
+  const { caretX, caretY } = await screen.probe()
+  for (let i = 1; i <= 2; i++) {
+    await screen.page.evaluate(() => document.querySelector('textarea').focus())
+    assert.equal(
+      await trailed(screen, () => tap(screen, caretX, caretY + 60)),
+      'pointerdown inputmode=none pointerup inputmode=text blur focus',
+      `${i}回目`,
+    )
+  }
+  const panned = await trailed(screen, () => drag(screen, [200, 500], [0, -120]))
+  assert.ok(!panned.includes('blur') && !panned.includes('focus'), panned)
+  assert.deepEqual(screen.errors, [])
+}, ANDROID)
+
+/** 入力欄の style と送りへの書き込みを、`window.writes` に残す。 */
+const WRITES = `(${() => {
+  window.writes = []
+  const set = CSSStyleDeclaration.prototype.setProperty
+  CSSStyleDeclaration.prototype.setProperty = function (name, value, priority) {
+    if (this === document.querySelector('textarea')?.style) window.writes.push(`${name}:${value}`)
+    return set.call(this, name, value, priority)
+  }
+  for (const name of ['scrollLeft', 'scrollTop']) {
+    const original = Object.getOwnPropertyDescriptor(Element.prototype, name)
+    Object.defineProperty(Element.prototype, name, {
+      ...original,
+      set(value) {
+        if (this.tagName === 'TEXTAREA') window.writes.push(`${name}=${value}`)
+        original.set.call(this, value)
+      },
+    })
+  }
+}})()`
+
+for (const [name, side] of [['縦書き', true], ['横書き', false]]) {
+  await check(`スマホ・${name}で書く：下の方を押して面を寄せる間、入力欄を書き直さない。書くのは、選択が変わった1回ぶんだけで、カーソルはいつも箱の中にある`, async ({ open }) => {
+    const screen = await open(`${WRITES};${SPLIT}`)
+    await screen.paste(Array(12).fill(SAMPLE).join('\n'))
+    if (side) await splitUp(screen)
+    else {
+      await keyboard(screen, KEYBOARD)
+      await screen.page.mouse.click(200, 200)
+    }
+    await landed(screen)
+    await wait(300)
+    for (const [round, y] of [[1, 400], [2, 60], [3, 400]]) {
+      await screen.page.evaluate(() => (window.writes.length = 0))
+      const touch = touching(screen)
+      await Promise.all([touch('touchStart', [300, y]), touch('touchEnd')])
+      // 寄せている間、毎コマ見る
+      for (let i = 0; i < 12; i++) await caretSeen(screen, KEYBOARD, `${round}回目・寄せる間 ${i}`)
+      await landed(screen)
+      await wait(300)
+      const written = await screen.page.evaluate(() => window.writes.slice())
+      // 選択が変わった1回の置き直しで、書く値は、箱と字の大きさの7つ、送りの2つまで
+      assert.ok(written.filter((one) => one.includes(':')).length <= 7, `${round}回目：style を書き直している ${written}`)
+      assert.ok(written.filter((one) => one.includes('=')).length <= 2, `${round}回目：送りを書き直している ${written}`)
+      // 落ち着いたら、もう書かない
+      await screen.page.evaluate(() => (window.writes.length = 0))
+      await wait(500)
+      assert.deepEqual(await screen.page.evaluate(() => window.writes.slice()), [], `${round}回目：落ち着いたあとも書いている`)
+    }
+    assert.deepEqual(screen.errors, [])
+  }, PHONE)
+}
 
 await check('?viewport を付けると、値が左下に出て、押しても邪魔にならない。付けなければ何も出さない', async ({ context, open }) => {
   const plain = await open(SPLIT)

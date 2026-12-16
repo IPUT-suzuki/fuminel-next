@@ -85,6 +85,85 @@ fn 変換の途中は本文に入らず確定すると入る() {
     assert_eq!(page.body(), "前漢字かな後");
 }
 
+/// 変換中の文字の、面の目当てが、本文のどこかを調べるための形。（段落の番号、位置）
+fn target(page: &mut Page) -> (usize, usize) {
+    let (pos, _) = page.typing_target();
+    page.document().locate(pos)
+}
+
+#[test]
+fn 打っている間の目当ては_かなになる前のローマ字を除いた所() {
+    let mut page = page("前後");
+    page.put_caret(0, 3);
+    let kana_end = 3 + "しきょ".len();
+    // 変換中の文字の始まりは、「前」の後ろ
+    let steps = [
+        ("s", 3),
+        ("sh", 3),
+        ("し", 3 + 3),
+        ("しk", 3 + 3),
+        ("しky", 3 + 3),
+        ("しきょ", kana_end),
+        ("しきょｓ", kana_end),
+        ("しきょsｈ", kana_end),
+    ];
+    for (text, at) in steps {
+        page.compose(None, text, None);
+        assert_eq!(target(&mut page), (0, at), "{text}");
+    }
+    // 英字が4字以上なら、英語を打っているとみなして、カーソルに合わせる
+    for (text, letters) in [("abc", 3), ("abcd", 4), ("ＡＢＣＤ", 4)] {
+        page.compose(None, text, None);
+        let marked = page.marked().unwrap();
+        let end = page.document().locate(marked.end);
+        let expected = if letters <= 3 { 3 } else { end.1 };
+        assert_eq!(target(&mut page), (0, expected), "{text}");
+    }
+    // 英字を除くだけ。かなの中にある英字は残す
+    page.compose(None, "aいb", None);
+    assert_eq!(target(&mut page), (0, 3 + 1 + 3), "aいb");
+    // 変換が確定したら、カーソルの位置
+    page.write("私");
+    assert!(page.unmark().is_none());
+    assert_eq!(target(&mut page), page.place());
+}
+
+#[test]
+fn 変換中でも_カーソルが変換の終わりでなければ目当てはカーソルのまま() {
+    let mut page = page("前後");
+    page.put_caret(0, 3);
+    page.compose(None, "かなsh", Some(1..1));
+    let cursor = page.place();
+    assert_eq!(target(&mut page), cursor);
+    // 変換の外に選択があっても同じ
+    page.compose(None, "かなsh", None);
+    let start = page.document().at(0, 0);
+    page.select(start..start);
+    assert_eq!(target(&mut page), (0, 0));
+}
+
+#[test]
+fn ローマ字だけが次の行へ出ても_目当ての行は元の行に残る() {
+    // 1行は10字
+    let mut page = page("あいうえおかきくけ");
+    page.put_caret(0, "あいうえおかきくけ".len());
+    let line = |page: &mut Page| page.caret().unwrap().line;
+    page.compose(None, "こ", None);
+    assert_eq!(line(&mut page), 0);
+    for text in ["こs", "こsh"] {
+        page.compose(None, text, None);
+        // ローマ字は次の行にいるが、目当ては「こ」の行
+        assert_eq!(line(&mut page), 1, "{text}");
+        let (pos, affinity) = page.typing_target();
+        assert_eq!(page.caret_at(pos, affinity).unwrap().line, 0, "{text}");
+    }
+    // 11字目になった「し」は次の行にある。目当てもそこへ移る（動くのは1回）
+    page.compose(None, "こし", None);
+    let (pos, affinity) = page.typing_target();
+    assert_eq!(page.caret_at(pos, affinity).unwrap().line, 1);
+    assert_eq!(line(&mut page), 1);
+}
+
 #[test]
 fn 変換を取り消すと元に戻る() {
     let mut page = page("前漢字《かんじ》後\n次");
