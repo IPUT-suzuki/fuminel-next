@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import * as suite from '../../../scripts/browser/suite.mjs'
 import { borrow, channel, fakeKeyboard, faulty, keyboard, killable, launchScaled, Screen, serve, tell } from './browser.mjs'
 import { checkFonts } from './fonts.mjs'
+import { checkRandom } from './random.mjs'
 
 const { slack } = suite
 
@@ -2942,5 +2943,6 @@ for (const [name, make] of [['改行あり', () => longText()], ['改行なし',
 }
 
 await checkFonts({ check, server, reopens, asks })
+await checkRandom({ check, server })
 
 suite.finish()

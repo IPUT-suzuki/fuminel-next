@@ -5,6 +5,7 @@
   "scripts": {
     "check": "node check.mjs",
     "bench": "node bench.mjs",
+    "random": "node random.mjs",
     "photo": "node photo.mjs",
     "photo-split": "node photo-split.mjs",
     "photo-viewport": "node photo-viewport.mjs",
