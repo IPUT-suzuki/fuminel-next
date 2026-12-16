@@ -9,6 +9,8 @@ const PITCH: f32 = 2.;
 const BAND: f32 = 1.4;
 const CARET: f32 = 1.15;
 const CARET_WIDTH: f32 = 2.;
+/// 行頭の余白を、ぶら下がった字のために削るときの下限
+const SHORTEST_HEAD: f32 = 6.;
 /// スクロールバーの、面の端からのすき間。両端の側と、本文と反対の側。
 const BAR_END: f32 = 8.;
 const BAR_SIDE: f32 = 3.;
@@ -52,6 +54,18 @@ impl Page {
                 (side, side, 36., 36.)
             }
         };
+        // 行の終わりにぶら下がった句読点と、その後ろのカーソルは、行の外の余白に出る。収まるように、
+        // 行頭の余白から回す。行の字数は変えない
+        let inline = f32::from(if vertical {
+            bounds.size.height
+        } else {
+            bounds.size.width
+        });
+        let columns = Self::columns(inline - head - foot, font_size);
+        let tail = inline - head - columns * font_size;
+        let missing = font_size + CARET_WIDTH / 2. - tail;
+        let moved = missing.min(head - SHORTEST_HEAD).max(0.);
+        let (head, foot) = (head - moved, foot + moved);
         // 行の幅の真ん中に文字を置く
         let gap = font_size * (PITCH - 1.) / 2.;
         Self {
@@ -87,13 +101,17 @@ impl Page {
         })
     }
 
+    /// 1行に入る字数。割り算の誤差で1字減らさない
+    fn columns(extent: f32, font_size: f32) -> f32 {
+        (extent / font_size + 0.001).floor().max(4.)
+    }
+
     pub fn metrics(&self) -> Metrics {
         let extent = self.inline_extent() - self.head - self.foot;
         Metrics {
             font_size: self.font_size,
             line_pitch: self.pitch(),
-            // 1行に入る字数をそろえる。割り算の誤差で1字減らさない
-            line_extent: (extent / self.font_size + 0.001).floor().max(4.) * self.font_size,
+            line_extent: Self::columns(extent, self.font_size) * self.font_size,
             vertical: self.vertical,
         }
     }
@@ -351,6 +369,57 @@ mod tests {
             }
             assert_eq!(page.thumb(0., view * 500.).unwrap().length, SHORTEST_THUMB);
         }
+    }
+
+    #[test]
+    fn the_room_after_a_line_holds_a_hung_character_and_the_caret_behind_it() {
+        for (vertical, narrow) in [(true, false), (true, true), (false, false), (false, true)] {
+            let wide = if narrow { 390. } else { 900. };
+            // 縦書きで高さが 155 より低いと、行の字数を減らさない限り収まらない
+            for tall in (160..900).step_by(7) {
+                let bounds = Bounds::new(point(px(0.), px(48.)), size(px(wide), px(tall as f32)));
+                for font_size in [16., 18., 21.] {
+                    let page = Page::new(bounds, vertical, font_size, narrow);
+                    let end = page.metrics().line_extent;
+                    // 句読点が枠の外に1文字分ぶら下がり、その後ろにカーソルがある
+                    let hung = page.text_box(0., span(0, end, end + font_size));
+                    let caret = page.caret(0., span(0, end + font_size, end + font_size));
+                    let (inside, from_edge) = if vertical {
+                        (page.bounds.bottom(), page.bounds.top())
+                    } else {
+                        (page.bounds.right(), page.bounds.left())
+                    };
+                    let reach = |area: Bounds<Pixels>| {
+                        if vertical {
+                            area.bottom()
+                        } else {
+                            area.right()
+                        }
+                    };
+                    let start = |area: Bounds<Pixels>| {
+                        if vertical { area.top() } else { area.left() }
+                    };
+                    let name = format!("{vertical} {narrow} {tall} {font_size}");
+                    assert!(reach(hung) <= inside && reach(caret) <= inside, "{name}");
+                    assert!(
+                        start(page.text_box(0., span(0, 0., 1.))) >= from_edge,
+                        "{name}"
+                    );
+                    // 行の字数は、余白を回しても変わらない
+                    assert!(end >= 4. * font_size, "{name}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn the_hanging_room_does_not_cost_a_character() {
+        // 余白が足りる広さでは、字数も位置も変えない
+        let bounds = Bounds::new(point(px(0.), px(48.)), size(px(390.), px(700.)));
+        let page = Page::new(bounds, true, 18., true);
+        assert_eq!(page.metrics().line_extent, 36. * 18.);
+        let first = page.text_box(0., span(0, 0., 18.)).origin;
+        assert_eq!(first.y, px(48. + 24.));
     }
 
     #[test]

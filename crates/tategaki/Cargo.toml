@@ -8,7 +8,7 @@ description = "縦書き・横書きの本文を編集する中核。描画に�
 [dependencies]
 # jlreq と同じ版。字のまとまりの境目を、組版とそろえる
 icu_segmenter = "=2.3.0"
-jlreq = { git = "https://github.com/IPUT-suzuki/fuminel-jlreq", rev = "f6d34d7c23e626f1df380b2d36a4cc6a557e08fe", default-features = false }
+jlreq = { git = "https://github.com/IPUT-suzuki/fuminel-jlreq", rev = "3b9d10d632ebc2d9fa92a69f06c146d0bfd54590", default-features = false }
 model = { path = "../model" }
 
 [dev-dependencies]

@@ -3,7 +3,7 @@
 mod support;
 
 use model::{Content, Mark, MarkKind, OpId};
-use support::{FONT, METRICS, Page, Random, open, page};
+use support::{FONT, METRICS, Page, Random, page};
 use tategaki::{Affinity, Glyph, GlyphKind, Metrics, ParagraphLayout, Span, Typesetter, parse};
 
 fn typeset(source: &str, vertical: bool) -> ParagraphLayout {
@@ -67,20 +67,28 @@ fn ルビがあっても行の送りは変わらない() {
 }
 
 #[test]
-fn 約物は空きを含めて全角になる() {
+fn 約物はどこでも1文字分の幅になる() {
+    // 前後に空きを足さず、続いても行の頭でも、書体の1文字分のまま置く（#112）
     for vertical in [true, false] {
+        let text = "る。名（あ）「」、。・い";
         let metrics = Metrics {
             vertical,
+            line_extent: 1000.,
             ..METRICS
         };
-        let mut page = open(&parse("る。名（あ）"), metrics);
-        let layout = page.layout(0).unwrap();
-        let start = |byte: usize| layout.selection(byte..byte + 3)[0].start;
-        assert_eq!(start(6) - start(3), 20., "句点と後ろの空きで全角");
-        assert_eq!(start(12) - start(6), 40., "始め括弧と前の空きで全角");
-        // 始め括弧の字形は、全角の枠の後ろ半分に描かれている。枠ごと半角だけ前へずらす
-        let glyphs = layout.glyphs();
-        assert!((glyphs[4].inline - glyphs[3].inline - 20.).abs() < 0.1);
+        let layout = Typesetter::new(FONT.to_vec(), metrics)
+            .unwrap()
+            .layout(&parse(text)[0])
+            .unwrap();
+        let mut previous_end = None;
+        for (byte, _) in text.char_indices() {
+            let (start, end) = cell(&layout, byte);
+            near(end - start, 20.);
+            if let Some(previous_end) = previous_end {
+                near(start, previous_end);
+            }
+            previous_end = Some(end);
+        }
     }
 }
 
@@ -258,7 +266,7 @@ fn ダッシュは1つで1文字ぶんになり前後に空きが無い() {
         ("漢——字", 2, 1.),
         ("ア—イ", 1, 1.),
         ("——。「い", 2, 0.),
-        ("「——」い", 2, 0.5),
+        ("「——」い", 2, 1.),
         ("、——・", 2, 1.),
     ] {
         for vertical in [true, false] {
@@ -597,6 +605,115 @@ fn 句読点と閉じ括弧の後ろは通貨記号の前でも行を分けら�
                 .find(|at| layout.caret(*at, Affinity::Upstream).line == 1)
                 .unwrap();
             assert!(source[first..].starts_with('￥'), "{source} {first}");
+        }
+    }
+}
+
+// --- どの字も同じ幅（#112） ---
+
+const AOZORA: &str = "吾輩は猫である。名前はまだ無い。どこで生れたかとんと見当がつかぬ。何でも薄暗いじめじめした所でニヤーニヤー泣いていた事だけは記憶している。吾輩はここで始めて人間というものを見た。しかもあとで聞くとそれは書生という人間中で一番獰悪な種族であったそうだ。「この書生というのは、時々我々を捕えて煮て食うという話である。」（しかしその当時は何という考もなかったから別段恐しいとも思わなかった。）";
+
+fn typeset_in(source: &str, vertical: bool, columns: f32) -> ParagraphLayout {
+    let metrics = Metrics {
+        vertical,
+        line_extent: 20. * columns,
+        ..METRICS
+    };
+    let mut typesetter = Typesetter::new(FONT.to_vec(), metrics).unwrap();
+    typesetter.layout(&parse(source)[0]).unwrap()
+}
+
+#[test]
+fn 和文はどの字の位置も文字の大きさの整数倍になる() {
+    for vertical in [true, false] {
+        for columns in [7., 10., 17.5, 25.] {
+            let layout = typeset_in(AOZORA, vertical, columns);
+            assert!(layout.line_count() > 1);
+            let mut byte = 0;
+            while byte < AOZORA.len() {
+                let next = layout.next_grapheme(byte).unwrap();
+                let (start, end) = cell(&layout, byte);
+                let steps = start / 20.;
+                assert!(
+                    (steps - steps.round()).abs() < 0.01 && (end - start - 20.).abs() < 0.1,
+                    "縦書き {vertical}　1行 {columns}字：{} は {start} から {end}",
+                    &AOZORA[byte..next]
+                );
+                byte = next;
+            }
+            // 字形の原点は、縦書きでは書体の決める分だけ、どの字も同じようにずれている
+            let origin = layout.glyphs()[0].inline;
+            for glyph in layout.glyphs() {
+                let steps = (glyph.inline - origin) / 20.;
+                assert!(
+                    (steps - steps.round()).abs() < 0.01,
+                    "縦書き {vertical}　1行 {columns}字：字形が {} にある",
+                    glyph.inline
+                );
+            }
+        }
+    }
+}
+
+/// 行ごとの文字列。
+fn lines_of(layout: &ParagraphLayout, source: &str) -> Vec<String> {
+    let mut lines = vec![String::new(); layout.line_count()];
+    let mut byte = 0;
+    while byte < source.len() {
+        let next = layout.next_grapheme(byte).unwrap();
+        lines[layout.selection(byte..next)[0].line].push_str(&source[byte..next]);
+        byte = next;
+    }
+    lines
+}
+
+#[test]
+fn 行の字数ちょうどの次の句読点は枠の外にぶら下がる() {
+    for vertical in [true, false] {
+        for mark in ["、", "。"] {
+            let source = format!("あいうえお{mark}かきくけこ{mark}さしすせそ{mark}たち{mark}");
+            let layout = typeset_in(&source, vertical, 5.);
+            assert_eq!(
+                lines_of(&layout, &source),
+                [
+                    format!("あいうえお{mark}"),
+                    format!("かきくけこ{mark}"),
+                    format!("さしすせそ{mark}"),
+                    format!("たち{mark}"),
+                ],
+                "縦書き {vertical}"
+            );
+            // ぶら下がった字は、行の字数の次の位置に置かれ、1文字分の幅がある
+            let (start, end) = cell(&layout, "あいうえお".len());
+            near(start, 100.);
+            near(end, 120.);
+            // 段落の終わりの句点でも同じ
+            let source = format!("あいうえお{mark}");
+            let layout = typeset_in(&source, vertical, 5.);
+            assert_eq!(layout.line_count(), 1, "縦書き {vertical}");
+        }
+    }
+}
+
+#[test]
+fn 終わり括弧と二つ続いた句点はぶら下げずに送る() {
+    for vertical in [true, false] {
+        // 「。」」は「。」の後ろに「」」が続くので、ぶら下げず、前の字ごと次の行へ送る
+        let source = "あいうえお。」かきくけこ";
+        let layout = typeset_in(source, vertical, 5.);
+        let lines = lines_of(&layout, source);
+        assert_eq!(lines[0], "あいうえ", "縦書き {vertical}");
+        assert!(
+            lines[1].starts_with("お。」"),
+            "縦書き {vertical}：{lines:?}"
+        );
+        // 終わり括弧だけが行の外に出ることはない
+        let source = "あいうえお」かきくけこ";
+        let layout = typeset_in(source, vertical, 5.);
+        let lines = lines_of(&layout, source);
+        assert_eq!(lines[0], "あいうえ", "縦書き {vertical}");
+        for line in lines {
+            assert!(!line.starts_with(['、', '。', '」']), "{line}");
         }
     }
 }
