@@ -56,6 +56,11 @@ pub fn page(source: &str) -> Page {
 }
 
 pub fn open(contents: &[Content], metrics: Metrics) -> Page {
+    open_windowed(contents, metrics, None)
+}
+
+/// 1回に組む字数を決めて開く。短い段落でも、切れに分けて組ませるために使う。
+pub fn open_windowed(contents: &[Content], metrics: Metrics, window: Option<usize>) -> Page {
     let mut replica = Replica::new(1, 0);
     let create = Op::CreateNode {
         kind: Kind::Scene,
@@ -69,12 +74,15 @@ pub fn open(contents: &[Content], metrics: Metrics) -> Page {
     for content in contents {
         append_paragraph(&mut replica, HOME, content.clone()).unwrap();
     }
-    Page::new(replica, metrics)
+    Page::new(replica, metrics, window)
 }
 
 impl Page {
-    fn new(replica: Replica, metrics: Metrics) -> Self {
-        let typesetter = Typesetter::new(FONT.to_vec(), metrics).unwrap();
+    fn new(replica: Replica, metrics: Metrics, window: Option<usize>) -> Self {
+        let mut typesetter = Typesetter::new(FONT.to_vec(), metrics).unwrap();
+        if let Some(window) = window {
+            typesetter.set_window(window);
+        }
         let editor = Editor::new(replica.view().body(HOME), typesetter);
         Self {
             replica,
@@ -212,8 +220,12 @@ pub struct Pair {
 
 impl Pair {
     pub fn new(source: &str) -> Self {
-        let first = page(source);
-        let second = Page::new(Replica::new(2, 0), METRICS);
+        Self::windowed(source, None)
+    }
+
+    pub fn windowed(source: &str, window: Option<usize>) -> Self {
+        let first = open_windowed(&parse(source), METRICS, window);
+        let second = Page::new(Replica::new(2, 0), METRICS, window);
         let mut pair = Self {
             pages: [first, second],
             number: 0,

@@ -190,18 +190,42 @@ fn check_screen(page: &mut Page, fresh: &mut Typesetter) {
         let expected = fresh.layout(&content).unwrap();
         let glyphs = |glyphs: &[tategaki::Glyph]| format!("{glyphs:?}");
         let found = page.layout(index).unwrap();
-        assert_eq!(glyphs(found.glyphs()), glyphs(expected.glyphs()));
+        let (found, expected) = (found.glyphs(), expected.glyphs());
+        assert_eq!(found.len(), expected.len());
+        // 切れごとに座標の原点が違うので、小数の最後の桁は違うことがある
+        let close = |a: f32, b: f32| (a - b).abs() < 0.01;
+        for (a, b) in found.iter().zip(&expected) {
+            let same = (a.id, a.kind) == (b.id, b.kind)
+                && close(a.inline, b.inline)
+                && close(a.block, b.block)
+                && close(a.size, b.size);
+            assert!(same, "{}\n{}", glyphs(&found), glyphs(&expected));
+        }
     }
 }
 
 #[test]
 fn でたらめに書き換えても本文と同じ() {
+    run(SOURCE, None, 30, 500, 200);
+}
+
+/// 長い段落を、短い窓で切れに分けて組む。打つ・消す・飾る・戻すを重ねても、組み直したものと同じ。
+#[test]
+fn 切れに分けて組んでも本文と同じ() {
+    let long = "吾輩《わがはい》は猫である。名前はまだ無い。どこで生れたかとんと見当がつかぬ。\
+        何でも薄暗いじめじめした所で《《ニャーニャー》》泣いていた事だけは記憶している。12月に1\
+        3人と会った。hello——world、そして——。";
+    let source = format!("{long}{long}{long}\n短い段落\n{long}{long}");
+    run(&source, Some(30), 12, 400, 20);
+}
+
+fn run(source: &str, window: Option<usize>, seeds: u64, steps: usize, floor: usize) {
     let mut fresh = Typesetter::new(FONT.to_vec(), METRICS).unwrap();
     let mut counts = Counts::default();
-    for seed in 0..30 {
+    for seed in 0..seeds {
         let mut random = Random(seed);
-        let mut pair = Pair::new(SOURCE);
-        for step in 0..500 {
+        let mut pair = Pair::windowed(source, window);
+        for step in 0..steps {
             let index = random.below(2);
             match random.below(10) {
                 0..6 => edit(&mut pair.pages[index], &mut random, &mut counts),
@@ -216,8 +240,29 @@ fn でたらめに書き換えても本文と同じ() {
                     }
                 }
             }
+            if window.is_some() && random.below(3) == 0 {
+                // 残りを少しずつ組む。途中で止まっても、組み直したものと同じ
+                let mut budget = random.below(3);
+                let more = pair.pages[index].lay_rest(|| {
+                    let stop = budget == 0;
+                    budget = budget.saturating_sub(1);
+                    stop
+                });
+                counts.add("残りを組む", more.unwrap());
+            }
             if step % 10 == 0 {
                 check_screen(&mut pair.pages[index], &mut fresh);
+                let page = &mut pair.pages[index];
+                let all = if window.is_some() {
+                    page.document().paragraphs().len()
+                } else {
+                    0
+                };
+                for paragraph in 0..all {
+                    let long = page.document().paragraphs()[paragraph].text().len() > 600;
+                    let chunks = page.layout(paragraph).unwrap().chunk_ids().len();
+                    counts.add("切れが複数", long && chunks > 1);
+                }
             }
         }
         for page in &mut pair.pages {
@@ -237,7 +282,7 @@ fn でたらめに書き換えても本文と同じ() {
         while pair.pages[0].redo_once() {}
     }
     println!("{counts:?}");
-    assert!(counts.0.values().all(|count| *count > 200), "{counts:?}");
+    assert!(counts.0.values().all(|count| *count > floor), "{counts:?}");
 }
 
 /// 打つ文字をすべて違う字にして、どの字が消えたか、二重になったかを数えられるようにした2台。

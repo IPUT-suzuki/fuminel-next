@@ -1908,6 +1908,79 @@ await check('20万字：打鍵とスクロールが速く、開き直しても�
   return note
 })
 
+/** 改行の無い20万字。文の並びが毎回ずれるようにして、行の切れ目が元に戻らないようにする。 */
+const oneParagraph = () => {
+  const sentences = SAMPLE.replace(/\n/g, '').split(/(?<=。)/).filter(Boolean)
+  let seed = 7
+  let long = ''
+  while (long.length < 200_000) {
+    seed = (seed * 1103515245 + 12345) % 2147483648
+    long += sentences[seed % sentences.length]
+  }
+  return long
+}
+
+await check('20万字・改行なし：中ほどで打つ計算が速く、打つのをやめると描くのが止まる', async ({ open }) => {
+  const screen = await open()
+  const long = oneParagraph()
+  assert.ok(!long.includes('\n'))
+  await screen.paste(long)
+  assert.equal(await screen.text(), long)
+  await screen.saved()
+  // スクロールバーをつかんで中ほどまで動かし、見えている所の真ん中を押す
+  await screen.press('Control+Home')
+  const { mouse } = screen.page
+  const bar = await screen.probe()
+  assert.ok(bar.barX !== undefined, 'バーが出ない')
+  await mouse.move(bar.barX, bar.barY)
+  await mouse.down()
+  await mouse.move(450, bar.barY, { steps: 3 })
+  await mouse.up()
+  await screen.settle()
+  await mouse.click(450, 300)
+  const before = await screen.probe()
+  assert.ok(before.head > long.length * 0.3 && before.head < long.length * 0.7, `中ほどに居ない：${before.head}`)
+
+  const edits = []
+  for (let i = 0; i < 100; i++) {
+    await screen.commit('あ')
+    const now = await screen.probe()
+    edits.push(now.handleMs + now.paintMs)
+  }
+  const typed = (await screen.probe()).head
+  assert.equal(typed, before.head + 100)
+  assert.equal(await screen.text(), long.slice(0, before.head) + 'あ'.repeat(100) + long.slice(before.head))
+  const edit = summary(edits)
+  assert.ok(edit.middle <= 4 * slack && edit.high <= 8 * slack, `打鍵の計算 ${edit.text} ${edits.slice(0, 12).map((x) => x.toFixed(1))}`)
+
+  // 変換中の1文字も同じ
+  const composing = []
+  for (const text of ['き', 'きょ', 'きょう', '今日']) {
+    await screen.compose(text)
+    const now = await screen.probe()
+    composing.push(now.handleMs + now.paintMs)
+  }
+  await screen.commit('今日')
+  const compose = summary(composing)
+  assert.ok(compose.high <= 8 * slack, `変換中の計算 ${compose.text}`)
+
+  // 打つのをやめると、組み残りを組み終えて、描くのが止まる
+  const quiet = Date.now() + 60_000 * slack
+  let calm = Date.now()
+  let paints = (await screen.probe()).paints
+  while (Date.now() - calm < 1500) {
+    assert.ok(Date.now() < quiet, '打つのをやめても、描き続けている')
+    await wait(100)
+    const now = (await screen.probe()).paints
+    if (now !== paints) [paints, calm] = [now, Date.now()]
+  }
+  const rest = (await screen.probe()).paints
+  await wait(1000)
+  assert.equal((await screen.probe()).paints, rest, '組み終えたあとも描いている')
+  assert.deepEqual(screen.errors, [])
+  return `打鍵の計算 ${edit.text}　変換中 ${compose.text}`
+})
+
 await checkFonts({ check, server, reopens, asks })
 
 suite.finish()
