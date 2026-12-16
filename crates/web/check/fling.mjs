@@ -89,7 +89,7 @@ export const checkFling = async ({ check }) => {
       await fling(screen, toolSpot(now, env, 1), BLANK)
       await wait(SOON)
       const after = await screen.probe()
-      if (after.toolsX === undefined) return
+      assert.notEqual(after.toolsX, undefined, '払ったら、選んだ文の道具が消えた')
       await touchTap(screen)(...toolSpot(after, env, 2))
       await calm(screen)
       await wait(150)
