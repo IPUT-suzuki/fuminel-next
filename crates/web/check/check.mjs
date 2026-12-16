@@ -218,10 +218,19 @@ await check('矢印は書く向きに合わせて動く', async ({ open }) => {
 })
 
 for (const [name, init] of [['縦書き'], ['横書き', horizontal]]) {
-  await check(`${name}：タブや制御文字の多い文を貼り付けても、文字がすべて画面に出る`, async ({ open }) => {
+  await check(`${name}：タブの多い文を貼り付けても、文字がすべて画面に出る`, async ({ open }) => {
     const screen = await open(init)
-    const paragraphs = ['\t'.repeat(20) + '字下げ', 'あいうえお\t'.repeat(12), '前\0後\u0001終わり']
+    const paragraphs = ['\t'.repeat(20) + '字下げ', 'あいうえお\t'.repeat(12)]
     await screen.paste(paragraphs.join('\n'))
+    const { glyphs, count } = await screen.probe()
+    assert.ok(glyphs >= count, `${count}字のうち ${glyphs}字しか出ない`)
+    assert.deepEqual(screen.errors, [])
+  })
+
+  await check(`${name}：制御文字の入った文を貼り付けると、除かれ、行区切りの所で段落が分かれる`, async ({ open }) => {
+    const screen = await open(init)
+    await screen.paste('前\0後\u0001終わり\u000B次\u2028その次\u007F\u0085末\uFEFF尾')
+    assert.equal(await screen.text(), '前後終わり\n次\nその次\n末尾')
     const { glyphs, count } = await screen.probe()
     assert.ok(glyphs >= count, `${count}字のうち ${glyphs}字しか出ない`)
     assert.deepEqual(screen.errors, [])
