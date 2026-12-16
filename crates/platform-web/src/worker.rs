@@ -11,10 +11,10 @@ use std::{cell::RefCell, rc::Rc, time::Duration};
 use app::{StorageError, TAKE_OVER};
 use js_sys::Array;
 use wasm_bindgen::{JsCast, JsValue, closure::Closure};
-use wasm_bindgen_futures::spawn_local;
+use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::{
     AbortController, BroadcastChannel, DedicatedWorkerGlobalScope, FileSystemDirectoryHandle,
-    FileSystemReadWriteOptions, FileSystemSyncAccessHandle, MessageEvent,
+    FileSystemReadWriteOptions, FileSystemRemoveOptions, FileSystemSyncAccessHandle, MessageEvent,
 };
 
 use crate::{
@@ -33,6 +33,9 @@ const HANDLES: Duration = Duration::from_secs(2);
 const ASK_EVERY: Duration = Duration::from_secs(1);
 /// ファイルを手放すのを待つ間隔。
 const READ_AGAIN: Duration = Duration::from_millis(50);
+
+/// 壊れた本棚を残すフォルダの名前の頭。あとに時刻が付く。
+const DAMAGED: &str = "shelf-damaged-";
 
 /// `[ASK, 諦める時刻]` の形で送る。
 const ASK: &str = "ask";
@@ -193,12 +196,13 @@ impl Desk {
         }
     }
 
-    /// 壊れた本棚を、`shelf-damaged-<時刻>/` に写して、元のファイルを空にする。
+    /// 壊れた本棚を、`shelf-damaged-<時刻>/` に写して、元のファイルを空にする。ほかの写しは消し、
+    /// 残すのは新しいものだけ。写しには題名と字数の一覧しか入っていない。
     async fn keep_damaged(
         &self,
         handles: &[FileSystemSyncAccessHandle; 2],
     ) -> Result<(), StorageError> {
-        let name = format!("shelf-damaged-{}", js_sys::Date::now() as u64);
+        let name = format!("{DAMAGED}{}", js_sys::Date::now() as u64);
         let copy = files::make_directory(&[&name]).await.map_err(unavailable)?;
         for (handle, file) in handles.iter().zip(FILES) {
             let bytes = Handle(handle.clone()).read()?;
@@ -214,6 +218,8 @@ impl Desk {
             handle.truncate(0)?;
             handle.flush()?;
         }
+        // 古い写しは、新しいものを残せてから消す。消せなくても、本棚は開く
+        let _ = remove_older(&name).await;
         Ok(())
     }
 
@@ -355,6 +361,19 @@ impl Desk {
         };
         self.write_again(lock).await;
     }
+}
+
+/// `keep` 以外の、壊れた本棚の写しを消す。1つが消せなくても、残りは消す。
+async fn remove_older(keep: &str) -> Result<(), JsValue> {
+    let root = browser::root().await?;
+    let options = FileSystemRemoveOptions::new();
+    options.set_recursive(true);
+    for name in files::directory_names(&root).await? {
+        if name.starts_with(DAMAGED) && name != keep {
+            let _ = JsFuture::from(root.remove_entry_with_options(&name, &options)).await;
+        }
+    }
+    Ok(())
 }
 
 async fn open_handles(

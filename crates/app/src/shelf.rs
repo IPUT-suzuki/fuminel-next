@@ -8,6 +8,9 @@
 //! 持っているタブは保存し終えてすぐ渡す。頼む前の変更は列にためておき、書けるようになったら当てて保存する。
 //! 移らなかったら列に残し、次に用事ができたときに頼み直す。利用者には知らせない。
 //!
+//! 作品のフォルダを消すよう頼んだら、答えが届くまで本棚に書く権利を渡さない。渡すと、別のタブが
+//! 作品を戻したあとで、戻した作品のフォルダが消える。答えが届いたら、節を消す変更を保存してから渡す。
+//!
 //! 時計とファイルには触らない。端末にある作品のフォルダへの頼みは [`Works`]、本棚の記録の保存は
 //! [`Storage`] に任せ、時刻は呼ぶ側が渡す。
 
@@ -141,6 +144,8 @@ pub enum ShelfError {
     Trashed,
     /// ゴミ箱に無い
     NotTrashed,
+    /// 完全に消すよう頼み終えている。戻せない
+    Erasing,
 }
 
 // --- 読む ---
@@ -431,6 +436,8 @@ pub struct Shelf<S, W> {
     /// 読むだけで開いて、題名と字数を待っている作品
     looking: HashSet<String>,
     erasing: Vec<Erasing>,
+    /// 別のタブに書く権利を頼まれたが、頼んだ削除の答えを待っているので、まだ渡していない
+    asked: bool,
     outcomes: Vec<(String, Erase)>,
     /// 作品ごとに、本棚に写した時刻
     mirrored: HashMap<String, Duration>,
@@ -452,6 +459,7 @@ impl<S: Storage, W: Works> Shelf<S, W> {
             reconcile: Reconcile::Pending,
             looking: HashSet::new(),
             erasing: Vec::new(),
+            asked: false,
             outcomes: Vec::new(),
             mirrored: HashMap::new(),
             rebuilds: 0,
@@ -616,9 +624,13 @@ impl<S: Storage, W: Works> Shelf<S, W> {
         Ok(())
     }
 
-    /// ゴミ箱から戻す。
+    /// ゴミ箱から戻す。完全に消すよう頼み終えていれば、戻せない。まだ頼んでいなければ戻せて、
+    /// 消すほうは [`Erase::NotTrashed`] になる。
     pub fn restore(&mut self, name: &str, now: Duration) -> Result<(), ShelfError> {
         self.check(name, Some(true))?;
+        if self.erasing.iter().any(|e| e.name == name && e.sent) {
+            return Err(ShelfError::Erasing);
+        }
         self.queue.push(Change::Restore(name.to_owned()));
         self.wanted = true;
         self.step(now);
@@ -685,6 +697,7 @@ impl<S: Storage, W: Works> Shelf<S, W> {
         self.record = Work::new(storage, self.device, now);
         self.rebuilds += 1;
         self.wanted = !self.queue.is_empty() || !self.erasing.is_empty();
+        self.asked = false;
         self.looking.clear();
         self.mirrored.clear();
         for erasing in &mut self.erasing {
@@ -748,22 +761,32 @@ impl<S: Storage, W: Works> Shelf<S, W> {
 
     fn step(&mut self, now: Duration) {
         self.start_reconcile();
-        match self.record.access() {
-            Access::Writing => {
-                self.wanted = false;
-                if !self.queue.is_empty() {
-                    self.flush(now);
-                }
-                self.send_erases();
+        if self.record.access() == Access::Writing {
+            self.wanted = false;
+            if !self.queue.is_empty() {
+                self.flush(now);
             }
-            // 移らなかったあとは、次に用事ができるまで頼み直さない
-            Access::ReadOnly if self.wanted => {
-                self.wanted = false;
-                self.record.take_over(now);
-            }
-            _ => {}
+            self.send_erases();
+            self.pass_on(now);
+        }
+        // 移らなかったあとは、次に用事ができるまで頼み直さない
+        if self.record.access() == Access::ReadOnly && self.wanted {
+            self.wanted = false;
+            self.record.take_over(now);
         }
         self.give_up();
+    }
+
+    /// 頼んだ削除の答えが全部届いていれば、待たせていた頼みに応えて、書く権利を渡す。
+    /// 節を消す変更は、`flush` が先に保存を始めているので、保存し終えてから渡す。
+    /// まだ頼んでいない削除が残っていれば、権利を取り直して続ける。
+    fn pass_on(&mut self, now: Duration) {
+        if !self.asked || self.erasing.iter().any(|erasing| erasing.sent) {
+            return;
+        }
+        self.asked = false;
+        self.record.handle(Event::Asked, now);
+        self.wanted = !self.queue.is_empty() || !self.erasing.is_empty();
     }
 
     /// 本棚の記録とフォルダの名前がそろったら、本棚に無い作品を読みに行く。
@@ -801,6 +824,10 @@ impl<S: Storage, W: Works> Shelf<S, W> {
     }
 
     fn send_erases(&mut self) {
+        // 権利を渡すまで、新しく始めない。渡したあと、取り直してから始める
+        if self.asked {
+            return;
+        }
         let items = self.record.view().map(items).unwrap_or_default();
         for erasing in &mut self.erasing {
             if erasing.sent {
@@ -848,7 +875,13 @@ impl<S: Storage, W: Works> Shelf<S, W> {
 
 impl<S: Storage, W: Works> Machine for Shelf<S, W> {
     fn handle(&mut self, event: Event, now: Duration) {
-        self.record.handle(event, now);
+        let erasing = self.erasing.iter().any(|erasing| erasing.sent);
+        if matches!(event, Event::Asked) && erasing && self.record.access() == Access::Writing {
+            // 消し終えるまで渡さない。渡すと、別のタブが戻した作品のフォルダが消える
+            self.asked = true;
+        } else {
+            self.record.handle(event, now);
+        }
         self.step(now);
     }
 
