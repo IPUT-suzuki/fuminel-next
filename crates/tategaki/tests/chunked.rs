@@ -4,7 +4,7 @@ mod support;
 
 use model::{Content, Mark, MarkKind};
 use support::{FONT, Random};
-use tategaki::{Affinity, Glyph, Metrics, ParagraphLayout, Span, Typesetter};
+use tategaki::{Affinity, Glyph, Metrics, ParagraphLayout, Span, Typesetter, parse};
 
 const AFFINITIES: [Affinity; 2] = [Affinity::Upstream, Affinity::Downstream];
 
@@ -44,7 +44,12 @@ fn same_spans(a: &[Span], b: &[Span]) -> bool {
 }
 
 /// 字形・行・位置が、まるごと組んだものと同じか。違えば、見つけた違いを返す。
-fn difference(whole: &ParagraphLayout, chunked: &ParagraphLayout, text: &str) -> Option<String> {
+fn difference(
+    whole: &ParagraphLayout,
+    chunked: &ParagraphLayout,
+    text: &str,
+    every: usize,
+) -> Option<String> {
     if whole.line_count() != chunked.line_count() {
         return Some(format!(
             "行の数 {} と {}",
@@ -66,6 +71,7 @@ fn difference(whole: &ParagraphLayout, chunked: &ParagraphLayout, text: &str) ->
             at.map(|at| b[at])
         ));
     }
+    // 長い本文は、すべての位置を比べると終わらないので、`every` 字ほどおきの書記素の境目だけを比べる
     let mut at = 0;
     loop {
         for affinity in AFFINITIES {
@@ -90,12 +96,23 @@ fn difference(whole: &ParagraphLayout, chunked: &ParagraphLayout, text: &str) ->
             return Some(format!("{at}..{next} の選択 {x:?} と {y:?}"));
         }
         at = next;
+        if every > 1 {
+            // 書記素を数えながら進むと、長い本文で終わらない。字の数で飛び、次の境目に寄せる
+            let mut jump = (at + every * 3).min(text.len());
+            while !text.is_char_boundary(jump) {
+                jump += 1;
+            }
+            match whole.next_grapheme(jump) {
+                Some(skip) if jump < text.len() => at = skip,
+                _ => break,
+            }
+        }
     }
     let all = 0..text.len();
     if !same_spans(&whole.selection(all.clone()), &chunked.selection(all)) {
         return Some("全体の選択".to_owned());
     }
-    for line in 0..whole.line_count() {
+    for line in (0..whole.line_count()).step_by(every) {
         for inline in [0., 7., 33., 61., 155., 1000.] {
             let (x, y) = (whole.hit(line, inline), chunked.hit(line, inline));
             if x != y {
@@ -109,18 +126,41 @@ fn difference(whole: &ParagraphLayout, chunked: &ParagraphLayout, text: &str) ->
 /// 比べた数を返す。組めなくて外した段落は比べない（#91）。
 #[track_caller]
 fn check(content: &Content, vertical: bool, columns: f32, window: usize) -> bool {
+    check_every(content, vertical, columns, window, 1)
+}
+
+/// `every` 個おきの位置だけを細かく比べる。
+#[track_caller]
+fn check_every(
+    content: &Content,
+    vertical: bool,
+    columns: f32,
+    window: usize,
+    every: usize,
+) -> bool {
+    let started = std::time::Instant::now();
     let whole = typesetter(vertical, columns, usize::MAX / 4)
         .layout(content)
         .unwrap();
+    let whole_time = started.elapsed();
     let chunked = typesetter(vertical, columns, window)
         .layout(content)
         .unwrap();
+    if every > 1 {
+        eprintln!(
+            "　まるごと {whole_time:?}（飾りを外した {}）、切れ {:?}（飾りを外した {}）",
+            whole.degraded(),
+            started.elapsed() - whole_time,
+            chunked.degraded()
+        );
+    }
     // 組めなくて飾りや字を外した所は、外す範囲が切れごとになるので、結果が違ってよい（#91）
     if whole.degraded() || chunked.degraded() {
         return false;
     }
-    if let Some(found) = difference(&whole, &chunked, &content.text) {
-        panic!("{found}\n縦書き {vertical}、{columns} 字、窓 {window} 字\n{content:?}");
+    if let Some(found) = difference(&whole, &chunked, &content.text, every) {
+        let shown: String = format!("{content:?}").chars().take(400).collect();
+        panic!("{found}\n縦書き {vertical}、{columns} 字、窓 {window} 字\n{shown}");
     }
     true
 }
@@ -227,4 +267,55 @@ fn でたらめな長い段落はどこで切っても同じになる() {
     }
     // ほとんどは、外さずに組めている
     assert!(compared * 2 > rounds.unwrap_or(150), "比べた数 {compared}");
+}
+
+/// 青空文庫の長編を、改行を全部取って1段落にして、切れに分けても同じになるか。
+/// 作品は、手元の `AOZORA_DIR` に置いたときだけ使う。`AOZORA_CHARS` で、先頭から使う字数を変える。
+#[test]
+fn 青空文庫の長編を1段落にしても切れに分けて同じになる() {
+    let Some(dir) = std::env::var_os("AOZORA_DIR") else {
+        eprintln!("AOZORA_DIR が無いので、飛ばす");
+        return;
+    };
+    let limit: usize = std::env::var("AOZORA_CHARS")
+        .ok()
+        .and_then(|n| n.parse().ok())
+        .unwrap_or(100_000);
+    let mut files: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "txt"))
+        .collect();
+    files.sort();
+    assert!(!files.is_empty(), "作品が無い");
+    for path in files {
+        let source = std::fs::read_to_string(&path).unwrap();
+        let source: String = source
+            .chars()
+            .filter(|ch| !matches!(ch, '\n' | '\r'))
+            .collect();
+        // ルビの途中で切らないよう、句点で終える
+        let head: String = source.chars().take(limit).collect();
+        let head = &head[..head
+            .rfind('。')
+            .map_or(head.len(), |at| at + '。'.len_utf8())];
+        let paragraphs = parse(head);
+        assert_eq!(paragraphs.len(), 1);
+        let content = &paragraphs[0];
+        let mut compared = 0;
+        for (vertical, columns) in [(true, 20.), (true, 31.), (false, 30.), (false, 45.)] {
+            compared += usize::from(check_every(content, vertical, columns, 400, 997));
+        }
+        eprintln!(
+            "{}：{} 字、{} 通りを比べた",
+            path.display(),
+            content.text.chars().count(),
+            compared
+        );
+        assert!(
+            compared > 0,
+            "{}：組めなくて、比べられなかった",
+            path.display()
+        );
+    }
 }

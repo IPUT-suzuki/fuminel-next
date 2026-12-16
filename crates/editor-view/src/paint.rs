@@ -108,7 +108,6 @@ impl EditorView {
         self.probe.paint = milliseconds(started);
         if let Some(edited) = self.edited_at.take() {
             self.probe.edit = milliseconds(edited);
-            self.probe.windows = self.editor.composed() - self.edited_windows;
         }
     }
 

@@ -81,8 +81,6 @@ pub struct Probe {
     /// 最後に面の大きさや組み方が変わったとき、組み直すのにかかった時間
     pub fit: f64,
     pub paints: u32,
-    /// 打鍵を受けてから描き終えるまでに、組んだ窓の数
-    pub windows: usize,
     pub glyphs: usize,
     /// 描いた字形のうち、字形番号0（四角）のもの。文字表に無い字
     pub notdef: usize,
@@ -126,8 +124,6 @@ pub struct EditorView {
     /// 前に描いてから、送るのにかかった時間（ミリ秒）
     pub(crate) scrolling: f64,
     pub(crate) edited_at: Option<Instant>,
-    /// 打鍵を受けたときの、組んだ窓の数
-    pub(crate) edited_windows: usize,
     pub(crate) probe: Probe,
 }
 
@@ -208,7 +204,6 @@ impl EditorView {
             bar: Bar::default(),
             scrolling: 0.,
             edited_at: None,
-            edited_windows: 0,
             probe: Probe::default(),
         }
     }
@@ -348,7 +343,6 @@ impl EditorView {
             }
             Mode::Writable => {
                 self.edited_at = Some(Instant::now());
-                self.edited_windows = self.editor.composed();
                 self.run(step);
             }
         }
@@ -967,7 +961,6 @@ impl EditorView {
         let document = self.editor.document();
         let selection = self.editor.selection();
         set("length", document.utf16_len() as f64);
-        set("composed", self.editor.composed() as f64);
         set("head", document.pos_to_utf16(self.editor.head()) as f64);
         set("start", document.pos_to_utf16(selection.start) as f64);
         set("end", document.pos_to_utf16(selection.end) as f64);
