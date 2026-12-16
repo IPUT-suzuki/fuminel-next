@@ -1635,7 +1635,7 @@ for (const vertical of [true, false]) {
 const startReading = async (screen) => {
   await screen.page.mouse.click(350, 24)
   await screen.settle()
-  await screen.page.mouse.click(307, 109)
+  await screen.page.mouse.click(253, 149)
   // 同じ所をもう1度押して閉じる
   await screen.page.mouse.click(350, 24)
   await screen.settle()
@@ -1794,7 +1794,7 @@ await check('スマホ：読む画面でメニューの外を押すと、閉じ�
   await screen.paste(Array(20).fill(SAMPLE).join('\n'))
   await screen.press('Control+Home')
   await tap(screen, 350, 24)
-  await tap(screen, 307, 109)
+  await tap(screen, 253, 149)
   await screen.until((now) => now.reading)
   await tap(screen, 80, 500)
   await wait(300)
@@ -1980,6 +1980,360 @@ await check('20万字・改行なし：中ほどで打つ計算が速く、打�
   assert.deepEqual(screen.errors, [])
   return `打鍵の計算 ${edit.text}　変換中 ${compose.text}`
 })
+
+
+// --- スマホの縦書きを、左の引きと右の拡大に分けて書く（#127、お試し） ---
+
+const SPLIT = `(${fakeKeyboard})()`
+const KEYBOARD = 300
+/** 「表示」→「見え方」の何番目か（0 横書きで書く、1 縦書きで読む、2 縦書きで書く）を選んで、メニューを閉じる。 */
+const chooseView = async (screen, index) => {
+  await screen.page.mouse.click(350, 24)
+  await screen.settle()
+  await screen.page.mouse.click(253, [109, 149, 189][index])
+  await screen.page.mouse.click(350, 24)
+  await screen.settle()
+  return screen.until((now) => now.view === index)
+}
+/** 縦書きで書くにして、キーボードを出す。 */
+const splitUp = async (screen, hidden = KEYBOARD) => {
+  await chooseView(screen, 2)
+  await keyboard(screen, hidden)
+  await screen.until((now) => now.split === 1)
+  // メニューを閉じると、焦点が本文から外れている。押して、書ける状態にする
+  await screen.page.mouse.click(300, 200)
+  return screen.probe()
+}
+const boxes = (now) => ({
+  hold: { x: now.holdX, y: now.holdY, w: now.holdW, h: now.holdH },
+  pull: { x: now.pullX, y: now.pullY, w: now.pullW, h: now.pullH },
+  clip: { x: now.clipX, y: now.clipY, w: now.clipW, h: now.clipH },
+})
+const within = (x, y, box, slack = 0) =>
+  x >= box.x - slack && x <= box.x + box.w + slack && y >= box.y - slack && y <= box.y + box.h + slack
+/** 指でゆっくりなぞって、勢いを付けずに離す。 */
+const drag = async (screen, [x, y], [dx, dy]) => {
+  const touch = touching(screen)
+  await touch('touchStart', [x, y])
+  for (let i = 1; i <= 12; i++) {
+    await touch('touchMove', [x + (dx * i) / 12, y + (dy * i) / 12])
+    await wait(16)
+  }
+  await wait(200)
+  await touch('touchEnd')
+  await screen.settle()
+}
+
+await check('スマホ・縦書きで書く：「見え方」は3つ。開くと横書きで、書く前に読む画面を挟んでも元の書き方に戻る', async ({ open }) => {
+  const screen = await open(`${DIRECTION}; (${fakeKeyboard})()`)
+  await screen.paste(Array(6).fill(SAMPLE).join('\n'))
+  const first = await screen.probe()
+  assert.deepEqual([first.view, first.vertical, first.reading], [0, false, false])
+  // 縦書きで書く。キーボードが無ければ、今までの縦書きの画面が全面に出る
+  const written = await chooseView(screen, 2)
+  assert.deepEqual([written.vertical, written.reading, written.split], [true, false, 0])
+  await tap(screen, 200, 300)
+  assert.ok(await asksKeyboard(screen), '縦書きで書く：押してもキーボードを頼まない')
+  assert.ok((await screen.probe()).barX > 0, '全面の縦書きにスクロールバーが出ない')
+  // 読む画面に入って「書く」で、縦書きの書く画面に戻る
+  await startReading(screen)
+  const back = await stopReading(screen)
+  assert.deepEqual([back.view, back.vertical, back.reading], [2, true, false])
+  // 読む画面で本文を押すと、縦書きのまま書き、キーボードを頼む
+  await startReading(screen)
+  await tap(screen, 200, 400)
+  const again = await screen.until((now) => !now.reading)
+  assert.deepEqual([again.view, again.vertical], [2, true])
+  assert.ok(await asksKeyboard(screen), '押してもキーボードを頼まない')
+  // 横書きで書いていたときは、横書きに戻る
+  await chooseView(screen, 0)
+  await startReading(screen)
+  const flat = await stopReading(screen)
+  assert.deepEqual([flat.view, flat.vertical], [0, false])
+  // 縦書きで書くことは、端末に残さない
+  const kept = await screen.page.evaluate(() => localStorage.getItem('fuminel-direction'))
+  assert.equal(kept, 'vertical')
+  assert.deepEqual(screen.errors, [])
+}, PHONE)
+
+await check('スマホ・縦書きで書く：キーボードを出すと分かれ、閉じると全面に戻る。1行の折り返しは動かない', async ({ open }) => {
+  const screen = await open(SPLIT)
+  await screen.paste(`${'あ'.repeat(120)}\n${Array(4).fill(SAMPLE).join('\n')}`)
+  const columns = async () => {
+    await screen.press('Control+Home', 'End')
+    return (await screen.probe()).head
+  }
+  await chooseView(screen, 2)
+  await screen.page.mouse.click(200, 400)
+  const whole = await columns()
+  assert.ok(whole >= 20 && whole <= 40, `1行が ${whole}字`)
+  // 出ている間に高さが細かく揺れても、行は同じ
+  for (const hidden of [KEYBOARD, KEYBOARD + 14, KEYBOARD - 22, 0, KEYBOARD]) {
+    await keyboard(screen, hidden)
+    const now = await screen.probe()
+    assert.equal(now.split, hidden ? 1 : 0, `${hidden}：分かれ方が違う`)
+    assert.equal(await columns(), whole, `${hidden}：1行が変わった`)
+    if (hidden) {
+      const { hold, pull } = boxes(now)
+      assert.ok(Math.abs(hold.w + pull.w + 1 - 390) < 1.5, `幅 ${pull.w} ${hold.w}`)
+      assert.ok(now.barX === undefined, '分けている間にスクロールバーが出た')
+      assert.ok(now.pullScale > 0.4 && now.pullScale < 0.7, `左の縮尺 ${now.pullScale}`)
+    }
+  }
+  // 止まっているときは描かない
+  await wait(400)
+  const { paints } = await screen.probe()
+  await wait(500)
+  assert.equal((await screen.probe()).paints, paints, '止まっても描いている')
+  assert.deepEqual(screen.errors, [])
+}, PHONE)
+
+await check('スマホ・縦書きで書く：60字打つ間、カーソルがいつも右の面にあり、右が動くのは行の数の2倍ほどまで', async ({ open }) => {
+  const screen = await open(SPLIT)
+  await splitUp(screen)
+  await tap(screen, 300, 200)
+  const before = await screen.probe()
+  for (let i = 1; i <= 60; i++) {
+    await screen.commit('かな漢字'[i % 4])
+    const now = await screen.probe()
+    const { hold, pull, clip } = boxes(now)
+    assert.equal(now.head, i)
+    assert.ok(within(now.caretX, now.caretY, { ...clip, y: clip.y - 1 }, 2), `${i}字目：右のカーソル (${now.caretX}, ${now.caretY})`)
+    assert.ok(within(now.caretX, now.caretY, hold), `${i}字目：右の面の外`)
+    assert.ok(within(now.pulledCaretX, now.pulledCaretY, pull), `${i}字目：左のカーソル (${now.pulledCaretX}, ${now.pulledCaretY})`)
+  }
+  const typed = await screen.probe()
+  await screen.press('Control+Home', 'End')
+  const columns = (await screen.probe()).head
+  const lines = Math.ceil(60 / columns)
+  assert.ok(typed.shifts - before.shifts <= lines * 2, `右が ${typed.shifts - before.shifts} 回動いた（${lines}行）`)
+  assert.ok(typed.shifts > before.shifts, '1行より長く打っても、右が動かない')
+  assert.deepEqual(screen.errors, [])
+}, PHONE)
+
+await check('スマホ・縦書きで書く：左を押すとその字にカーソルが来て右が写し、右を押した位置も合う。キーボードは開いたまま', async ({ open }) => {
+  const screen = await open(SPLIT)
+  await screen.paste(Array(12).fill(SAMPLE).join('\n'))
+  await splitUp(screen)
+  await screen.press('Control+Home')
+  // 右：押した字にカーソルが来る
+  for (const [x, y] of [[360, 100], [330, 200], [296, 300]]) {
+    await tap(screen, x, y)
+    const now = await screen.probe()
+    assert.ok(Math.abs(now.caretX - x) <= 18 && Math.abs(now.caretY - y) <= 18, `右 (${x}, ${y}) → (${now.caretX}, ${now.caretY})`)
+    assert.ok(await asksKeyboard(screen), '右を押してもキーボードを頼まない')
+  }
+  // 左：青い所の中を押すと、右は動かず、同じ字にカーソルが来る
+  await screen.press('Control+Home')
+  const shown = await screen.probe()
+  const x = shown.regionX + shown.regionW / 2
+  const y = shown.regionY + shown.regionH / 2
+  await tap(screen, x, y)
+  const left = await screen.probe()
+  assert.ok(left.head > 0 && left.start === left.end, `カーソルが動かない ${left.head}`)
+  assert.ok(Math.abs(left.pulledCaretX - x) <= 9 && Math.abs(left.pulledCaretY - y) <= 9, `左 (${x}, ${y}) → (${left.pulledCaretX}, ${left.pulledCaretY})`)
+  assert.ok(within(left.caretX, left.caretY, boxes(left).hold), `右に写らない (${left.caretX}, ${left.caretY})`)
+  // 左右のカーソルが、同じ字を指す（行に沿う位置が、縮尺の分だけ違う）
+  const alongLeft = (left.pulledCaretY - left.pullY - 8) / left.pullScale
+  const alongRight = left.caretY - left.holdY - 8 + left.shift
+  assert.ok(Math.abs(alongLeft - alongRight) < 4, `左右が違う字：${alongLeft} ${alongRight}`)
+  assert.ok(await asksKeyboard(screen), '左を押したらキーボードを頼まなくなった')
+  assert.equal(left.split, 1)
+  // 青い所の外（右の面に写っていない所）を押すと、右がそこへ動いて写す
+  await screen.press('Control+Home')
+  await tap(screen, 40, 150)
+  const far = await screen.probe()
+  assert.ok(far.head > left.head, `遠くの字に動かない ${far.head}`)
+  assert.ok(within(far.caretX, far.caretY, boxes(far).hold), `右に写らない (${far.caretX}, ${far.caretY})`)
+  assert.equal(far.split, 1)
+  // 左を長押ししても、何もしない
+  const touch = touching(screen)
+  await touch('touchStart', [40, 300])
+  await wait(800)
+  await touch('touchEnd')
+  const held = await screen.probe()
+  assert.equal(held.start, held.end, '左の長押しで選んだ')
+  assert.equal(held.head, far.head)
+  assert.deepEqual(screen.errors, [])
+}, PHONE)
+
+await check('スマホ・縦書きで書く：右は行を送り縦にも動かし、左は縮めた分だけ送る。指を置いた側の動きになる', async ({ open }) => {
+  const screen = await open(SPLIT)
+  await screen.paste(Array(60).fill(SAMPLE).join('\n'))
+  await splitUp(screen)
+  await screen.press('Control+Home')
+  const start = await screen.probe()
+  const k = start.pullScale
+  // 中ほどまで送っておく
+  for (let i = 0; i < 3; i++) await drag(screen, [300, 250], [90, 0])
+  const moved = async (from, by) => {
+    const before = (await screen.probe()).position
+    await drag(screen, from, by)
+    return (await screen.probe()).position - before
+  }
+  // 右：指と同じだけ動く（指を右へ動かすと、後ろの行が来る）
+  assert.ok(Math.abs((await moved([300, 250], [36, 0])) - 36) < 3, '右の送り')
+  assert.ok(Math.abs((await moved([300, 250], [-36, 0])) + 36) < 3, '右の戻し')
+  // 左：縮尺の逆数だけ、多く送る
+  const left = await moved([60, 250], [30, 0])
+  assert.ok(Math.abs(left - 30 / k) < 4, `左の送り ${left}（期待 ${30 / k}）`)
+  assert.ok(Math.abs((await moved([60, 250], [-30, 0])) + 30 / k) < 4, '左の戻し')
+  // 左から始めて右の面へ動かしても左の動きのまま。右から始めて左へ動かしても右の動き
+  const crossed = await moved([120, 250], [80, 0])
+  assert.ok(Math.abs(crossed - 80 / k) < 5, `左から右へ ${crossed}`)
+  const back = await moved([360, 250], [-90, 0])
+  assert.ok(Math.abs(back + 90) < 4, `右から左へ ${back}`)
+  // 右は縦にも動き、字の大きさずつ。送ったあと、次にカーソルが動くまでそのまま
+  await screen.press('Control+Home')
+  await drag(screen, [300, 300], [0, -58])
+  const slid = await screen.probe()
+  assert.equal(slid.shift, 54, `縦の送り ${slid.shift}`)
+  assert.equal(slid.head, 0)
+  await drag(screen, [300, 300], [0, 40])
+  assert.equal((await screen.probe()).shift, 18)
+  await screen.commit('あ')
+  assert.equal((await screen.probe()).shift, 0, '打ったのにカーソルの所へ戻らない')
+  // 勢いのあるなぞりも、右の面でも左の面でも、勢いが付いて送られる。機械が遅れると勢いが付かないので、何度か試す
+  for (const x of [300, 60]) {
+    let rolled = false
+    for (let i = 0; i < 5 && !rolled; i++) {
+      const before = (await screen.probe()).position
+      await flick(screen, [x, 250], [120, 0])
+      await wait(600)
+      rolled = (await screen.probe()).position - before > (x > 200 ? 120 : 120 / k) + 20
+    }
+    assert.ok(rolled, `${x}：勢いで送られない`)
+  }
+  assert.deepEqual(screen.errors, [])
+}, PHONE)
+
+await check('スマホ・縦書きで書く：変換中の線と選択の帯が左右に出て、道具が画面に収まる', async ({ open }) => {
+  const screen = await open(SPLIT)
+  await screen.paste(Array(6).fill(SAMPLE).join('\n'))
+  await splitUp(screen)
+  await screen.press('Control+Home')
+  await tap(screen, 330, 200)
+  await screen.compose('へんかん')
+  const composing = await screen.probe()
+  const { hold, pull } = boxes(composing)
+  assert.equal(composing.marked, 1)
+  assert.ok(within(composing.lineX, composing.lineY, hold), `右の線 (${composing.lineX}, ${composing.lineY})`)
+  assert.ok(within(composing.pulledLineX, composing.pulledLineY, pull), `左の線 (${composing.pulledLineX}, ${composing.pulledLineY})`)
+  // 候補を出す位置は右の面
+  assert.ok(within(composing.markedX, composing.markedY, hold), `候補の位置 (${composing.markedX}, ${composing.markedY})`)
+  await screen.commit('変換')
+  await screen.press('Shift+ArrowDown', 'Shift+ArrowDown', 'Shift+ArrowDown')
+  const chosen = await screen.probe()
+  assert.notEqual(chosen.start, chosen.end)
+  assert.ok(within(chosen.bandX, chosen.bandY, hold), `右の帯 (${chosen.bandX}, ${chosen.bandY})`)
+  assert.ok(within(chosen.pulledBandX, chosen.pulledBandY, pull), `左の帯 (${chosen.pulledBandX}, ${chosen.pulledBandY})`)
+  assert.equal(chosen.caretX, undefined, '選んでいるのにカーソルが出ている')
+  // 道具は、右の面の幅に縛られず、画面の全体に収まる
+  assert.ok(chosen.toolsX >= 0 && chosen.toolsX <= 390 - 60, `道具の左 ${chosen.toolsX}`)
+  assert.ok(chosen.toolsY >= 48 && chosen.toolsY <= 48 + 372 - 60, `道具の上 ${chosen.toolsY}`)
+  assert.deepEqual(screen.errors, [])
+}, PHONE)
+
+await check('スマホ・縦書きで書く：作品の始めは始めの行が左の右端に着き、行を送ると青い所が左で動く', async ({ open }) => {
+  const screen = await open(SPLIT)
+  await screen.paste(Array(40).fill(SAMPLE).join('\n'))
+  await splitUp(screen)
+  await screen.press('Control+Home')
+  const first = await screen.probe()
+  // 始めの行の右端（カーソル）は、左の面の右端に着いている
+  const near = first.pullX + first.pullW - first.pulledCaretX
+  assert.ok(near > 0 && near < 24, `始めの行が右端にない：${near}`)
+  assert.ok(first.regionX + first.regionW <= first.pullX + first.pullW + 1)
+  // 青い所の右端は、左の面の右端に近い。右の面の字が、青い所の外に出ない
+  assert.ok(first.regionW > 40 && first.regionH > 100, `青い所 ${first.regionW}×${first.regionH}`)
+  await screen.press('Control+End')
+  const last = await screen.probe()
+  assert.ok(within(last.caretX, last.caretY, boxes(last).hold), `終わりのカーソルが右にない (${last.caretX}, ${last.caretY})`)
+  assert.ok(within(last.pulledCaretX, last.pulledCaretY, boxes(last).pull), `終わりのカーソルが左にない`)
+  assert.deepEqual(screen.errors, [])
+}, PHONE)
+
+await check('スマホ・縦書きで書く：横長の間は横書きで書き、縦長に戻すと縦書きに戻る', async ({ open }) => {
+  const screen = await open(SPLIT)
+  await screen.paste(SAMPLE)
+  await chooseView(screen, 2)
+  assert.equal((await screen.probe()).vertical, true)
+  await screen.page.setViewportSize({ width: 780, height: 360 })
+  const flat = await screen.until((now) => !now.vertical)
+  assert.equal(flat.view, 2, '見え方まで変わった')
+  await keyboard(screen, 190)
+  await screen.page.mouse.click(300, 100)
+  await screen.commit('字')
+  const typed = await screen.probe()
+  assert.equal(typed.split, 0, '横書きなのに分けた')
+  assert.ok(typed.caretX > 0 && typed.caretX < 780 && typed.caretY > 48 && typed.caretY < 170, `(${typed.caretX}, ${typed.caretY})`)
+  await keyboard(screen, 0)
+  await screen.page.setViewportSize({ width: 390, height: 720 })
+  const upright = await screen.until((now) => now.vertical)
+  assert.equal(upright.view, 2)
+  await keyboard(screen, KEYBOARD)
+  assert.equal((await screen.until((now) => now.split === 1)).vertical, true)
+  assert.deepEqual(screen.errors, [])
+}, PHONE)
+
+await check('スマホ・縦書きで書く：別のタブが書いている間は分けず、読むだけ', async ({ open }) => {
+  const first = await open(SPLIT)
+  await first.paste(SAMPLE)
+  await first.saved()
+  const second = await open(SPLIT)
+  await second.until((now) => now.mode === 'ReadOnly')
+  await chooseView(second, 2)
+  await keyboard(second, KEYBOARD)
+  assert.equal((await second.probe()).split, 0)
+  assert.deepEqual([...first.errors, ...second.errors], [])
+}, PHONE)
+
+for (const [name, make] of [['改行あり', () => longText()], ['改行なし', () => oneParagraph()]]) {
+  await check(`20万字・スマホ縦書きで書く（${name}）：打鍵の計算と描画が速く、止まれば描かない`, async ({ open }) => {
+    const screen = await open(SPLIT)
+    const long = make()
+    await screen.paste(long)
+    await screen.saved()
+    await chooseView(screen, 2)
+    // 全面の縦書きのバーで中ほどへ動かし、見えている所の真ん中を押す
+    await screen.page.mouse.click(200, 400)
+    await screen.press('Control+Home')
+    const bar = await screen.probe()
+    assert.ok(bar.barX !== undefined, 'バーが出ない')
+    const touch = touching(screen)
+    await touch('touchStart', [bar.barX, bar.barY])
+    for (let x = bar.barX; x >= 195; x -= 6) await touch('touchMove', [x, bar.barY])
+    await touch('touchEnd')
+    await screen.settle()
+    await screen.page.mouse.click(200, 300)
+    const before = await screen.probe()
+    assert.ok(before.head > long.length * 0.3 && before.head < long.length * 0.7, `中ほどに居ない：${before.head / long.length}`)
+    await keyboard(screen, KEYBOARD)
+    await screen.until((now) => now.split === 1)
+    const edits = []
+    for (let i = 0; i < 100; i++) {
+      await screen.commit('あ')
+      const now = await screen.probe()
+      assert.ok(within(now.caretX, now.caretY, boxes(now).hold), `${i + 1}字目：カーソルが右にない`)
+      edits.push(now.handleMs + now.paintMs)
+    }
+    const edit = summary(edits)
+    assert.ok(edit.middle <= 8 * slack && edit.high <= 16 * slack, `打鍵の計算と描画 ${edit.text}`)
+    assert.equal((await screen.probe()).head, before.head + 100)
+    // 打つのをやめると、組み残しを組み終えて、描くのが止まる
+    const quiet = Date.now() + 60_000 * slack
+    let calm = Date.now()
+    let paints = (await screen.probe()).paints
+    while (Date.now() - calm < 1500) {
+      assert.ok(Date.now() < quiet, '打つのをやめても、描き続けている')
+      await wait(100)
+      const now = (await screen.probe()).paints
+      if (now !== paints) [paints, calm] = [now, Date.now()]
+    }
+    assert.deepEqual(screen.errors, [])
+    return `打鍵の計算と描画 ${edit.text}`
+  }, PHONE)
+}
 
 await checkFonts({ check, server, reopens, asks })
 

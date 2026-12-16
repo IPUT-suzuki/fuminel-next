@@ -18,6 +18,14 @@ const BAR_SIDE: f32 = 3.;
 const SHORTEST_THUMB: f32 = 36.;
 /// 横書きの1行の長さの上限（字数）。広い画面で行が長くなりすぎないようにする
 const LONGEST_LINE: f32 = 40.;
+/// 分けた面の、上下左右の余白
+const SPLIT_MARGIN: f32 = 8.;
+/// 2つの面の間の線の太さ
+pub(crate) const DIVIDER: f32 = 1.;
+/// 右の拡大の面で、カーソルが端から何字より内側なら動かさないか
+const KEEP_INSIDE: f32 = 2.;
+/// カーソルを動かしたあと、面の上から何分の1の所に置くか
+const PLACE_AT: f32 = 3.;
 
 /// 本文を置く面。
 ///
@@ -32,6 +40,55 @@ pub(crate) struct Page {
     foot: f32,
     before: f32,
     after: f32,
+    /// 本文を縮めて写す割合。分けた左の面だけが 1 より小さい
+    scale: f32,
+    /// 面のはじめに来る本文の、行に沿う位置と、行の進む向きの位置。分けた面だけが 0 でない
+    along: f32,
+    across: f32,
+    /// 1行の長さ。分けた面は、分ける前の面のものを使い続ける
+    line: f32,
+    /// 字を描く、行に沿う長さ。右の拡大の面だけが、行の一部しか描かない
+    window: Option<f32>,
+}
+
+/// キーボードで画面が隠れているときの、左の引きと右の拡大。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Split {
+    pub hold: Page,
+    pub pull: Page,
+    pub metrics: Metrics,
+}
+
+impl Split {
+    /// `bounds` は隠れていない所の本文の面、`hidden` は隠れている高さ。
+    ///
+    /// 1行の長さは、キーボードを閉じているときの面（`bounds` に隠れた高さを足したもの）で決める。
+    /// キーボードの出し入れや、出ている間の高さの揺れで、折り返しの場所が動かない。
+    pub fn new(
+        bounds: Bounds<Pixels>,
+        hidden: f32,
+        font_size: f32,
+        narrow: bool,
+        along: f32,
+    ) -> Self {
+        let whole = Bounds::new(
+            bounds.origin,
+            size(bounds.size.width, bounds.size.height + px(hidden.max(0.))),
+        );
+        let metrics = Page::new(whole, true, font_size, narrow).metrics();
+        let left = ((f32::from(bounds.size.width) - DIVIDER) / 2.).floor();
+        let height = bounds.size.height;
+        let pull = Bounds::new(bounds.origin, size(px(left), height));
+        let hold = Bounds::new(
+            point(bounds.origin.x + px(left + DIVIDER), bounds.origin.y),
+            size(bounds.size.width - px(left + DIVIDER), height),
+        );
+        Self {
+            hold: Page::zoomed(hold, font_size, metrics.line_extent, along),
+            pull: Page::pulled(pull, font_size, metrics.line_extent),
+            metrics,
+        }
+    }
 }
 
 /// スクロールバーのつまみ。バーの、はじめの行の側の端から測る。
@@ -62,6 +119,7 @@ impl Page {
             bounds.size.width
         });
         let columns = Self::columns(inline - head - foot, font_size);
+        let line = columns * font_size;
         let tail = inline - head - columns * font_size;
         let missing = font_size + CARET_WIDTH / 2. - tail;
         let moved = missing.min(head - SHORTEST_HEAD).max(0.);
@@ -76,11 +134,138 @@ impl Page {
             foot,
             before: before + gap,
             after: after + gap,
+            scale: 1.,
+            along: 0.,
+            across: 0.,
+            line,
+            window: None,
         }
+    }
+
+    /// 本文の字と字の間の、行の幅の真ん中に置くための余り。
+    fn gap(&self) -> f32 {
+        self.font_size * (PITCH - 1.) / 2.
+    }
+
+    /// 面の端から、はじめの行の手前までの余白。
+    fn margin(&self) -> f32 {
+        self.before - self.gap() * self.scale
+    }
+
+    /// 右の拡大の面。行の一部だけを、`along` から写す。行の長さは `line` のまま。
+    pub fn zoomed(bounds: Bounds<Pixels>, font_size: f32, line: f32, along: f32) -> Self {
+        let inline = f32::from(bounds.size.height);
+        let rows = Self::columns(inline - SPLIT_MARGIN * 2., font_size);
+        let window = rows * font_size;
+        let mut page = Self::new(bounds, true, font_size, true);
+        let gap = page.gap();
+        page.head = SPLIT_MARGIN;
+        page.foot = inline - SPLIT_MARGIN - window;
+        page.before = SPLIT_MARGIN + gap;
+        page.after = SPLIT_MARGIN + gap;
+        page.line = line;
+        page.window = Some(window);
+        page.along = along.clamp(0., page.longest_shift());
+        page
+    }
+
+    /// 左の引きの面。1行がぶら下がりとカーソルの分まで入る大きさに縮める。設定の字より大きくはしない。
+    pub fn pulled(bounds: Bounds<Pixels>, font_size: f32, line: f32) -> Self {
+        let inline = f32::from(bounds.size.height);
+        let whole = line + font_size + CARET_WIDTH;
+        let scale = ((inline - SPLIT_MARGIN * 2.) / whole).clamp(0.05, 1.);
+        let mut page = Self::new(bounds, true, font_size, true);
+        let gap = page.gap() * scale;
+        page.scale = scale;
+        page.head = SPLIT_MARGIN;
+        page.foot = (inline - SPLIT_MARGIN - whole * scale).max(0.);
+        page.before = SPLIT_MARGIN + gap;
+        page.after = SPLIT_MARGIN + gap;
+        page.line = line;
+        page
+    }
+
+    pub fn scale(&self) -> f32 {
+        self.scale
+    }
+
+    /// 右の拡大の面で、行に沿って送れる、いちばん先の位置。行のおわりの、ぶら下がった字とカーソルまで。
+    pub fn longest_shift(&self) -> f32 {
+        let window = self.window.unwrap_or(0.);
+        (self.line + self.font_size - window).max(0.)
+    }
+
+    /// 字を描く、行に沿う長さ。
+    pub fn window(&self) -> f32 {
+        self.window.unwrap_or_else(|| self.inline_extent())
+    }
+
+    pub fn along(&self) -> f32 {
+        self.along
+    }
+
+    pub fn slid(self, along: f32) -> Self {
+        Self { along, ..self }
+    }
+
+    /// 面のはじめに、本文の `across` が来るようにする。
+    pub fn moved_to(self, across: f32) -> Self {
+        Self { across, ..self }
+    }
+
+    pub fn across(&self) -> f32 {
+        self.across
+    }
+
+    /// 本文の `block` が、面の行の進む向きの真ん中に来る `across`。
+    pub fn centering(&self, block: f32) -> f32 {
+        block - (self.block_extent() / 2. - self.margin()) / self.scale
+    }
+
+    /// この面に収まる、本文の行の進む向きの範囲。行の手前の余白を含む。
+    pub fn blocks(&self) -> (f32, f32) {
+        let margin = self.margin();
+        (
+            self.across - margin / self.scale,
+            self.across + (self.block_extent() - margin) / self.scale,
+        )
+    }
+
+    /// 字を描く範囲。右の拡大の面は、行の一部しか描かない。
+    pub fn clip(&self) -> Bounds<Pixels> {
+        match self.window {
+            Some(window) => Bounds::new(
+                point(self.bounds.left(), self.bounds.top() + px(self.head)),
+                size(self.bounds.size.width, px(window + 1.)),
+            ),
+            None => self.bounds,
+        }
+    }
+
+    /// 本文の `blocks` と `inline` の範囲を、この面の四角にする。面の外は切る。
+    pub fn region(&self, blocks: (f32, f32), inline: (f32, f32)) -> Bounds<Pixels> {
+        let margin = self.margin();
+        let to = |block: f32| margin + (block - self.across) * self.scale;
+        let (near, far) = (to(blocks.0), to(blocks.1));
+        let (top, bottom) = (
+            self.head + (inline.0 - self.along) * self.scale,
+            self.head + (inline.1 - self.along) * self.scale,
+        );
+        let area = self.bounds;
+        let whole = Bounds::new(
+            point(area.right() - px(far), area.top() + px(top)),
+            size(px(far - near), px(bottom - top)),
+        );
+        whole.intersect(&area)
     }
 
     pub fn pitch(&self) -> f32 {
         self.font_size * PITCH
+    }
+
+    /// 分けた面か。
+    pub fn is_split(&self) -> bool {
+        self.window.is_some() || self.scale != 1.
     }
 
     fn inline_extent(&self) -> f32 {
@@ -107,28 +292,31 @@ impl Page {
     }
 
     pub fn metrics(&self) -> Metrics {
-        let extent = self.inline_extent() - self.head - self.foot;
         Metrics {
             font_size: self.font_size,
             line_pitch: self.pitch(),
-            line_extent: Self::columns(extent, self.font_size) * self.font_size,
+            line_extent: self.line,
             vertical: self.vertical,
         }
     }
 
     /// カーソルのある行を収める範囲。
     pub fn text_extent(&self) -> f32 {
-        (self.block_extent() - self.before - self.after).max(self.font_size)
+        ((self.block_extent() - self.before - self.after) / self.scale).max(self.font_size)
     }
 
     /// 面の端まで見えている、本文の範囲。表示の先頭より前は負になる。
     pub fn visible(&self) -> (f32, f32) {
-        (-self.before, self.block_extent() - self.before)
+        (
+            self.across - self.before / self.scale,
+            self.across + (self.block_extent() - self.before) / self.scale,
+        )
     }
 
     pub fn to_screen(self, block: f32, inline: f32) -> Point<Pixels> {
         let bounds = self.bounds;
-        let (block, inline) = (px(self.before + block), px(self.head + inline));
+        let block = px(self.before + (block - self.across) * self.scale);
+        let inline = px(self.head + (inline - self.along) * self.scale);
         if self.vertical {
             point(bounds.right() - block, bounds.top() + inline)
         } else {
@@ -149,10 +337,9 @@ impl Page {
                 position.x - self.bounds.left(),
             )
         };
-        let gap = self.font_size * (PITCH - 1.) / 2.;
         (
-            f32::from(block) - self.before + gap,
-            f32::from(inline) - self.head,
+            (f32::from(block) - self.before) / self.scale + self.across + self.gap(),
+            (f32::from(inline) - self.head) / self.scale + self.along,
         )
     }
 
@@ -160,6 +347,7 @@ impl Page {
     fn strip(&self, block: f32, start: f32, length: f32, thickness: f32) -> Bounds<Pixels> {
         let middle = block + self.font_size / 2.;
         let near = self.to_screen(middle - thickness / 2., start);
+        let (length, thickness) = (length * self.scale, thickness * self.scale);
         if self.vertical {
             Bounds::new(
                 point(near.x - px(thickness), near.y),
@@ -187,8 +375,14 @@ impl Page {
     /// カーソル。行頭で欠けないよう、区間の始まりをまたいで置く。
     pub fn caret(&self, start: f32, span: Span) -> Bounds<Pixels> {
         let block = start + span.line as f32 * self.pitch();
-        let at = span.start - CARET_WIDTH / 2.;
-        self.strip(block, at, CARET_WIDTH, self.font_size * CARET)
+        // 縮めた面でも、カーソルの太さは変えない
+        let width = CARET_WIDTH / self.scale;
+        self.strip(
+            block,
+            span.start - width / 2.,
+            width,
+            self.font_size * CARET,
+        )
     }
 
     /// 変換中の文字に引く線。縦書きでは右、横書きでは下に引く。
@@ -281,18 +475,34 @@ impl Page {
     }
 }
 
-/// 選んだ文字のそばに、道具の帯を置く位置。面の左上から測る。
+/// 右の拡大の面で、カーソル（行の中の位置 `caret`）が見えるように、行に沿う位置 `shift` を決める。
+///
+/// 面の端から2字より内側なら動かさない。外に出たら、上から3分の1の所に来るよう1度だけ動かす。
+/// 行のはじめから収まるなら 0 にし、行のおわり（`longest`）より先にはずらさない。字の大きさの倍数にそろえる。
+pub(crate) fn follow(shift: f32, caret: f32, window: f32, font_size: f32, longest: f32) -> f32 {
+    let inner = KEEP_INSIDE * font_size;
+    if caret >= shift + inner && caret <= shift + window - inner {
+        return shift;
+    }
+    if caret <= window - inner {
+        return 0.;
+    }
+    let want = ((caret - window / PLACE_AT) / font_size).round() * font_size;
+    want.clamp(0., longest)
+}
+
+/// 選んだ文字のそばに、道具の帯を置く位置。`area`（分けた面なら、左右を合わせた全体）の左上から測る。
 ///
 /// `first` と `last` は、見えている選択の、はじめとおわりの行の四角。
 pub(crate) fn beside(
-    page: &Page,
+    area: Bounds<Pixels>,
+    vertical: bool,
     first: Bounds<Pixels>,
     last: Bounds<Pixels>,
     tools: gpui::Size<Pixels>,
 ) -> Point<Pixels> {
     let (edge, gap) = (px(8.), px(10.));
-    let area = page.bounds;
-    let at = if page.vertical {
+    let at = if vertical {
         let right = first.right() + gap;
         let left = last.left() - gap - tools.width;
         let fits = right + tools.width <= area.right() - edge;
@@ -446,6 +656,144 @@ mod tests {
         }
     }
 
+    fn split() -> Split {
+        let bounds = Bounds::new(point(px(0.), px(48.)), size(px(390.), px(372.)));
+        Split::new(bounds, 300., 18., true, 0.)
+    }
+
+    #[test]
+    fn a_scaled_and_slid_page_goes_back_to_the_line_it_was_drawn_on() {
+        let both = split();
+        for (page, along, across) in [
+            (both.hold, 54., 0.),
+            (both.pull, 0., 70.),
+            (both.pull, 0., -40.),
+        ] {
+            let page = page.slid(along).moved_to(across);
+            for line in 0..5 {
+                let drawn = page.text_box(0., span(line, 90., 108.));
+                let (block, inline) = page.to_text(drawn.center());
+                assert_eq!((block / page.pitch()).floor() as usize, line);
+                assert!((inline - 99.).abs() < 0.01, "{inline}");
+            }
+        }
+    }
+
+    #[test]
+    fn an_unscaled_unslid_page_is_the_same_as_before() {
+        for vertical in [true, false] {
+            let page = page(vertical);
+            let (block, inline) = page.to_text(page.to_screen(36., 45.));
+            assert_eq!((block, inline), (36. + page.gap(), 45.));
+            assert_eq!(
+                page.visible(),
+                (-page.before, page.block_extent() - page.before)
+            );
+        }
+    }
+
+    #[test]
+    fn the_split_keeps_the_line_of_the_whole_page() {
+        let bounds = Bounds::new(point(px(0.), px(48.)), size(px(390.), px(372.)));
+        let closed = Bounds::new(point(px(0.), px(48.)), size(px(390.), px(672.)));
+        let whole = Page::new(closed, true, 18., true).metrics();
+        // 隠れている高さが揺れても、行は変わらない
+        for hidden in [300., 301., 320.] {
+            let split = Split::new(bounds, hidden - (hidden - 300.), 18., true, 0.);
+            assert_eq!(split.metrics, whole);
+            assert_eq!(split.hold.metrics(), whole);
+            assert_eq!(split.pull.metrics(), whole);
+        }
+    }
+
+    #[test]
+    fn the_pulled_page_holds_the_whole_line_and_the_zoomed_page_a_part() {
+        let both = split();
+        let line = both.metrics.line_extent;
+        let (pull, hold) = (both.pull, both.hold);
+        assert!(pull.scale() < 1. && pull.scale() > 0.4, "{}", pull.scale());
+        // ぶら下がった字と、その後ろのカーソルまで、面に収まる
+        let end = pull.text_box(0., span(0, line, line + 18.));
+        let caret = pull.caret(0., span(0, line + 18., line + 18.));
+        assert!(end.bottom() <= pull.bounds.bottom() && caret.bottom() <= pull.bounds.bottom());
+        assert!(pull.text_box(0., span(0, 0., 1.)).top() >= pull.bounds.top());
+        // 右は設定の大きさのまま。行のおわりまで送ると、ぶら下がりまで見える
+        assert_eq!(hold.scale(), 1.);
+        assert!(hold.window() < line);
+        let last = hold.slid(hold.longest_shift());
+        let end = last.text_box(0., span(0, line, line + 18.));
+        let caret = last.caret(0., span(0, line + 18., line + 18.));
+        let clip = last.clip();
+        assert!(end.bottom() <= clip.bottom() && caret.bottom() <= clip.bottom() + px(2.));
+        assert_eq!(hold.slid(1e6).along(), 1e6);
+        assert_eq!(
+            Page::zoomed(hold.bounds, 18., line, 1e6).along(),
+            hold.longest_shift()
+        );
+        // 2つの面の間に線を1本あけて、全体の幅をちょうど使う
+        assert_eq!(pull.bounds.right() + px(DIVIDER), hold.bounds.left());
+        assert_eq!(hold.bounds.right(), px(390.));
+    }
+
+    #[test]
+    fn the_pulled_caret_stays_two_pixels_wide() {
+        let pull = split().pull;
+        let caret = pull.caret(0., span(0, 90., 90.));
+        assert_eq!(caret.size.height, px(2.));
+    }
+
+    #[test]
+    fn the_region_is_what_the_zoomed_page_shows() {
+        let both = split();
+        let hold = both.hold.slid(36.);
+        let pull = both.pull.moved_to(both.pull.centering(80.));
+        let region = pull.region(hold.blocks(), (36., 36. + hold.window()));
+        // 右の面の字と同じ字が、領域の中にある
+        let from = hold.text_box(72., span(1, 90., 108.));
+        let (block, inline) = hold.to_text(from.center());
+        let seen = pull.text_box(block - hold.gap() - 9., span(0, inline - 9., inline + 9.));
+        assert!(region.contains(&seen.center()), "{region:?} {seen:?}");
+    }
+
+    #[test]
+    fn the_zoomed_page_moves_only_when_the_caret_leaves_the_middle() {
+        let (window, size, longest) = (360., 18., 360.);
+        let at = |shift, caret| follow(shift, caret, window, size, longest);
+        // 内側なら動かさない
+        for caret in [36., 100., 324.] {
+            assert_eq!(at(0., caret), 0.);
+        }
+        assert_eq!(at(72., 108.), 72.);
+        assert_eq!(at(72., 396.), 72.);
+        // 端から2字より外なら、上から3分の1に置く
+        let moved = at(0., 330.);
+        assert_eq!(moved % size, 0.);
+        assert!((330. - moved - window / 3.).abs() <= size / 2., "{moved}");
+        // 行のはじめから収まるなら 0 に戻る
+        assert_eq!(at(72., 0.), 0.);
+        assert_eq!(at(72., 60.), 0.);
+        // 行のおわりより先へは送らない
+        assert_eq!(at(0., 10_000.), longest);
+        assert_eq!(at(0., 5.), 0.);
+    }
+
+    #[test]
+    fn typing_along_a_line_moves_the_zoomed_page_a_few_times() {
+        let (window, size, longest) = (342., 18., 36. * 18. + 18. - 342.);
+        let mut shift = 0.;
+        let mut moves = 0;
+        for column in 0..=37 {
+            let caret = column as f32 * size;
+            let next = follow(shift, caret, window, size, longest);
+            assert!(caret >= next && caret <= next + window, "{column}");
+            moves += usize::from(next != shift);
+            shift = next;
+        }
+        assert!(moves <= 3, "{moves}");
+        // 次の行のはじめに戻ると 0 になる
+        assert_eq!(follow(shift, 0., window, size, longest), 0.);
+    }
+
     #[test]
     fn tools_sit_beside_the_selection_without_covering_it() {
         for vertical in [true, false] {
@@ -457,7 +805,7 @@ mod tests {
             };
             for line in [0, 3, 8] {
                 let drawn = page.band(0., span(line, 36., 90.));
-                let at = beside(&page, drawn, drawn, tools) + page.bounds.origin;
+                let at = beside(page.bounds, vertical, drawn, drawn, tools) + page.bounds.origin;
                 let placed = Bounds::new(at, tools);
                 assert!(!placed.intersects(&drawn), "{vertical} {line}: {placed:?}");
                 assert!(placed.left() >= page.bounds.left() + px(8.));

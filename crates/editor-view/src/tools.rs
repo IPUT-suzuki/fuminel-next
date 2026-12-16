@@ -225,11 +225,13 @@ impl EditorView {
         let bar = self.items(window, cx);
         let height = ui::control_height(window);
         // 読みの欄と、縦に積むと入らない低い画面では、縦書きでも横に並べる
-        let fits = bar.size(true, height).height <= page.bounds.size.height;
+        let fits = bar.size(true, height).height <= self.area.size.height;
         let stacked = page.vertical && self.tools.reading.is_none() && fits;
         let size = bar.size(stacked, height);
-        let at = beside(&page, first, last, size);
-        self.probe.tools = Some(page.bounds.origin + at);
+        // 分けているときは、右の面の幅に縛らず、左右を合わせた全体に収める
+        let area = self.area;
+        let at = beside(area, page.vertical, first, last, size);
+        self.probe.tools = Some(area.origin + at);
         Some(
             ui::tools(cx)
                 .absolute()

@@ -7,7 +7,13 @@ use gpui::{
 use tategaki::{Affinity, Edit, Editor, Movement, Pos, Typesetter};
 use web_time::Instant;
 
-use crate::{bar::Bar, geometry::Page, menu::Menu, tools::Tools, words};
+use crate::{
+    bar::Bar,
+    geometry::{Page, Split, follow},
+    menu::Menu,
+    tools::Tools,
+    words,
+};
 
 /// 本文の持ち主。
 pub trait Manuscript: 'static {
@@ -84,6 +90,8 @@ pub struct Probe {
     /// 最後に面の大きさや組み方が変わったとき、組み直すのにかかった時間
     pub fit: f64,
     pub paints: u32,
+    /// 右の拡大の面を、行に沿って動かした回数
+    pub shifts: u32,
     pub glyphs: usize,
     /// 描いた字形のうち、字形番号0（四角）のもの。文字表に無い字
     pub notdef: usize,
@@ -91,6 +99,11 @@ pub struct Probe {
     pub layout: u64,
     /// 描いたときの位置。カーソル、変換中の文字のはじめ、道具の帯の左上
     pub(crate) caret: Option<Point<Pixels>>,
+    /// 左の引きの面に描いたカーソル
+    pub(crate) pulled_caret: Option<Point<Pixels>>,
+    /// 選択の帯と、変換中の線のはじめ。右の面、左の面の順
+    pub(crate) bands: [Option<Point<Pixels>>; 2],
+    pub(crate) lines: [Option<Point<Pixels>>; 2],
     pub(crate) marked: Option<Point<Pixels>>,
     pub(crate) tools: Option<Point<Pixels>>,
     pub(crate) bar: Option<Bounds<Pixels>>,
@@ -108,7 +121,19 @@ pub struct EditorView {
     count: usize,
     pub(crate) focus: FocusHandle,
     style: Style,
+    /// 本文を押して書く面。キーボードで分けているときは、右の拡大の面
     pub(crate) page: Option<Page>,
+    /// キーボードに隠れた高さ。あれば、書ける縦書きを、左の引きと右の拡大に分ける
+    split: Option<Pixels>,
+    /// 分けているときの左の引きの面。`pull_base` は、描くときに位置を決める前のもの
+    pub(crate) pull: Option<Page>,
+    pull_base: Option<Page>,
+    /// 本文を置く、左右を合わせた全体の面
+    pub(crate) area: Bounds<Pixels>,
+    /// 右の拡大の面が写している、行に沿う位置
+    shift: f32,
+    /// なぞって送った、まだ字の大きさに満たない長さ
+    carry: f32,
     pub(crate) font: Option<FontId>,
     /// 次に描くとき、カーソルを見える位置へ動かす
     reveal: bool,
@@ -199,6 +224,12 @@ impl EditorView {
             focus: cx.focus_handle(),
             style,
             page: None,
+            split: None,
+            pull: None,
+            pull_base: None,
+            area: Bounds::default(),
+            shift: 0.,
+            carry: 0.,
             font: None,
             reveal: false,
             changed_mark: None,
@@ -271,8 +302,39 @@ impl EditorView {
     }
 
     pub fn set_style(&mut self, style: Style, cx: &mut Context<Self>) {
-        self.style = style;
-        cx.notify();
+        if self.style != style {
+            self.style = style;
+            cx.notify();
+        }
+    }
+
+    /// キーボードに隠れた高さ（隠れていなければ `None`）を受ける。
+    ///
+    /// 書ける縦書きのときだけ、画面を左の引きと右の拡大に分ける。
+    pub fn set_split(&mut self, hidden: Option<Pixels>, cx: &mut Context<Self>) {
+        if self.split != hidden {
+            self.split = hidden;
+            cx.notify();
+        }
+    }
+
+    /// 今、左右に分けるなら、隠れた高さ。
+    fn splitting(&self) -> Option<f32> {
+        let hidden = self.split?;
+        (self.style.vertical && self.can_type()).then(|| f32::from(hidden))
+    }
+
+    /// 左の引きと右の拡大に分けているか。
+    pub(crate) fn is_split(&self) -> bool {
+        self.pull_base.is_some()
+    }
+
+    /// 左の引きの面に指があるか。
+    pub(crate) fn in_pull(&self, position: Point<Pixels>) -> bool {
+        match (self.pull, self.page) {
+            (Some(_), Some(page)) => position.x < page.bounds.left(),
+            _ => false,
+        }
     }
 
     pub fn probe(&self) -> Probe {
@@ -685,9 +747,13 @@ impl EditorView {
 
     pub(crate) fn click(&mut self, position: Point<Pixels>, extend: bool) {
         if let Some(page) = self.page {
-            let (block, inline) = page.to_text(position);
-            report(self.editor.click(block, inline, extend));
+            self.click_in(&page, position, extend);
         }
+    }
+
+    fn click_in(&mut self, page: &Page, position: Point<Pixels>, extend: bool) {
+        let (block, inline) = page.to_text(position);
+        report(self.editor.click(block, inline, extend));
     }
 
     fn select_word(&mut self) {
@@ -718,6 +784,12 @@ impl EditorView {
             window.request_virtual_keyboard();
         }
         self.confirm(window, cx);
+        if let (Some(pull), true) = (self.pull, self.in_pull(event.position)) {
+            // 左の引きでは、押した字にカーソルを置くだけ。右がそこを写す
+            self.click_in(&pull, event.position, false);
+            self.moved(window, cx);
+            return;
+        }
         match event.click_count {
             2 => {
                 self.click(event.position, false);
@@ -831,10 +903,17 @@ impl EditorView {
             // 縦書きでは、縦のホイールも行の進む向き（左）に送る
             (true, ScrollSource::Pointer) => x - y,
         };
-        if block != 0. {
+        // 分けているときは、指を置いた側の動きにする。左は縮めた分だけ多く送り、右は縦にも動かす
+        let left = self.in_pull(event.position);
+        let scale = self.pull.filter(|_| left).map_or(1., |pull| pull.scale());
+        let block = block / scale;
+        let slid = !left && event.source == ScrollSource::Touch && self.slide(-y);
+        if block != 0. || slid {
             self.close_menu(window, cx);
             let started = Instant::now();
-            report(self.editor.scroll_by(block));
+            if block != 0. {
+                report(self.editor.scroll_by(block));
+            }
             self.scrolling += milliseconds(started);
             self.keep_busy(cx);
             window.invalidate_character_coordinates();
@@ -849,11 +928,58 @@ impl EditorView {
         self.follow_bar();
         if let Some(page) = self.page.filter(|_| self.reveal) {
             self.reveal = false;
-            report(match self.changed_mark.take() {
+            let moved_mark = self.changed_mark.take();
+            report(match moved_mark {
                 Some(place) => self.editor.reveal(place, page.text_extent()),
                 None => self.editor.reveal_caret(page.text_extent()),
             });
+            if moved_mark.is_none() {
+                self.keep_in_sight(page);
+            }
         }
+    }
+
+    /// 右の拡大の面を、カーソルが見える所へ、行に沿って動かす。
+    fn keep_in_sight(&mut self, page: Page) {
+        if self.pull_base.is_none() {
+            return;
+        }
+        let Some(caret) = report(self.editor.caret()) else {
+            return;
+        };
+        let next = follow(
+            self.shift,
+            caret.start,
+            page.window(),
+            page.font_size,
+            page.longest_shift(),
+        );
+        if next != self.shift {
+            self.shift = next;
+            self.carry = 0.;
+            self.page = Some(page.slid(next));
+            self.probe.shifts += 1;
+        }
+    }
+
+    /// なぞった分だけ、右の拡大の面を行に沿って動かす。字の大きさずつ動く。動いたかを返す。
+    fn slide(&mut self, by: f32) -> bool {
+        let Some(page) = self.page.filter(|_| self.pull_base.is_some()) else {
+            return false;
+        };
+        self.carry += by;
+        let steps = (self.carry / page.font_size).trunc();
+        if steps == 0. {
+            return false;
+        }
+        self.carry -= steps * page.font_size;
+        let next = (self.shift + steps * page.font_size).clamp(0., page.longest_shift());
+        if next == self.shift {
+            return false;
+        }
+        self.shift = next;
+        self.page = Some(page.slid(next));
+        true
     }
 
     /// 長い段落の組み残りを、1コマの間に少しだけ組む。
@@ -869,16 +995,32 @@ impl EditorView {
     /// カーソルの行が見えていたら、画面の同じ所に残す。キーボードを出して閉じると、元の所に戻る。
     /// 変わったかを返す。
     pub(crate) fn fit(&mut self, bounds: Bounds<Pixels>, narrow: bool) -> bool {
-        let page = Page::new(bounds, self.style.vertical, self.style.font_size, narrow);
-        if self.page == Some(page) {
+        let font_size = self.style.font_size;
+        let split = self
+            .splitting()
+            .map(|hidden| Split::new(bounds, hidden, font_size, narrow, self.shift));
+        let (page, pull, metrics) = match split {
+            Some(split) => (split.hold, Some(split.pull), split.metrics),
+            None => {
+                let page = Page::new(bounds, self.style.vertical, font_size, narrow);
+                (page, None, page.metrics())
+            }
+        };
+        if self.page == Some(page) && self.pull_base == pull && self.area == bounds {
             return false;
         }
         let started = Instant::now();
         let held = self.caret_block();
-        self.reveal |= self.page.is_none() || held.is_some();
+        // 分けている間は、カーソルがいつも右の面の中にあるようにする
+        self.reveal |= self.page.is_none() || held.is_some() || pull.is_some();
         self.page = Some(page);
+        self.pull_base = pull;
+        self.pull = self.pull.filter(|_| pull.is_some());
+        self.area = bounds;
+        self.shift = page.along();
+        self.carry = 0.;
         self.drop_bar();
-        report(self.editor.set_metrics(page.metrics()));
+        report(self.editor.set_metrics(metrics));
         if let Some(block) = held {
             report(self.editor.hold_caret(block));
         }
@@ -901,9 +1043,14 @@ impl EditorView {
 
     /// 見えている段落の番号と、表示の先頭からのずれ。余白にかかる前の段落も入れる。
     pub(crate) fn visible(&mut self) -> Vec<(usize, f32)> {
-        let Some(page) = self.page else {
-            return Vec::new();
-        };
+        match self.page {
+            Some(page) => self.visible_in(&page),
+            None => Vec::new(),
+        }
+    }
+
+    /// `page` に見えている段落。面が写す範囲まで組んでから返す。
+    pub(crate) fn visible_in(&mut self, page: &Page) -> Vec<(usize, f32)> {
         let (from, to) = page.visible();
         // ルビと傍点は行の手前に出るので、次の行が面の外でも見えることがある
         let to = to + page.pitch();
@@ -923,6 +1070,23 @@ impl EditorView {
         before.reverse();
         before.append(&mut visible);
         before
+    }
+
+    /// 左の引きの面と、そこに見えている段落。右に写っている所が真ん中に来る。
+    /// 作品の始めでは、始めの行を右端に着ける。
+    pub(crate) fn pull_view(&mut self) -> Option<(Page, Vec<(usize, f32)>)> {
+        let (right, base) = (self.page?, self.pull_base?);
+        let (from, to) = right.blocks();
+        let mut page = base.moved_to(base.centering((from + to) / 2.));
+        let mut visible = self.visible_in(&page);
+        if let Some(&(0, start)) = visible.first()
+            && page.across() < start
+        {
+            page = page.moved_to(start);
+            visible = self.visible_in(&page);
+        }
+        self.pull = Some(page);
+        Some((page, visible))
     }
 
     /// 変換の候補を出す位置に使う、範囲のはじめの行の四角。
@@ -950,16 +1114,25 @@ impl EditorView {
 
     /// `range` のうち、見えている段落にかかる区間。段落のずれと一緒に返す。
     pub(crate) fn spans(&mut self, range: Range<Pos>) -> Vec<(f32, tategaki::Span)> {
+        let visible = self.visible();
+        self.spans_in(&visible, range)
+    }
+
+    /// `range` のうち、`visible`（`visible_in` の答え）にかかる区間。
+    pub(crate) fn spans_in(
+        &mut self,
+        visible: &[(usize, f32)],
+        range: Range<Pos>,
+    ) -> Vec<(f32, tategaki::Span)> {
         if range.start == range.end {
             return Vec::new();
         }
-        let visible = self.visible();
         let document = self.editor.document();
         let (first, from) = document.locate(range.start);
         let (last, to) = document.locate(range.end);
         let blank = self.style.font_size / 2.;
         let mut spans = Vec::new();
-        for (index, start) in visible {
+        for &(index, start) in visible {
             if !(first..=last).contains(&index) {
                 continue;
             }
@@ -1020,11 +1193,40 @@ impl EditorView {
                 set(&format!("{key}Y"), f32::from(at.y).into());
             }
         };
+        place("pulledCaret", self.probe.pulled_caret);
+        place("band", self.probe.bands[0]);
+        place("pulledBand", self.probe.bands[1]);
+        place("line", self.probe.lines[0]);
+        place("pulledLine", self.probe.lines[1]);
         place("caret", self.probe.caret);
         place("marked", self.probe.marked);
         place("tools", self.probe.tools);
         place("bar", self.probe.bar.map(|bar| bar.center()));
         place("menu", self.menu.as_ref().map(|menu| menu.at));
+        set("split", self.pull_base.is_some().into());
+        set("shift", self.shift.into());
+        set("position", f64::from(self.editor.position().0));
+        set("shifts", self.probe.shifts.into());
+        if let (Some(hold), Some(pull)) = (self.page, self.pull) {
+            let mut area = |key: &str, bounds: Bounds<Pixels>| {
+                for (name, value) in [
+                    ("X", bounds.origin.x),
+                    ("Y", bounds.origin.y),
+                    ("W", bounds.size.width),
+                    ("H", bounds.size.height),
+                ] {
+                    set(&format!("{key}{name}"), f32::from(value).into());
+                }
+            };
+            area("hold", hold.bounds);
+            area("pull", pull.bounds);
+            area("clip", hold.clip());
+            area(
+                "region",
+                pull.region(hold.blocks(), (hold.along(), hold.along() + hold.window())),
+            );
+            set("pullScale", pull.scale().into());
+        }
     }
 }
 
