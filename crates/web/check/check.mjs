@@ -548,6 +548,8 @@ await check('ルビと傍点を付け、直し、外せる。元に戻せて、�
   let { toolsX, toolsY } = await screen.probe()
   await screen.page.mouse.click(toolsX + 4 + 150 + 20, toolsY + 20)
   assert.equal((await screen.probe()).marks, '吾輩《われ》')
+  // 帯が入れ替わって0.4秒は、押しを受けない（#182）
+  await screen.page.waitForTimeout(500)
   // 外す
   await tool(screen, 0)
   ;({ toolsX, toolsY } = await screen.probe())

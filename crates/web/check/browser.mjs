@@ -147,6 +147,8 @@ export class Screen {
       if (message.type() === 'error') screen.errors.push(message.text())
     })
     screen.cdp = await context.newCDPSession(page)
+    // `SLOW=6` で、6分の1の速さの端末をまねる。速い機械では出ない、描き直しの遅れを手元で見る
+    if (process.env.SLOW) await screen.cdp.send('Emulation.setCPUThrottlingRate', { rate: Number(process.env.SLOW) })
     await page.goto(`${url}/?check${query}`)
     await screen.ready()
     return screen
