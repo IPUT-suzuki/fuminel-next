@@ -26,9 +26,10 @@ fn with_screen<T>(read: impl FnOnce(&Screen, &App) -> T) -> Option<T> {
     Some(app.update(|cx| read(screen.read(cx), cx)))
 }
 
-/// 画面を作る。`font` は本文のフォントの核。`ready` は、作品か、開けない理由を描けるようになったときに呼ぶ。
+/// 画面を作る。`font` は本文のフォントの核。`worker` は、この版の裏の処理（`worker.js`）のアドレス。
+/// `ready` は、作品か、開けない理由を描けるようになったときに呼ぶ。
 #[wasm_bindgen]
-pub fn start(font: Vec<u8>, ready: Function) {
+pub fn start(font: Vec<u8>, worker: String, ready: Function) {
     gpui_platform::web_init();
     gpui_platform::single_threaded_web().run(move |cx: &mut App| {
         let fonts = fonts::install(font, cx).expect("本文のフォントを登録できる");
@@ -40,7 +41,7 @@ pub fn start(font: Vec<u8>, ready: Function) {
         cx.bind_keys(screen::key_bindings());
         let app = cx.to_async();
         let opening = cx.open_window(WindowOptions::default(), move |window, cx| {
-            let screen = cx.new(|cx| Screen::new(fonts, ready, window, cx));
+            let screen = cx.new(|cx| Screen::new(fonts, worker, ready, window, cx));
             OPENED.set(Some((app, screen.downgrade())));
             cx.new(|cx| ui::Root::new(screen, window, cx))
         });

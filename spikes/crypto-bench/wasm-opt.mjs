@@ -5,7 +5,7 @@
 //   版と SHA-256 を固定して target/binaryen/ に取ってくる。SHA-256 が合わなければ止まる。
 import { execFileSync, spawnSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { cpSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { brotliCompressSync, constants } from 'node:zlib'
@@ -53,7 +53,9 @@ const tool = await wasmOpt()
 const version = execFileSync(tool, ['--version']).toString().trim()
 console.log(`${version}（${BINARYEN.version}、SHA-256 ${BINARYEN.sha256}）\n`)
 
-const programs = ['web_bg.wasm', 'storage-worker_bg.wasm']
+// プログラムは版の番号のフォルダにある（build.sh）
+const folder = join('v', readdirSync(join(dist, 'v'))[0])
+const programs = ['web_bg.wasm', 'storage-worker_bg.wasm'].map((name) => join(folder, name))
 const levels = [
   ['なし', null],
   ['-O3', '-O3'],
