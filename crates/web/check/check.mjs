@@ -9,6 +9,7 @@ import { checkFonts } from './fonts.mjs'
 import { checkMisuse } from './misuse.mjs'
 import { checkRandom } from './random.mjs'
 import { checkRecord } from './record.mjs'
+import { checkVersion } from './version.mjs'
 
 const { slack } = suite
 
@@ -3119,5 +3120,6 @@ await checkFling({ check })
 await checkFingerTools({ check, PHONE, SAMPLE, DIRECTION, touching, tap, flick, asksKeyboard })
 await checkRecord({ check, server, PHONE, SAMPLE, asksKeyboard })
 await checkRandom({ check, server })
+await checkVersion({ check, server, SAMPLE })
 
 suite.finish()

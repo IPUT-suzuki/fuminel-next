@@ -297,6 +297,8 @@ impl Render for EditorView {
                 let focus = view.read(cx).focus.clone();
                 let input = ElementInputHandler::new(bounds, view.clone());
                 window.handle_input(&focus, input, cx);
+                // 勢いで送られている間、この面の外に置いた指は、止めずにふつうの指として扱う（#189）
+                window.insert_fling_hitbox(&area);
                 view.update(cx, |view, cx| {
                     let moved = view.fit(bounds, narrow) && view.shows_tools();
                     if moved || view.bar_is_stale() {

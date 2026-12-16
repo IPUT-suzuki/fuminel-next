@@ -133,7 +133,13 @@ impl Room {
 }
 
 impl Screen {
-    pub fn new(fonts: Fonts, ready: Function, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        fonts: Fonts,
+        worker: String,
+        ready: Function,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         crate::mark("screen");
         let settings = Settings::load();
         ui::set_dark(settings.dark, cx);
@@ -141,7 +147,7 @@ impl Screen {
             screen.on_work_changed(window, cx);
         });
         let closing = Self::from_outside(window, cx, Self::on_closing);
-        let book = Book::open(move || changed(()), closing);
+        let book = Book::open(worker, move || changed(()), closing);
         let manuscript = book.clone();
         let editor = cx.new(|cx| {
             EditorView::new(fonts.core().to_vec(), manuscript, settings.style(false), cx)

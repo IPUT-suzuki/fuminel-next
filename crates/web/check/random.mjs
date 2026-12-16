@@ -355,8 +355,6 @@ export const session = async ({ context, url, device }) => {
       }
       if (gap) await pause(gap)
     }
-    // 指を動かしたまま離すと勢いが付き、次に押したものは「勢いを止める」ことになる。勢いが終わるのを待つ
-    if (phone && path.length && ms < 100 && !cancel) await pause(3500)
   }
   const tap = (at) => gesture({ at })
 
@@ -426,9 +424,7 @@ export const session = async ({ context, url, device }) => {
         if (menu === true) env.menu = covered && ['tap', 'taps', 'hold'].includes(step.kind) ? true : null
         else if (menu === false && step.at[1] < geo.top + 56) env.menu = null
         const onBar = step.at[1] < geo.top + 56
-        // 3回以上続けて押すと、選んだ所に道具が出て、そこを押す（切り取りなど）ことがある
-        const crowded = (step.repeat ?? 1) >= 3
-        return { covered, maybe: onBar || !settled || crowded }
+        return { covered, maybe: onBar || !settled }
       }
       case 'setting':
         await choose(step.key, step.value)
