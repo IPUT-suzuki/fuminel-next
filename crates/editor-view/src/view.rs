@@ -160,6 +160,46 @@ fn reduced_motion() -> bool {
     false
 }
 
+/// 答えが来るまで押し直しを断る時間。これを過ぎたら、答えが来なくても押し直せる
+const ASKING: Duration = Duration::from_secs(3);
+
+/// クリップボードへの頼み。番号と始めた時刻を持つ。
+///
+/// 始めてから [`ASKING`] 以内の押し直しは断る（連打で2回貼らない・切らないため）。
+/// 過ぎたら、新しい番号で頼み直せる。前の番号の答えは、あとから来ても捨てる。
+#[derive(Default)]
+pub(crate) struct Asking {
+    current: Option<(u64, Instant)>,
+    last: u64,
+}
+
+impl Asking {
+    /// 頼みを始める。まだ待っている頼みがあれば `None`。
+    pub fn start(&mut self) -> Option<u64> {
+        self.start_at(Instant::now())
+    }
+
+    fn start_at(&mut self, now: Instant) -> Option<u64> {
+        if let Some((_, since)) = self.current
+            && now.saturating_duration_since(since) < ASKING
+        {
+            return None;
+        }
+        self.last += 1;
+        self.current = Some((self.last, now));
+        Some(self.last)
+    }
+
+    /// 答えが来た。今の頼みの答えなら `true`（終わりにする）。押し直したあとの、前の頼みの答えは `false`。
+    pub fn finish(&mut self, id: u64) -> bool {
+        let current = self.current.is_some_and(|(now, _)| now == id);
+        if current {
+            self.current = None;
+        }
+        current
+    }
+}
+
 pub struct EditorView {
     manuscript: Box<dyn Manuscript>,
     pub(crate) editor: Editor,
@@ -203,8 +243,10 @@ pub struct EditorView {
     /// 最後に本文を押したのが指か。指なら、道具の帯に貼り付けなど、メニューの代わりを出す
     pub(crate) finger: bool,
     /// クリップボードの答えを待っている。待つ間にもう一度押しても、2回は貼らない・切らない
-    pub(crate) pasting: bool,
-    cutting: bool,
+    pub(crate) pasting: Asking,
+    cutting: Asking,
+    /// 指で押して置いたカーソルの位置。そこを押し直すと、選んでいないときの帯を出す
+    placed: Option<Pos>,
     /// キーボードが出ているか。閉じたら、選んでいないときの帯を消す
     keyboard: bool,
     pub(crate) menu: Option<Menu>,
@@ -273,8 +315,9 @@ impl EditorView {
             rolling: false,
             tools: Tools::default(),
             finger: false,
-            pasting: false,
-            cutting: false,
+            pasting: Asking::default(),
+            cutting: Asking::default(),
+            placed: None,
             keyboard: false,
             menu: None,
             bar: Bar::default(),
@@ -573,6 +616,7 @@ impl EditorView {
         }
         self.want(Follow::Typing);
         self.tools.close();
+        self.placed = None;
         self.drop_bar();
         window.notify_text_input_changed(&self.focus);
         window.invalidate_character_coordinates();
@@ -586,6 +630,7 @@ impl EditorView {
         self.changed_mark = None;
         self.taken = None;
         self.tools.close();
+        self.placed = None;
         window.notify_text_selection_changed(&self.focus);
         window.invalidate_character_coordinates();
         cx.notify();
@@ -746,7 +791,7 @@ impl EditorView {
 
     /// コピーできたと分かってから消す。できなかったり、待つ間に選択や本文が変わったりしたら消さない。
     ///
-    /// 答えを待つ間にもう一度頼まれても、2回は切らない。
+    /// 答えを待つ間にもう一度頼まれても、2回は切らない。答えが3秒たっても来なければ、頼み直せる。
     pub(crate) fn cut(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.can_type() {
             return self.copy(cx);
@@ -754,15 +799,17 @@ impl EditorView {
         let Some(text) = self.selected_text() else {
             return;
         };
-        if std::mem::replace(&mut self.cutting, true) {
+        let Some(id) = self.cutting.start() else {
             return;
-        }
+        };
         let selection = self.editor.selection();
         let written = Self::write_clipboard(text.clone(), cx);
         cx.spawn_in(window, async move |view, cx| {
             let written = written.await;
             view.update_in(cx, |view, window, cx| {
-                view.cutting = false;
+                if !view.cutting.finish(id) {
+                    return;
+                }
                 let same = view.editor.selection() == selection;
                 if written && same && view.selected_text().as_ref() == Some(&text) {
                     view.delete(false, window, cx);
@@ -803,7 +850,10 @@ impl EditorView {
         self.land();
         self.finger = window.last_input_was_touch();
         // 指で、カーソルのある所をもう一度軽く押したら、貼り付けなどの帯を出す
-        let again = self.finger && event.click_count == 1 && self.hits_caret(event.position);
+        let again = self.finger
+            && event.click_count == 1
+            && self.hits_caret(event.position)
+            && (self.keyboard || self.placed == Some(self.editor.head()));
         if self.can_type() {
             // 面を送ると止まるので、押すたびに頼む。iPhone では、指を離した処理の中で頼まないと出ない
             window.request_virtual_keyboard();
@@ -834,6 +884,9 @@ impl EditorView {
         }
         self.touched(window, cx);
         self.tools.bare = again && event.click_count == 1 && !event.modifiers.shift;
+        // 帯を出すのは、指で置いたカーソルの所を押し直したとき。新しい作品の先頭を、初めて1回押しただけでは出さない
+        self.placed = (self.finger && event.click_count == 1 && !event.modifiers.shift)
+            .then(|| self.editor.head());
     }
 
     /// 選んでいなくて、`position` がカーソルのある所か。
@@ -1378,5 +1431,39 @@ impl EditorView {
             );
             set("pullScale", pull.scale().into());
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_repeated_request_is_refused_until_the_wait_is_over() {
+        let mut asking = Asking::default();
+        let start = Instant::now();
+        let first = asking.start_at(start).expect("はじめの頼み");
+        assert_eq!(asking.start_at(start), None);
+        assert_eq!(
+            asking.start_at(start + ASKING - Duration::from_millis(1)),
+            None
+        );
+        let second = asking.start_at(start + ASKING).expect("頼み直せる");
+        assert_ne!(first, second);
+    }
+
+    #[test]
+    fn the_answer_of_an_old_request_is_dropped_only_after_asking_again() {
+        let mut asking = Asking::default();
+        let start = Instant::now();
+        // 押し直していなければ、遅く来た答えも使う
+        let slow = asking.start_at(start).expect("頼み");
+        assert!(asking.finish(slow));
+        assert!(!asking.finish(slow), "同じ答えを2回は使わない");
+        // 押し直したあとに、前の答えが来たら捨てる
+        let old = asking.start_at(start).expect("頼み");
+        let new = asking.start_at(start + ASKING).expect("頼み直し");
+        assert!(!asking.finish(old));
+        assert!(asking.finish(new));
     }
 }
