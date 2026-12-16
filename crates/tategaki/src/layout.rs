@@ -491,10 +491,9 @@ fn window_end(content: &Content, start: usize, width: usize) -> usize {
         .collect();
     let candidates = tail.char_indices().skip(width).take(width);
     for (at, _) in candidates {
-        let inside = |mark: &Mark| mark.range.start < start + at && start + at < mark.range.end;
         if boundaries.binary_search(&at).is_ok()
             && !joins(text, start + at)
-            && !content.marks.iter().any(inside)
+            && !divides(&content.marks, start + at)
         {
             return start + at;
         }
@@ -534,10 +533,15 @@ fn cut(window: &Content, laid: &TextLayout) -> Option<usize> {
         lines[index - 1].range().end == at
             && boundaries.binary_search(&at).is_ok()
             && !joins(&window.text, at)
-            && !window.marks.iter().any(|mark| {
-                let divided = matches!(mark.kind, MarkKind::Ruby(_) | MarkKind::Upright);
-                divided && mark.range.start < at && at < mark.range.end
-            })
+            && !divides(&window.marks, at)
+    })
+}
+
+/// `at` で切ると、ルビか縦中横の途中になるか。傍点は1字ずつ付くので、どこで切ってもよい。
+fn divides(marks: &[Mark], at: usize) -> bool {
+    marks.iter().any(|mark| {
+        let whole = matches!(mark.kind, MarkKind::Ruby(_) | MarkKind::Upright);
+        whole && mark.range.start < at && at < mark.range.end
     })
 }
 
@@ -579,7 +583,7 @@ fn options(metrics: Metrics) -> Result<LayoutOptions, LayoutError> {
         // 行は前から1行ずつ決める。段落の終わりに打ち足しても、前の行は動かない（#90）
         .with_sequential_lines(true)
         // 上限を超えた段落は、まるごと組めなくなる。改行の無い長い文を貼り付けても出す（#91）。
-        // ルビと縦中横の数の上限（4096）は残す。時間が数の2乗で増えるので、超えたら外して組む
+        // ルビと縦中横の数の上限（4096）は残す。時間が数の2乗で増えるため。短く分けて組むので、ふつうは届かない
         .with_limits(
             ResourceLimits::DEFAULT
                 .with_max_input_bytes(usize::MAX)
