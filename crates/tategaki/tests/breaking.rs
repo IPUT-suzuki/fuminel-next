@@ -336,3 +336,108 @@ fn ゆるめて折った所でもカーソルと選択と押した所が合う()
         }
     }
 }
+
+/// 行ごとの文字列を、同じ組版器で求める。
+fn lines_with(typesetter: &mut Typesetter, text: &str) -> Vec<String> {
+    let layout = typesetter.layout(&plain(text)).unwrap();
+    let mut lines = vec![String::new(); layout.line_count()];
+    for cell in cells(&layout, text) {
+        let next = layout.next_grapheme(cell.byte).unwrap();
+        lines[cell.line].push_str(&text[cell.byte..next]);
+    }
+    lines
+}
+
+/// 段落の終わりに1文字ずつ打ち足して、最後の2行より前の行が動いた回数を返す。
+///
+/// 動いたときは、その並びと打った所を `moved` に足す。
+fn moved_while_typing(text: &str, vertical: bool, columns: f32, moved: &mut Vec<String>) -> usize {
+    let mut typesetter = Typesetter::new(FONT.to_vec(), metrics(vertical, columns)).unwrap();
+    let mut before = Vec::new();
+    let mut count = 0;
+    for (end, letter) in text.char_indices() {
+        let now = lines_with(&mut typesetter, &text[..end + letter.len_utf8()]);
+        let settled = before.len().saturating_sub(2);
+        if now.len() < settled || now[..settled] != before[..settled] {
+            count += 1;
+            moved.push(format!(
+                "{:?}　縦書き {vertical}　1行 {columns}字　{end} バイト目で動いた：{before:?} から {now:?}",
+                &text[..end + letter.len_utf8()]
+            ));
+        }
+        before = now;
+    }
+    count
+}
+
+#[test]
+fn 打ち足しても前の行は動かない() {
+    let mut moved = Vec::new();
+    let mut count = 0;
+    let sentence = "吾輩は猫である。名前はまだ無い。どこで生れたかとんと見当がつかぬ。何でも薄暗いじめじめした所でニャーニャー泣いていた事だけは記憶している。「吾輩」はここで始めて人間というものを見た……";
+    for vertical in [true, false] {
+        for columns in [5., 10.3, 20.] {
+            count += moved_while_typing(sentence, vertical, columns, &mut moved);
+            // 決まりをゆるめて折る行があっても、その前の行は動かない
+            let text = "あいうえお".repeat(3) + &"a".repeat(30) + "かきくけこっっっっっっ、。）「";
+            count += moved_while_typing(&text, vertical, columns, &mut moved);
+        }
+    }
+    assert_eq!(count, 0, "{moved:#?}");
+}
+
+#[test]
+fn でたらめに混ぜた並びでも打ち足しで前の行は動かない() {
+    let pieces = [
+        "っ",
+        "ゃ",
+        "ー",
+        "々",
+        "！",
+        "…",
+        "—",
+        "（",
+        "「",
+        "）",
+        "」",
+        "、",
+        "。",
+        "・",
+        "％",
+        "あ",
+        "漢",
+        "ア",
+        "a",
+        "W",
+        "fi",
+        "1",
+        "12",
+        "-",
+        "(",
+        ")",
+        " ",
+        "　",
+        "👨‍👩‍👧",
+        "→",
+    ];
+    let mut random = Random(90);
+    let mut moved = Vec::new();
+    let mut count = 0;
+    for _ in 0..40 {
+        let mut text = String::new();
+        for _ in 0..1 + random.below(5) {
+            match random.below(3) {
+                0 => text.push_str("と、彼は言った。"),
+                1 => text.push_str(&random.pick(&pieces).repeat(1 + random.below(20))),
+                _ => {
+                    for _ in 0..random.below(20) {
+                        text.push_str(random.pick(&pieces));
+                    }
+                }
+            }
+        }
+        let columns = [5., 10.3, 20., 26.][random.below(4)];
+        count += moved_while_typing(&text, random.below(2) == 0, columns, &mut moved);
+    }
+    assert_eq!(count, 0, "{moved:#?}");
+}
