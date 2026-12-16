@@ -2199,7 +2199,7 @@ await check('スマホ・縦書きで書く：2行打つ間、書いている字
   assert.deepEqual(screen.errors, [])
 }, PHONE)
 
-await check('スマホ・縦書きで書く：右を押しても面は動かず、続けて打つと決まった所へ動く。左を押すと右の決まった所に写る', async ({ open }) => {
+await check('スマホ・縦書きで書く：右を押しても面は動かず、続けて打っても6字までの後戻りなら動かない。左を押すと右の決まった所に写る', async ({ open }) => {
   const screen = await open(SPLIT)
   await screen.paste(Array(12).fill(SAMPLE.repeat(3)).join('\n'))
   await splitUp(screen)
@@ -2218,13 +2218,14 @@ await check('スマホ・縦書きで書く：右を押しても面は動かず�
     await tap(screen, typed.caretX, typed.caretY)
     await landed(screen)
   }
-  // 続けて1字打つと、決まった所へ動く
+  // 真ん中から4字手前を押して打っても、面は動かない（6字までの後戻りは動かさない）
   await tap(screen, typed.caretX, typed.caretY - 72)
-  await landed(screen)
+  const tapped = await landed(screen)
   await screen.commit('い')
   const after = await landed(screen)
+  assert.equal(after.shift, tapped.shift, '4字手前を押して打ったら、面が動いた')
   assert.ok(Math.abs(after.caretX - x) <= SIZE * 2, `打ったあとの横 ${after.caretX}（${x}）`)
-  assert.ok(Math.abs(after.caretY - y) <= SIZE || after.shift === 0 || after.caretY > y, `打ったあとの縦 ${after.caretY}（${y}）`)
+  assert.ok(Math.abs(after.caretY - (y - 72 + SIZE)) <= SIZE, `打ったあとの縦 ${after.caretY}（${y - 72 + SIZE}）`)
   // 左を押す：右の決まった所に写る
   await screen.press('Control+End')
   const end = await landed(screen)
@@ -2266,7 +2267,7 @@ await check('スマホ・縦書きで書く：作品の始め・終わり・空�
   assert.deepEqual(screen.errors, [])
 }, PHONE)
 
-await check('スマホ・縦書きで書く：変換中は変換の終わりに合わせ、候補を選び直しても行ったり来たりしない', async ({ open }) => {
+await check('スマホ・縦書きで書く：変換中の文字が右の面にあり、候補を選び直しても行ったり来たりしない', async ({ open }) => {
   const screen = await open(SPLIT)
   await screen.paste(Array(8).fill(SAMPLE.repeat(2)).join('\n'))
   await splitUp(screen)
@@ -2284,6 +2285,112 @@ await check('スマホ・縦書きで書く：変換中は変換の終わりに�
   const lengths = [1, 2, 4, 3, 7, 4]
   for (let i = 1; i < seen.length; i++) {
     assert.ok(Math.abs(seen[i] - seen[i - 1]) <= SIZE * Math.abs(lengths[i] - lengths[i - 1]), `面が行ったり来たりした ${seen}`)
+  }
+  assert.deepEqual(screen.errors, [])
+}, PHONE)
+
+/** かな1つぶんの、ローマ字の打ち方。変換中の文字は、ここまでの文を足したものを渡す。 */
+const ROMAJI = { し: ['s', 'sh'], きょ: ['k', 'ky'], っと: ['t', 'tt'], わ: ['w'], た: ['t'], こ: ['k'], ん: ['n'] }
+/**
+ * 変換を確定せずに、かなを1つずつ打つ。s → sh → し と、かなになる前のローマ字も、1つずつ渡す。
+ * 打つたびの状態を返す。`moved` は、直前の状態から面（行に沿う位置と行の送り）が動いたか。
+ */
+const typeKana = async (screen, kana, phrase = '') => {
+  const steps = []
+  let before = await landed(screen)
+  for (const [index, one] of kana.entries()) {
+    for (const text of [...ROMAJI[one], one]) {
+      const marked = phrase + (text === one ? one : text)
+      await screen.compose(marked)
+      const now = await landed(screen)
+      const moved = now.shift !== before.shift || now.position !== before.position
+      steps.push({ ...now, text, kana: one, index, moved, back: now.position < before.position || (now.shift < before.shift && now.position <= before.position) })
+      before = now
+    }
+    phrase += one
+  }
+  return { steps, phrase }
+}
+/** 行の字数を測り、空の行に戻る。 */
+const measure = async (screen) => {
+  await screen.paste(`${'あ'.repeat(120)}\n`)
+  await screen.press('Control+Home', 'End')
+  const columns = (await screen.probe()).head
+  await screen.press('Control+End')
+  return columns
+}
+const assertQuiet = (steps, name) => {
+  for (const step of steps) assert.ok(!step.back, `${name}：${step.text} で面が後ろへ戻った（shift ${step.shift}、位置 ${step.position}）`)
+  // かな1つにつき、動くのは多くて1回
+  for (const [index, group] of Object.entries(Object.groupBy(steps, (step) => step.index))) {
+    const moves = group.filter((step) => step.moved).length
+    assert.ok(moves <= 1, `${name}：${index}つ目の ${group[0].kana} を打つ間に ${moves} 回動いた ${group.map((step) => `${step.text}:${step.shift}/${step.position}`)}`)
+  }
+}
+const LONG = ['し', 'きょ', 'っと', 'わ', 'た', 'し', 'こ', 'ん', 'し', 'きょ', 'っと', 'わ', 'た', 'し']
+
+await check('スマホ・縦書きで書く：ローマ字を打つ間、面が後ろへ戻らず、かな1つにつき動くのは多くて1回', async ({ open }) => {
+  const screen = await open(SPLIT)
+  await splitUp(screen)
+  await screen.press('Control+End')
+  const columns = await measure(screen)
+  await tap(screen, 300, 200)
+  await screen.press('Control+End')
+  // 1行半を打つ
+  const kana = Array.from({ length: Math.ceil(columns * 1.5) }, (_, at) => LONG[at % LONG.length])
+  const { steps } = await typeKana(screen, kana)
+  assertQuiet(steps, '1行半')
+  const first = steps[0]
+  const last = steps.at(-1)
+  assert.ok(last.position > first.position, '次の行へ進まない')
+  assert.ok(steps.some((step) => step.shift > 0), '行の途中で面が動かない')
+  assert.deepEqual(screen.errors, [])
+}, PHONE)
+
+await check('スマホ・縦書きで書く：行の終わりの近くでローマ字だけが次の行へ出ても、行を行き来しない', async ({ open }) => {
+  const screen = await open(SPLIT)
+  await splitUp(screen)
+  await screen.press('Control+End')
+  const columns = await measure(screen)
+  await tap(screen, 300, 200)
+  await screen.press('Control+End')
+  // 行に1字だけ入る所。「sh」は入らず次の行へ出て、「し」になると戻る
+  await screen.commit('あ'.repeat(columns - 1))
+  const { steps } = await typeKana(screen, ['し', 'きょ', 'っと', 'わ'])
+  assertQuiet(steps, '行の終わり')
+  // ローマ字だけが次の行へ出ている間も、行の送りは動かない
+  const shy = steps.find((step) => step.text === 'sh')
+  assert.equal(shy.position, steps[0].position, 'ローマ字が次の行へ出たら、行を送った')
+  assert.deepEqual(screen.errors, [])
+}, PHONE)
+
+await check('スマホ・縦書きで書く：「わたし」→「私」と変換しても、面は動かない。英語を4字以上打つと追いかける', async ({ open }) => {
+  const screen = await open(SPLIT)
+  await splitUp(screen)
+  await screen.press('Control+End')
+  const columns = await measure(screen)
+  await tap(screen, 300, 200)
+  await screen.press('Control+End')
+  await screen.commit('あ'.repeat(Math.floor(columns / 2) - 2))
+  await screen.compose('わたし')
+  const before = await landed(screen)
+  assert.ok(before.shift > 0, '行の途中で面が動かない')
+  await screen.compose('私')
+  const after = await landed(screen)
+  assert.equal(after.shift, before.shift, '変換で面が動いた')
+  assert.equal(after.position, before.position)
+  // 英語：3字までは除くが、4字からはカーソルに合わせる
+  await screen.compose('')
+  const { x, y } = place(after)
+  let word = ''
+  for (const letter of 'typing code') {
+    word += letter
+    await screen.compose(word)
+    const now = await landed(screen)
+    if ([...word].length >= 4 && letter !== ' ') {
+      assert.ok(within(now.caretX, now.caretY, boxes(now).hold), `${word}：カーソルが右にない (${now.caretX}, ${now.caretY})`)
+      assert.ok(Math.abs(now.caretY - y) <= SIZE * 7, `${word}：カーソルが追い付かない ${now.caretY}（${y}）`)
+    }
   }
   assert.deepEqual(screen.errors, [])
 }, PHONE)

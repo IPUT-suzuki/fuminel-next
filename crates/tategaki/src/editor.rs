@@ -15,6 +15,14 @@ use crate::{
     paragraph::ParagraphLayout,
 };
 
+/// かなになる前のローマ字として、目当てから除く英字の多さ。ふつうの綴りは3字まで（`kya` など）
+pub const ROMAJI_MAX: usize = 3;
+
+/// 半角と全角の英字。
+fn is_roman(c: char) -> bool {
+    c.is_ascii_alphabetic() || matches!(c, '\u{FF21}'..='\u{FF3A}' | '\u{FF41}'..='\u{FF5A}')
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Movement {
     NextCharacter,
@@ -292,10 +300,42 @@ impl Editor {
     }
 
     pub fn caret(&mut self) -> Result<Span, LayoutError> {
-        let ((index, byte), affinity) = (self.document.locate(self.head), self.affinity);
+        self.caret_at(self.head, self.affinity)
+    }
+
+    /// `pos` の位置にカーソルを置いたときの、カーソルの形。
+    pub fn caret_at(&mut self, pos: Pos, affinity: Affinity) -> Result<Span, LayoutError> {
+        let (index, byte) = self.document.locate(pos);
         Ok(self
             .layout_to(index, Goal::Byte(byte))?
             .caret(byte, affinity))
+    }
+
+    /// 打っている間に、面をどこに合わせるかの目当て。普段はカーソルの位置。
+    ///
+    /// ローマ字をかなに直している間は、かなになる前の英字（多くて [`ROMAJI_MAX`] 字）を除いた所。
+    /// 英字は、かなになると字数が減るうえ、行の終わりでは次の行に出て戻るので、
+    /// 目当てにすると面が行き来する。4字以上なら英語を打っているとみなして、カーソルに合わせる。
+    pub fn typing_target(&self) -> (Pos, Affinity) {
+        let plain = (self.head, self.affinity);
+        let (Some(composing), Some(marked)) = (&self.composing, self.marked()) else {
+            return plain;
+        };
+        if self.anchor != self.head || self.head != marked.end {
+            return plain;
+        }
+        let letters = composing.text.chars().rev().take_while(|c| is_roman(*c));
+        let (count, bytes) = letters.fold((0, 0), |(n, b), c| (n + 1, b + c.len_utf8()));
+        if count == 0 || count > ROMAJI_MAX {
+            return plain;
+        }
+        let end = composing.start + composing.text.len();
+        // 英字だけが次の行へ出ても、目当ては元の行の終わりに残す。
+        // 行が折り返す所では、`Downstream` が前の行の終わりになる
+        (
+            self.document.at(composing.index, end - bytes),
+            Affinity::Downstream,
+        )
     }
 
     fn set_selection(&mut self, anchor: Pos, head: Pos, affinity: Affinity) {
@@ -1214,9 +1254,19 @@ impl Editor {
 
     /// カーソルのある行を、表示の先頭から `block` の所に置く。本文の先頭より前へは送らない。
     pub fn hold_caret(&mut self, block: f32) -> Result<(), LayoutError> {
-        let line = self.caret()?.line as f32;
+        self.hold_caret_at(self.head, self.affinity, block)
+    }
+
+    /// `pos` にカーソルがあるものとして、その行を、表示の先頭から `block` の所に置く。
+    pub fn hold_caret_at(
+        &mut self,
+        pos: Pos,
+        affinity: Affinity,
+        block: f32,
+    ) -> Result<(), LayoutError> {
+        let line = self.caret_at(pos, affinity)?.line as f32;
         self.top = (
-            self.document.locate(self.head).0,
+            self.document.locate(pos).0,
             line * self.metrics().line_pitch,
         );
         self.scroll_by(-block)
