@@ -22,7 +22,7 @@ const isText = (file) => file.endsWith('.md')
 
 /** 知らない場所が変わったら、回すほうに倒す。 */
 const concerns = ({ crate, crates }, file) => {
-  if (isText(file) || /^(docs|tools|spikes)\/|^Dockerfile$|^\.dockerignore$/.test(file)) return false
+  if (isText(file) || /^(\.claude|docs|tools|spikes)\/|^Dockerfile$|^\.dockerignore$/.test(file)) return false
   // フォントと配信の設定を使うのは、画面だけ
   if (/^(assets|deploy)\//.test(file)) return crate === 'web'
   const [, owner, part] = file.match(/^crates\/([^/]+)\/([^/]+)/) ?? []

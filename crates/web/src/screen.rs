@@ -134,6 +134,7 @@ impl Room {
 
 impl Screen {
     pub fn new(fonts: Fonts, ready: Function, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        crate::mark("screen");
         let settings = Settings::load();
         ui::set_dark(settings.dark, cx);
         let changed = Self::from_outside(window, cx, |screen, (), window, cx| {
@@ -232,6 +233,11 @@ impl Screen {
         }
     }
 
+    /// 本文の字数。
+    pub fn text_length(&self, cx: &App) -> usize {
+        self.editor.read(cx).text().chars().count()
+    }
+
     fn on_work_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let access = self.book.access();
         if self.book.is_opened() {
@@ -249,6 +255,9 @@ impl Screen {
                 self.book.find_scene();
             }
             let first = !std::mem::replace(&mut self.opened, true);
+            if first {
+                crate::mark("opened");
+            }
             self.editor.update(cx, |editor, cx| {
                 if first {
                     editor.open(cx);
