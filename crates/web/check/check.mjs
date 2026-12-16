@@ -1228,6 +1228,20 @@ const PHONE = { viewport: { width: 390, height: 720 }, hasTouch: true, isMobile:
 const NARROW = { viewport: PHONE.viewport }
 const touching = (screen) => (type, ...points) =>
   screen.cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y]) => ({ x, y })) })
+/**
+ * 指で速くなぞって離す。本物の指のように、返事を待たずに 12 ミリ秒おきに動かす。
+ * 返事を待つと、混んだ機械ではゆっくりなぞったことになり、勢いが付かない。一度に送ると、速さが決まらない。
+ */
+const flick = async (screen, [x, y], [dx, dy]) => {
+  const touch = touching(screen)
+  await touch('touchStart', [x, y])
+  const sent = []
+  for (let i = 1; i <= 10; i++) {
+    await wait(12)
+    sent.push(touch('touchMove', [x + (dx * i) / 10, y + (dy * i) / 10]))
+  }
+  await Promise.all([...sent, touch('touchEnd')])
+}
 const tap = async (screen, x, y) => {
   const touch = touching(screen)
   await touch('touchStart', [x, y])
@@ -1293,15 +1307,14 @@ await check('スマホ：本文を押すと、いつもキーボードを出す'
 
 await check('スマホ：なぞって送ったときと、読むだけのときは、キーボードを出さない', async ({ open }) => {
   const first = await open()
-  await first.paste(Array(20).fill(SAMPLE).join('\n'))
+  // 勢いで末尾まで届かない長さ
+  await first.paste(Array(200).fill(SAMPLE).join('\n'))
   await first.press('Control+Home')
-  const touch = touching(first)
-  const swipe = async () => {
-    await touch('touchStart', [60, 400])
-    for (let x = 60; x <= 300; x += 30) await touch('touchMove', [x, 400])
-    await touch('touchEnd')
-  }
+  const swipe = () => flick(first, [200, 600], [0, -300])
+  const { caretY } = await first.probe()
   await swipe()
+  const sent = (await first.probe()).caretY
+  assert.ok(sent === undefined || sent < caretY - 60, `送られていない：${caretY} → ${sent}`)
   assert.equal(await asksKeyboard(first), false, '送ったら出た')
   // 勢いで送られている途中に指を置いて、止める
   const rolls = async () => {
@@ -1739,7 +1752,8 @@ await check('スマホ：読んでいる所を押すと、押した字の所か�
 
 await check('スマホ：読む画面のなぞる・長押しでは切り替わらず、長押しで選んだ文をコピーできる', async ({ open }) => {
   const screen = await open()
-  await screen.paste(Array(20).fill(SAMPLE).join('\n'))
+  // 勢いで末尾まで届かない長さ
+  await screen.paste(Array(200).fill(SAMPLE).join('\n'))
   await screen.press('Control+Home')
   await startReading(screen)
   const touch = touching(screen)
@@ -1755,12 +1769,7 @@ await check('スマホ：読む画面のなぞる・長押しでは切り替わ�
   await wait(200)
   assert.equal(await screen.page.evaluate(() => navigator.clipboard.readText()), word)
   assert.equal(await asksKeyboard(screen), false)
-  const swipe = async () => {
-    await touch('touchStart', [100, 400])
-    for (let x = 100; x <= 300; x += 20) await touch('touchMove', [x, 400])
-    await touch('touchEnd')
-    await screen.settle()
-  }
+  const swipe = () => flick(screen, [100, 400], [200, 0])
   await swipe()
   await wait(1200)
   assert.equal((await screen.probe()).reading, true, 'なぞったら切り替わった')
@@ -1776,7 +1785,7 @@ await check('スマホ：読む画面のなぞる・長押しでは切り替わ�
   assert.ok(rolling, '勢いで送られていない')
   await tap(screen, 200, 400)
   assert.equal((await screen.probe()).reading, true, '勢いを止めたら切り替わった')
-  assert.equal(await screen.text(), Array(20).fill(SAMPLE).join('\n'))
+  assert.equal(await screen.text(), Array(200).fill(SAMPLE).join('\n'))
   assert.deepEqual(screen.errors, [])
 }, PHONE)
 
