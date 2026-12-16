@@ -5,6 +5,7 @@
 mod find;
 mod schedule;
 mod storage;
+mod tree;
 mod work;
 
 pub use find::{
@@ -12,4 +13,5 @@ pub use find::{
 };
 pub use schedule::{ANSWER, IDLE, LONGEST, RETRY, TAKE_OVER};
 pub use storage::{Event, Storage, StorageError};
+pub use tree::{Counts, Created, Restored, TrashRow, TreeRow, trash_rows, tree_rows};
 pub use work::{Access, Problem, Work, WriteError};
