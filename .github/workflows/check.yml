@@ -16,7 +16,26 @@ permissions:
   contents: read
 
 jobs:
-  check:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.changes.outputs.code }}
+      browser: ${{ steps.changes.outputs.browser }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 2
+      - name: 変わった場所から、回すものを決める
+        id: changes
+        run: |
+          node scripts/changed.mjs HEAD^1 HEAD >> "$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+
+  rust:
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-24.04
     timeout-minutes: 30
     env:
@@ -24,42 +43,87 @@ jobs:
       CARGO_PROFILE_DEV_DEBUG: 0
       # 試験そのものの時間のほうが長いので、少し最適化する
       CARGO_PROFILE_DEV_OPT_LEVEL: 1
+      # Web 版は web の仕事が組む。そちらが動かないときだけ、ここで組めることを確かめる
+      SKIP_WEB: ${{ (github.event_name == 'push' || needs.changes.outputs.browser != '') && '1' || '' }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          fetch-depth: 2
-
-      # 必須の試験は、この check だけ。workflow ごと飛ばすと PR が待ちのまま止まるので、中身だけ飛ばす
-      - name: 変わった場所から、回すものを決める
-        id: changes
-        run: |
-          node scripts/changed.mjs HEAD^1 HEAD >> "$GITHUB_OUTPUT"
-          cat "$GITHUB_OUTPUT"
-
       # 非公開の写しを、リポジトリごとの読み取り専用の鍵で取ってくる
       - name: 写しを読む鍵を用意する
-        if: steps.changes.outputs.code == 'true'
         env:
           FUMINEL_GPUI_DEPLOY_KEY: ${{ secrets.FUMINEL_GPUI_DEPLOY_KEY }}
           FUMINEL_JLREQ_DEPLOY_KEY: ${{ secrets.FUMINEL_JLREQ_DEPLOY_KEY }}
         run: ./scripts/private-deps.sh
-
       - run: rustup toolchain install
-        if: steps.changes.outputs.code == 'true'
-
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        if: steps.changes.outputs.code == 'true'
         with:
           save-if: ${{ github.ref == 'refs/heads/dev' }}
-
       # dev に入れたあとは、PR で回した試験をもう一度は回さず、キャッシュにするものを組むだけにする
       - run: ./scripts/check.sh ${{ github.event_name == 'push' && '--no-run' || '' }}
-        if: steps.changes.outputs.code == 'true'
 
-      # 仕事を分けると、Web 版を二度組み、分単位の切り上げも増えるので、続けて回す
-      - name: ブラウザの試験
-        if: github.event_name == 'pull_request' && steps.changes.outputs.browser != ''
-        run: |
+  web:
+    needs: changes
+    if: needs.changes.outputs.code == 'true' && (github.event_name == 'push' || needs.changes.outputs.browser != '')
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # 非公開の写しを、リポジトリごとの読み取り専用の鍵で取ってくる
+      - name: 写しを読む鍵を用意する
+        env:
+          FUMINEL_GPUI_DEPLOY_KEY: ${{ secrets.FUMINEL_GPUI_DEPLOY_KEY }}
+          FUMINEL_JLREQ_DEPLOY_KEY: ${{ secrets.FUMINEL_JLREQ_DEPLOY_KEY }}
+        run: ./scripts/private-deps.sh
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/dev' }}
+      - run: ./scripts/browser/run.sh --build ${{ github.event_name == 'push' && 'web platform-web' || needs.changes.outputs.browser }}
+      - name: 組んだものをまとめる
+        if: github.event_name == 'pull_request'
+        run: tar -cf built.tar $(ls -d dist target/platform-web 2>/dev/null)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name == 'pull_request'
+        with:
+          name: built
+          path: built.tar
+          retention-days: 1
+
+  browser:
+    needs: [changes, web]
+    if: github.event_name == 'pull_request' && needs.changes.outputs.browser != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: built
+      - run: |
+          tar -xf built.tar
           npm install --global pnpm@12.26.0
-          ./scripts/browser/run.sh ${{ steps.changes.outputs.browser }}
+          ./scripts/browser/run.sh --test --shard=${{ matrix.shard }}/3 ${{ needs.changes.outputs.browser }}
+
+  # 必須の試験は、この check だけ。要らない仕事は飛ばしてよいが、落ちたものや止めたものがあれば通さない
+  check:
+    needs: [changes, rust, web, browser]
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - env:
+          RESULTS: ${{ needs.changes.result }} ${{ needs.rust.result }} ${{ needs.web.result }} ${{ needs.browser.result }}
+        run: |
+          echo "$RESULTS"
+          [[ $RESULTS =~ ^success(\ (success|skipped)){3}$ ]]
