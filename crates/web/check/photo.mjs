@@ -2,7 +2,7 @@
 // 使い方：../build.sh && pnpm run photo <写真を置くフォルダ> [名前の一部]
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { faulty, killable, launch, Screen, serve, tell } from './browser.mjs'
+import { fakeKeyboard, faulty, keyboard, killable, launch, Screen, serve, tell } from './browser.mjs'
 
 const [folder, only = ''] = process.argv.slice(2)
 if (!folder) throw new Error('写真を置くフォルダを渡す')
@@ -60,6 +60,11 @@ for (const width of [900, 390]) {
       await shot(screen, '2-reading')
       await screen.press('Escape')
       await screen.press('Escape', forward)
+
+      await screen.page.mouse.click(direction === 'vertical' ? 300 : 120, 300, { button: 'right' })
+      await screen.page.mouse.move(direction === 'vertical' ? 340 : 160, 354)
+      await shot(screen, '3-menu')
+      await screen.press('Escape')
 
       const { width: wide } = screen.page.viewportSize()
       await screen.page.mouse.click(wide - 40, 24)
@@ -123,8 +128,72 @@ for (const width of [900, 390]) {
       await tool(1)
       await marked.press('Control+Home')
       await shot(marked, '8-marks')
+      // 2つの段落にルビを付け、まとめて選ぶ
+      await marked.press('ArrowDown', 'ArrowDown')
+      const along = direction === 'vertical' ? 'ArrowLeft' : 'ArrowDown'
+      await marked.press('Control+Home', along, 'Shift+End')
+      await tool(0)
+      await marked.commit('とうだいもりのてがみ')
+      await marked.press('Enter', 'Control+Home', `Shift+${along}`, 'Shift+End')
+      await shot(marked, '8-remove')
+
+      // スクロールバー：普段、送っている間、つかんでいる間
+      await context.addInitScript(() => localStorage.setItem('fuminel-size', '18'))
+      const long = await Screen.open(context, url)
+      await long.press('Control+a')
+      await long.paste(`${story}\n`.repeat(12))
+      await long.press('Control+Home')
+      await long.saved()
+      await long.page.mouse.move(200, 300)
+      await long.page.mouse.wheel(0, 2400)
+      await shot(long, '9-bar-scrolling')
+      await new Promise((done) => setTimeout(done, 1000))
+      await shot(long, '9-bar-quiet')
+      const { barX, barY } = await long.probe()
+      await long.page.mouse.move(barX, barY)
+      await long.page.mouse.down()
+      await long.page.mouse.move(barX - 80, barY + 80, { steps: 4 })
+      await shot(long, '9-bar-held')
+      await long.page.mouse.up()
       await close()
     }
+  }
+}
+
+// スマホでキーボードが出ている間。キーボードの代わりに、灰色の板を置く
+const phones = [
+  { name: '390', width: 390, height: 720, hidden: 330 },
+  { name: 'wide', width: 780, height: 360, hidden: 190 },
+]
+for (const { name, hidden, ...viewport } of phones) {
+  for (const direction of ['vertical', 'horizontal']) {
+    const { context, close } = await launch({ viewport, hasTouch: true, isMobile: true })
+    await context.addInitScript(fakeKeyboard)
+    await context.addInitScript((direction) => localStorage.setItem('fuminel-direction', direction), direction)
+    const screen = await Screen.open(context, url)
+    const shot = async (scene) => {
+      const file = `${name}-keyboard-${direction}-${scene}`
+      await screen.settle()
+      if (file.includes(only)) await screen.page.screenshot({ path: join(folder, `${file}.png`) })
+    }
+    await screen.paste(story)
+    await shot('0-closed')
+    await screen.page.evaluate((hidden) => {
+      const board = document.createElement('div')
+      board.style.cssText = `position: fixed; inset: auto 0 0; height: ${hidden}px; background: #9aa0a8`
+      document.body.append(board)
+    }, hidden)
+    await keyboard(screen, hidden)
+    await shot('1-open')
+    const back = direction === 'vertical' ? 'ArrowUp' : 'ArrowLeft'
+    await screen.press(back, back, `Shift+${back}`, `Shift+${back}`)
+    await shot('2-select')
+    const { toolsX, toolsY } = await screen.probe()
+    await screen.page.touchscreen.tap(toolsX + 24, toolsY + 22)
+    await screen.settle()
+    await screen.commit('よみ')
+    await shot('3-reading')
+    await close()
   }
 }
 server.close()

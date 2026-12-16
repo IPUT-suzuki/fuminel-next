@@ -7,8 +7,8 @@ use editor_view::{EditorEvent, EditorView, Mode};
 use fonts::Fonts;
 use gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FontWeight,
-    InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, ParentElement as _, Render,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
+    InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, ParentElement as _, Pixels,
+    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
     actions, div, prelude::FluentBuilder as _, px,
 };
 use js_sys::Function;
@@ -39,6 +39,8 @@ const SETTLED: Duration = Duration::from_millis(400);
 /// 編集を渡した相手がすぐ閉じると、書く権利が戻ってくる。それを待つ時間。
 const RETURNING: Duration = Duration::from_millis(800);
 const TOAST: Duration = Duration::from_secs(6);
+/// キーボードが動いている間に、画面を組み直す間隔。
+const KEYBOARD_STEP: Duration = Duration::from_millis(150);
 
 /// 保存できなくなったときの窓で、押したこと。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -95,11 +97,36 @@ pub struct Screen {
     rescue: Rescue,
     /// 保存できていない文を捨ててよいと決めた
     leaving: bool,
+    /// キーボードが出ている間の、画面を収めている所
+    room: Option<Room>,
+    /// 組み直したばかりで、次に `room` を変えるのを待っている
+    resting: Option<Task<()>>,
     /// 新しい版を開くために、保存が済むのを待っている
     renewing: bool,
     /// ブラウザに、データを消さないよう頼んだ
     kept: bool,
     _edited: Subscription,
+}
+
+/// キーボードが出ている間の、隠れていない所の上端と高さ。
+#[derive(Clone, Copy, PartialEq)]
+struct Room {
+    top: Pixels,
+    height: Pixels,
+}
+
+impl Room {
+    /// 何も隠れていなければ `None`。
+    fn now(window: &Window) -> Option<Self> {
+        let (whole, seen) = (window.viewport_size(), window.visual_viewport_bounds());
+        let hidden = whole.height - seen.size.height;
+        // 画面を指で拡大しているときは、幅も狭く見える。そのときは組み直さない
+        let zoomed = seen.size.width < whole.width - px(1.);
+        (hidden > px(24.) && !zoomed).then_some(Self {
+            top: seen.origin.y,
+            height: seen.size.height,
+        })
+    }
 }
 
 impl Screen {
@@ -133,6 +160,8 @@ impl Screen {
             toast: None,
             rescue: Rescue::Asking,
             leaving: false,
+            room: None,
+            resting: None,
             renewing: false,
             kept: false,
             _edited: edited,
@@ -291,6 +320,13 @@ impl Screen {
                 "コピーできませんでした。本文はそのままです。もう一度お試しください。",
                 cx,
             ),
+            EditorEvent::PasteFailed => {
+                self.toast(
+                    "貼り付けできませんでした。Ctrl+V なら貼り付けられます。",
+                    cx,
+                );
+            }
+            EditorEvent::NothingToPaste => self.toast("貼り付けられる文字がありません。", cx),
         }
     }
 
@@ -309,6 +345,24 @@ impl Screen {
     }
 
     // --- 操作 ---
+
+    /// 画面を、キーボードに隠れていない所に収める。
+    ///
+    /// キーボードが動いている間は高さが続けて変わる。そのたびに行を折り直さないよう、間を空ける。
+    fn follow_keyboard(&mut self, window: &Window, cx: &mut Context<Self>) {
+        let room = Room::now(window);
+        if room == self.room || self.resting.is_some() {
+            return;
+        }
+        self.room = room;
+        self.resting = Some(cx.spawn(async move |screen, cx| {
+            cx.background_executor().timer(KEYBOARD_STEP).await;
+            let _ = screen.update(cx, |screen, cx| {
+                screen.resting = None;
+                cx.notify();
+            });
+        }));
+    }
 
     fn focus_editor(&self, window: &mut Window, cx: &mut App) {
         let focus = gpui::Focusable::focus_handle(self.editor.read(cx), cx);
@@ -828,7 +882,8 @@ impl Screen {
         set("vertical", self.settings.vertical.into());
         set("size", self.settings.size.into());
         set("dark", self.settings.dark.into());
-        set("toast", self.toast.is_some().into());
+        let toast = self.toast.as_ref().map(|(text, _)| text.to_string());
+        set("toast", toast.into());
         set("notice", self.notice(cx).into());
         let dialog = self.dialog();
         set("dialog", dialog.as_ref().map(|dialog| dialog.title).into());
@@ -837,6 +892,8 @@ impl Screen {
         set("handleMs", probe.handle.into());
         set("editMs", probe.edit.into());
         set("paintMs", probe.paint.into());
+        set("scrollMs", probe.scroll.into());
+        set("fitMs", probe.fit.into());
         set("paints", probe.paints.into());
         set("glyphs", (probe.glyphs as f64).into());
         set("layout", format!("{:016x}", probe.layout).into());
@@ -860,12 +917,17 @@ impl Render for Screen {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let colors = ui::palette(cx).clone();
         let toast = self.toast.as_ref().map(|(text, _)| text.clone());
-        div()
-            .relative()
-            .size_full()
+        self.follow_keyboard(window, cx);
+        let screen = div()
+            .absolute()
+            .top(self.room.map_or(px(0.), |room| room.top))
+            .w_full()
+            .map(|this| match self.room {
+                Some(room) => this.h(room.height),
+                None => this.h_full(),
+            })
             .flex()
             .flex_col()
-            .bg(colors.background)
             .text_color(colors.text)
             .font_family(ui::FONT)
             .font_weight(FontWeight::NORMAL)
@@ -887,6 +949,7 @@ impl Render for Screen {
                         .child(ui::toast(text, cx)),
                 )
             })
-            .children(self.render_dialog(window, cx))
+            .children(self.render_dialog(window, cx));
+        div().size_full().bg(colors.background).child(screen)
     }
 }

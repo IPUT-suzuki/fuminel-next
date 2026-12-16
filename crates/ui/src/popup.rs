@@ -1,13 +1,13 @@
 use gpui::{
-    App, BoxShadow, Div, Hsla, InteractiveElement as _, ParentElement as _, SharedString, Styled,
-    Window, div, hsla, point, px,
+    App, BoxShadow, Div, Hsla, InteractiveElement as _, ParentElement as _, SharedString, Stateful,
+    Styled, Window, div, hsla, point, prelude::FluentBuilder as _, px,
 };
 use gpui_base::Button;
 
 use crate::{
-    FONT, TEXT,
+    FONT, SMALL, TEXT,
     button::{button, ring},
-    palette,
+    is_narrow, palette,
 };
 
 pub(crate) fn lifted(y: f32, blur: f32, alpha: f32) -> Vec<BoxShadow> {
@@ -73,6 +73,32 @@ pub fn menu(cx: &App) -> Div {
         .rounded(px(12.))
         .p(px(12.))
         .shadow(lifted(10., 30., 0.16))
+}
+
+/// メニューの1行。`keys` は、同じことをするキー。
+pub fn menu_item(
+    label: &'static str,
+    keys: &'static str,
+    lit: bool,
+    enabled: bool,
+    window: &Window,
+    cx: &App,
+) -> Stateful<Div> {
+    let colors = palette(cx);
+    div()
+        .id(label)
+        .h(if is_narrow(window) { px(40.) } else { px(32.) })
+        .px(px(10.))
+        .flex()
+        .items_center()
+        .justify_between()
+        .gap(px(24.))
+        .rounded(px(7.))
+        .when(lit, |this| this.bg(colors.hover))
+        .when(enabled, |this| this.cursor_pointer())
+        .when(!enabled, |this| this.opacity(0.45))
+        .child(label)
+        .child(div().text_size(SMALL).text_color(colors.muted).child(keys))
 }
 
 /// 上の帯のすぐ下に出す知らせ。後ろにボタンを足せる。

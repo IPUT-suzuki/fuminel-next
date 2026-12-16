@@ -6,7 +6,7 @@ use std::{
 use gpui::{
     Bounds, Context, CursorStyle, ElementInputHandler, GlyphId, InteractiveElement as _,
     IntoElement, LongPressEvent, MouseButton, MouseMoveEvent, ParentElement as _, Pixels, Render,
-    Styled as _, TextAlign, TextRun, Window, canvas, div, fill, font, px, radians,
+    Styled as _, TextAlign, TextRun, TouchDragEvent, Window, canvas, div, fill, font, px, radians,
 };
 use tategaki::{Affinity, GlyphKind};
 use web_time::Instant;
@@ -81,7 +81,9 @@ impl EditorView {
         self.probe.caret = None;
         let choosing = self.editor.selection();
         let choosing = choosing.start != choosing.end;
-        if self.focus.is_focused(window) && self.can_type() && !choosing {
+        // メニューを開いている間も、貼り付ける所が分かるようにする
+        let active = self.focus.is_focused(window) || self.menu.is_some();
+        if active && self.can_type() && !choosing {
             let head = self.editor.head();
             let index = self.editor.document().locate(head).0;
             let shown = self.visible();
@@ -97,8 +99,10 @@ impl EditorView {
         let marked = marked.and_then(|marked| self.range_bounds(marked.start..marked.start));
         self.probe.marked = marked.map(|bounds| bounds.center());
         self.probe.glyphs = glyphs;
+        self.paint_bar(window, cx);
         self.probe.layout = layout_hash.finish();
         self.probe.paints += 1;
+        self.probe.scroll = std::mem::take(&mut self.scrolling);
         self.probe.paint = milliseconds(started);
         if let Some(edited) = self.edited_at.take() {
             self.probe.edit = milliseconds(edited);
@@ -143,11 +147,25 @@ impl EditorView {
     fn listen(&self, bounds: Bounds<Pixels>, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.entity();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
-            if phase.bubble() && view.read(cx).is_dragging() {
+            if !phase.bubble() {
+                return;
+            }
+            if view.read(cx).is_pulling() {
+                view.update(cx, |view, cx| match event.pressed_button {
+                    Some(MouseButton::Left) => view.pull(event.position, cx),
+                    _ => view.let_go(cx),
+                });
+            } else if view.read(cx).is_dragging() {
                 view.update(cx, |view, cx| match event.pressed_button {
                     Some(MouseButton::Left) => view.drag_to(event.position, window, cx),
                     _ => view.release(cx),
                 });
+            }
+        });
+        let view = cx.entity();
+        window.on_mouse_event(move |event: &TouchDragEvent, phase, window, cx| {
+            if phase.bubble() {
+                view.update(cx, |view, cx| view.on_touch_drag(event, window, cx));
             }
         });
         let view = cx.entity();
@@ -171,8 +189,9 @@ impl Render for EditorView {
                 let input = ElementInputHandler::new(bounds, view.clone());
                 window.handle_input(&focus, input, cx);
                 view.update(cx, |view, cx| {
-                    if view.fit(bounds, narrow) && view.shows_tools() {
-                        // 道具の帯は、前の面で置いてある
+                    let moved = view.fit(bounds, narrow) && view.shows_tools();
+                    if moved || view.bar_is_stale() {
+                        // 道具の帯とスクロールバーは、前の面で置いてある
                         cx.on_next_frame(window, |_, _, cx| cx.notify());
                     }
                     view.listen(bounds, window, cx);
@@ -197,6 +216,7 @@ impl Render for EditorView {
             });
         let surface = Self::with_keys(element, cx)
             .on_mouse_down(MouseButton::Left, cx.listener(Self::on_mouse_down))
+            .on_mouse_down(MouseButton::Right, cx.listener(Self::on_right_mouse_down))
             .on_mouse_up(
                 MouseButton::Left,
                 cx.listener(|view, _, _, cx| view.release(cx)),
@@ -213,6 +233,8 @@ impl Render for EditorView {
             .size_full()
             .overflow_hidden()
             .child(surface)
+            .children(self.render_bar(window, cx))
             .children(self.render_tools(window, cx))
+            .children(self.render_menu(window, cx))
     }
 }
