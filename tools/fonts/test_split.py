@@ -87,6 +87,11 @@ class Split(unittest.TestCase):
             else:
                 self.assertTrue(split.PREVIOUS_PARTS <= owner < split.PARTS, f"U+{char:04X} が {owner}")
 
+    def test_every_glyph_chosen_by_a_variation_sequence_has_an_owner(self):
+        # 持ち主が無いと、幅だけがあって字が出ない（#111）
+        lost = [glyph for glyph in split.variant_glyphs(self.full) if self.owner[glyph] == split.NOBODY]
+        self.assertEqual(lost, [])
+
 
 class Source(unittest.TestCase):
     @classmethod

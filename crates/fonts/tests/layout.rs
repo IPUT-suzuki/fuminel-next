@@ -258,6 +258,28 @@ fn rare_kanji_are_laid_out_as_glyphs_and_come_from_the_parts() {
     }
 }
 
+/// 異体字の指定で選んだ字形は、輪郭がどのファイルにも無く、空白になっていた（#111）。
+#[test]
+fn glyphs_chosen_by_a_variation_sequence_come_from_the_parts() {
+    let core = core();
+    let face = Face::parse(&core, 0).expect("核を読める");
+    for (text, plain) in [("葛\u{e0100}", "葛"), ("辻\u{e0100}", "辻")] {
+        assert_eq!(parts_for(plain, &face), []);
+        let parts = parts_for(text, &face);
+        assert_eq!(parts.len(), 1, "{plain}");
+        for typesetter in &mut typesetters(&core) {
+            let layout = typesetter.layout(&parse(text)[0]).expect("組める");
+            let owners: Vec<_> = layout
+                .glyphs()
+                .iter()
+                .map(|glyph| owner(glyph.id))
+                .collect();
+            assert!(owners.contains(&Owner::Part(parts[0])), "{plain}");
+            assert!(!owners.contains(&Owner::Nobody), "{plain}");
+        }
+    }
+}
+
 /// 公式の書体には、中国と韓国の字形に替える決まりがある。言語を指定しない文章では、日本の字形のまま。
 #[test]
 fn text_without_a_language_keeps_the_japanese_forms() {

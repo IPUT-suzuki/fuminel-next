@@ -30,7 +30,9 @@ FAMILY = "Noto Serif JP"
 # 部品の数。前の書体（#105 より前）にあった字は、前の16個にそのまま入れる。書体を全部入りに替えて増えた字だけを、後ろの部品に入れる
 PREVIOUS_PARTS = 16
 ADDED_PARTS = 25
-PARTS = PREVIOUS_PARTS + ADDED_PARTS
+# 異体字の指定（U+E0100 など）からしか届かない字形を入れる、いちばん後ろの部品の数
+VARIANT_PARTS = 2
+PARTS = PREVIOUS_PARTS + ADDED_PARTS + VARIANT_PARTS
 # 前の書体にあった字。前の部品の字の並べ方を、今も同じにするために要る
 PREVIOUS = HERE / "previous-chars.txt"
 # 字形の持ち主の表（owner.bin）で、部品の番号の代わりに使う値
@@ -113,6 +115,15 @@ def reachable(chars: set[int]) -> set[int]:
     return {ids[name] for name in subsetter.glyphs_retained}
 
 
+def variant_glyphs(font: TTFont) -> list[int]:
+    """異体字の指定（cmap の形式14）が選ぶ字形番号。もとの字の番号の順。"""
+    ids = glyph_ids(font)
+    [table] = [table for table in font["cmap"].tables if table.format == 14]
+    pairs = [(char, selector, name) for selector, chars in table.uvsDict.items() for char, name in chars]
+    # 名前が None のものは、もとの字と同じ字形
+    return list(dict.fromkeys(ids[name] for _, _, name in sorted(p for p in pairs if p[2])))
+
+
 def outline_sizes() -> dict[int, int]:
     """文字ごとの、輪郭のバイト数。"""
     font = load()
@@ -185,10 +196,13 @@ def owners() -> list[int]:
                 result[glyph] = owner
     # 別々の部品の字が並んだときだけ現れる字形（「#」と囲みキーキャップなど）は、最後の部品に入れる。
     # 前の書体にあった字の分は、前と同じ部品に入れる
-    for last, chars in [(PREVIOUS_PARTS - 1, before), (PARTS - 1, have)]:
+    for last, chars in [(PREVIOUS_PARTS - 1, before), (PREVIOUS_PARTS + ADDED_PARTS - 1, have)]:
         for glyph in reachable(chars):
             if result[glyph] == NOBODY:
                 result[glyph] = last
+    variants = [glyph for glyph in variant_glyphs(font) if result[glyph] == NOBODY]
+    for i, glyph in enumerate(variants):
+        result[glyph] = PREVIOUS_PARTS + ADDED_PARTS + i * VARIANT_PARTS // len(variants)
     return result
 
 
