@@ -1082,6 +1082,25 @@ export const checkMisuse = async ({ check, server }) => {
       }, env.options)
     }
 
+    // --- 読み込み中 ---
+    await check(`変な操作：読み込み中の画面を続けて押しても、開き終えたらすぐ打てる・${env.name}`, async ({ open }) => {
+      // 読み込み中の画面が消えるまで、描き直しを0.6秒ずつ待たせる
+      const slow = `(() => {
+        const request = window.requestAnimationFrame.bind(window)
+        window.requestAnimationFrame = (run) => (document.getElementById('loading') ? setTimeout(() => request(run), 600) : request(run))
+      })()`
+      const screen = await open(`${slow};${init()}`)
+      await screen.page.reload({ waitUntil: 'commit' })
+      const covered = () => document.getElementById('loading') && document.activeElement?.tagName === 'TEXTAREA'
+      await screen.page.waitForFunction(covered, undefined, { timeout: 15000 })
+      // 最初の絵が出るときに焦点を取り直すので、消えるまで押し続ける
+      let presses = 0
+      for (; await screen.page.evaluate(() => Boolean(document.getElementById('loading'))); presses++) await hand(screen, env).mash(BLANK, 1)
+      assert.ok(presses > 3, `読み込み中の画面を ${presses} 回しか押せなかった`)
+      await screen.ready()
+      await ordinary(screen, env, '')
+    }, env.options)
+
     // --- 描き直しの遅い端末 ---
     await check(`変な操作：描き直しが遅い端末で、消えたはずのメニューや帯を続けて押しても、効くのは1回だけ・${env.name}`, async ({ open }) => {
       // 次の描き直しまで、`window.slow` ミリ秒待たせる
