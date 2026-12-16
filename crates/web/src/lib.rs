@@ -51,6 +51,19 @@ pub fn start(font: Vec<u8>, ready: Function) {
     });
 }
 
+/// 起動の時間の印を付ける（`?times` の表用）。
+pub(crate) fn mark(name: &str) {
+    if let Some(performance) = web_sys::window().and_then(|window| window.performance()) {
+        let _ = performance.mark(&format!("fuminel:{name}"));
+    }
+}
+
+/// 本文の字数（`?times` の表用）。
+#[wasm_bindgen]
+pub fn text_length() -> usize {
+    with_screen(|screen, cx| screen.text_length(cx)).unwrap_or(0)
+}
+
 /// 閉じると失う文があるか。
 #[wasm_bindgen]
 pub fn has_unsaved() -> bool {

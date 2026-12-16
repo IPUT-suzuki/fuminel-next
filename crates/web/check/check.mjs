@@ -2854,6 +2854,47 @@ await check('?viewport を付けると、値が左下に出て、押しても邪
   assert.deepEqual([...plain.errors, ...shown.errors], [])
 }, PHONE)
 
+await check('?times を付けると、書けたあとに時間の表が出て、すべての行に数があり、上から順に増える。付けなければ、times.js を読まず、何も出さない', async ({ context, open }) => {
+  server.reset()
+  const plain = await open(SPLIT)
+  assert.equal(await plain.page.$('#times'), null)
+  assert.ok(!server.asked.includes('times.js'), 'times.js を読んでいる')
+  const asked = server.asked.length
+  const shown = await Screen.open(context, url, SPLIT, '&times')
+  await shown.paste(SAMPLE)
+  await shown.page.waitForSelector('#times')
+  const table = await shown.page.evaluate(() => ({
+    rows: [...document.querySelectorAll('#times tbody tr')].map((row) => [...row.children].map((cell) => cell.textContent)),
+    text: document.getElementById('times').innerText,
+    size: Math.min(...[...document.querySelectorAll('#times, #times *')].map((element) => parseFloat(getComputedStyle(element).fontSize))),
+    box: document.getElementById('times').getBoundingClientRect().toJSON(),
+  }))
+  assert.equal(table.rows.length, 9)
+  const times = table.rows.map(([, time]) => Number(time))
+  assert.ok(times.every(Number.isInteger), `数でない行がある：${table.rows.join(' / ')}`)
+  assert.deepEqual(times, [...times].sort((a, b) => a - b), `時刻が順に増えない：${times}`)
+  assert.ok(table.rows.some(([label]) => label === '書けるようになった'))
+  for (const word of ['ブラウザ：', '画面：390×720', 'プログラム：', 'フォント：', '本文：', 'ブラウザを終わらせてから']) {
+    assert.ok(table.text.includes(word), `「${word}」が無い：${table.text}`)
+  }
+  assert.ok(!table.text.includes('吾輩'), '本文が出ている')
+  assert.ok(table.size >= 12, `文字が小さい ${table.size}px`)
+  assert.ok(table.box.left >= 0 && table.box.right <= 390 && table.box.bottom <= 720, '画面からはみ出す')
+  assert.ok(server.asked.slice(asked).includes('times.js'))
+  // 押すと消える
+  await shown.page.click('#times')
+  assert.equal(await shown.page.$('#times'), null)
+  // 付けないときに頼むファイルは、付けるときから times.js を引いたもの
+  server.reset()
+  const again = await Screen.open(context, url, SPLIT, '')
+  const without = server.asked.filter((name) => name !== 'favicon.ico')
+  server.reset()
+  const withTimes = await Screen.open(context, url, SPLIT, '&times')
+  await withTimes.page.waitForSelector('#times')
+  assert.deepEqual(server.asked.filter((name) => name !== 'times.js' && name !== 'favicon.ico'), without)
+  assert.deepEqual([...plain.errors, ...shown.errors, ...again.errors, ...withTimes.errors], [])
+}, PHONE)
+
 for (const [name, make] of [['改行あり', () => longText()], ['改行なし', () => oneParagraph()]]) {
   await check(`20万字・スマホ縦書きで書く（${name}）：打鍵の計算と描画が速く、止まれば描かない`, async ({ open }) => {
     const screen = await open(SPLIT)
