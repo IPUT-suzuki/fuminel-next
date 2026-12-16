@@ -21,6 +21,8 @@ const DEVICE: model::DeviceId = 1;
 pub struct Book(Rc<Inner>);
 
 struct Inner {
+    /// 裏の処理（`worker.js`）のアドレス。同じ版のものを使う
+    worker: String,
     name: String,
     session: Result<Session, StorageError>,
     /// 書けるようになってから開く（[`Book::open_shelf`]）。開けなくても、作品は書ける。
@@ -61,7 +63,11 @@ fn wall() -> u64 {
 
 impl Book {
     /// `changed` と `closing` の決まりは [`Session::open`] と同じ。
-    pub fn open(changed: impl Fn() + 'static, closing: impl Fn(Closing) + 'static) -> Self {
+    pub fn open(
+        worker: String,
+        changed: impl Fn() + 'static,
+        closing: impl Fn(Closing) + 'static,
+    ) -> Self {
         let name = work_in_address();
         Self(Rc::new_cyclic(|weak: &Weak<Inner>| {
             let target = weak.clone();
@@ -79,7 +85,8 @@ impl Book {
                 closing(reason);
             };
             Inner {
-                session: Session::open("./worker.js", &name, DEVICE, changed, closing),
+                session: Session::open(&worker, &name, DEVICE, changed, closing),
+                worker,
                 shelf: OnceCell::new(),
                 name,
                 home: Cell::new(None),
@@ -92,7 +99,7 @@ impl Book {
 
     /// 本棚を開き、この作品を写す。作品と同時に開くと、書けるようになるまでが延びるので、あとで呼ぶ。
     pub fn open_shelf(&self) {
-        let open = || ShelfSession::open_shelf("./worker.js", DEVICE, || {});
+        let open = || ShelfSession::open_shelf(&self.0.worker, DEVICE, || {});
         self.0.shelf.get_or_init(open);
         self.0.note();
     }

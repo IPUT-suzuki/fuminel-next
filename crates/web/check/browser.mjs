@@ -22,26 +22,34 @@ const caddy = await readFile(new URL('../../../deploy/Caddyfile', import.meta.ur
 const [, policy] = caddy.match(/Content-Security-Policy "(.+)"/)
 const [, checked] = caddy.match(/\?Cache-Control "(.+)"/)
 const [, kept] = caddy.match(/@fonts Cache-Control "(.+)"/)
+const [, versioned] = caddy.match(/@versioned Cache-Control "(.+)"/)
+/** 版の番号のフォルダ（v/<番号>/）の中の名前。 */
+const inVersion = /^v\/[0-9a-f]{16}\//
 
 /**
- * `asked` に、頼まれたファイルの名前が順に入る。
+ * `asked` に、頼まれたファイルの名前が順に入る。版のフォルダ（v/<番号>/）の中のものは、フォルダを除いた名前で入る。
+ * フォルダも含めた名前は `raw` に入る。`root` を替えると、以後はそちらのフォルダを配る（版の入れ替えのまね）。
  * `answer(name)` が返すもので、応答を変える：'hold'（`held` に入れて待たせる。送るか切るかは試験が決める）、
  * 数（その状態で失敗）、文字列（別の中身）、ほか（ふつうに配る）
  */
 export const serve = async () => {
-  const state = { asked: [], held: [], answer: () => undefined }
+  const state = { asked: [], raw: [], held: [], root: dist, answer: () => undefined }
   const server = createServer((request, response) => {
     const { pathname } = new URL(request.url, 'http://localhost')
     const name = pathname === '/' ? 'index.html' : pathname.slice(1)
-    state.asked.push(name)
+    state.raw.push(name)
+    state.asked.push(name.replace(inVersion, ''))
     const headers = {
       'content-type': types[extname(name)] ?? 'application/octet-stream',
       'content-security-policy': policy,
       'cache-control': checked,
     }
     const send = () =>
-      createReadStream(join(dist, name))
-        .on('open', () => response.writeHead(200, name.startsWith('fonts/') ? { ...headers, 'cache-control': kept } : headers))
+      createReadStream(join(state.root, name))
+        .on('open', () => {
+          const cache = name.startsWith('fonts/') ? kept : inVersion.test(name) ? versioned : null
+          response.writeHead(200, cache ? { ...headers, 'cache-control': cache } : headers)
+        })
         .on('error', () => response.writeHead(404).end())
         .pipe(response)
     const answer = state.answer(name)
@@ -57,7 +65,8 @@ export const serve = async () => {
     url: `http://127.0.0.1:${port}`,
     fonts: () => state.asked.filter((name) => name.startsWith('fonts/')),
     parts: () => state.asked.filter((name) => name.startsWith('fonts/part-')),
-    reset: () => Object.assign(state, { asked: [], held: [], answer: () => undefined }),
+    reset: () => Object.assign(state, { asked: [], raw: [], held: [], root: dist, answer: () => undefined }),
+    dist,
     close: () => server.close(),
   })
 }

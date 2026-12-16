@@ -8,3 +8,50 @@
   }
   document.documentElement.dataset.theme = theme ?? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
 }
+
+// このファイルと index.html だけが、毎回確かめて読まれる。プログラムは版ごとのフォルダ（v/<番号>/）に置いてあり、
+// 1回の読み込みでは、index.html が指す1つの版だけを使う（#84）
+{
+  const version = document.currentScript.dataset.version
+  const find = (id) => document.getElementById(id)
+  // 開き直したあとで、同じ番号へ続けて開き直さないための印。使えないブラウザでは、自動では開き直さない
+  const KEY = 'fuminel-reopened'
+
+  /** 今の index.html の版の番号。読めなければ `null`。キャッシュは使わない。 */
+  const latest = async () => {
+    try {
+      const response = await fetch('./', { cache: 'no-store', signal: AbortSignal.timeout(10_000) })
+      return response.ok ? (/data-version="([^"]*)"/.exec(await response.text())?.[1] ?? null) : null
+    } catch {
+      return null
+    }
+  }
+
+  /** 版が入れ替わっていたら、画面を開き直す。開き直したときは `true`。 */
+  const reopen = async () => {
+    const next = await latest()
+    if (next === null || next === version) return false
+    try {
+      if (sessionStorage.getItem(KEY) === next) return false
+      sessionStorage.setItem(KEY, next)
+    } catch {
+      return false
+    }
+    location.reload()
+    return true
+  }
+
+  const fail = async (error) => {
+    // 画面が止まった知らせは、main.js が出している
+    if (!find('loading')) return
+    if (await reopen()) return
+    find('status').textContent = '読み込めませんでした。つながりを確かめて、開き直してください。'
+    find('retry').hidden = false
+    find('retry').onclick = () => location.reload()
+    console.error(error)
+  }
+
+  // main.js は画面の部品を引くので、HTML を読み終えてから始める。main.js は index.html の modulepreload で先に読み始めている
+  const loaded = document.readyState === 'loading' ? new Promise((resolve) => document.addEventListener('DOMContentLoaded', resolve, { once: true })) : Promise.resolve()
+  loaded.then(() => import(`./v/${version}/main.js`)).catch(fail)
+}

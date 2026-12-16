@@ -1,6 +1,7 @@
 // 分けたフォントを読む。一度読んだものは端末に残し、次からは通信しない。
-// 画面の入口（核）と fonts の crate（部品）の両方から使う。このファイルの隣の fonts/ に、フォントを置く。
-const place = (name) => new URL(`fonts/${name}`, import.meta.url).href
+// 画面の入口（核）と fonts の crate（部品）の両方から使う。フォントは、プログラムの版に関わらず、ページの `/fonts/` に置く。
+// 端末に残したフォントは、このアドレスで探すので、変えると全員が読み直す。
+const place = (name) => new URL(`/fonts/${name}`, import.meta.url).href
 // ブラウザの普通のキャッシュは、ほかのサイトの分と一緒に、いつ消えるか分からない。原稿と同じ所に残る
 // Cache Storage に置く。https でないページなど `caches` の無い所では失敗する
 const open = async () => caches.open('fuminel-fonts')
