@@ -20,8 +20,13 @@ const ALL = [...new Set([...POINTERS, ...TOUCHES, ...INPUTS, ...OTHERS])]
 const number = (value) => (Number.isFinite(value) ? Math.round(value * 10) / 10 : null)
 // 文字は数だけ。1つの字が2つに数えられないよう、コードポイントで数える
 const count = (text) => (typeof text === 'string' ? [...text].length : 0)
-// 名前のあるキー（Enter・Backspace・ArrowLeft など）だけ名前を残す。1文字のキーは、何の字か分からないよう「字」にする
-const named = (key) => (typeof key === 'string' && /^[A-Z][A-Za-z0-9]+$/.test(key) ? key : '字')
+// 決まった名前のキーだけ名前を残し、ほかは何の字か分からないよう「字」にする。キーボードによっては、打った単語がそのまま入るので、形では見分けない
+const KEYS = new Set([
+  'ArrowDown', 'ArrowLeft', 'ArrowRight', 'ArrowUp', 'Home', 'End', 'PageUp', 'PageDown', 'Enter', 'Tab', 'Escape', 'Backspace', 'Delete',
+  'Shift', 'Control', 'Alt', 'Meta', 'CapsLock', 'Process', 'Unidentified', 'Dead', 'Convert', 'NonConvert', 'KanaMode', 'KanjiMode',
+  'HiraganaKatakana', 'Hiragana', 'Katakana', 'ZenkakuHankaku', 'Zenkaku', 'Hankaku', 'Eisu', 'Alphanumeric',
+])
+const named = (key) => (KEYS.has(key) ? key : '字')
 const kind = (error) => (typeof error?.name === 'string' && /^[A-Za-z]{1,40}$/.test(error.name) ? error.name : 'Error')
 const tagOf = (node) => node?.tagName?.toLowerCase() ?? (node === document ? 'document' : 'window')
 

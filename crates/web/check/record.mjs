@@ -20,8 +20,8 @@ const LAYOUTS = [
   ['横書き', false],
 ]
 /** 本文・題名・クリップボード・エラーに入れる、記録に出てはいけない目印。 */
-const MARKS = { body: '秘密の本文Xq7', composing: 'ひみつへんかん', title: '秘密の題名Zk3', board: '秘密の貼り付けWm5', message: '秘密のエラーVn9' }
-const SECRET_PARTS = ['秘密', 'Xq7', 'ひみつ', 'Zk3', 'Wm5', 'Vn9']
+const MARKS = { body: '秘密の本文Xq7', composing: 'ひみつへんかん', title: '秘密の題名Zk3', board: '秘密の貼り付けWm5', message: '秘密のエラーVn9', key: 'Himitsu' }
+const SECRET_PARTS = ['秘密', 'Xq7', 'ひみつ', 'Zk3', 'Wm5', 'Vn9', 'Himitsu']
 
 /**
  * クリップボードを、`window.gate.deny`（'read'・'write'・'both'）で断らせられるようにする。
@@ -276,6 +276,8 @@ export const checkRecord = async ({ check, server, PHONE, SAMPLE, asksKeyboard }
       await screen.compose(MARKS.composing)
       await screen.commit(MARKS.composing)
       for (const key of ['Q', 'z', '7', 'X', 'q']) await screen.press(key)
+      // 打った単語が、キーの名前にそのまま入るキーボード
+      await screen.page.evaluate((key) => document.body.dispatchEvent(new KeyboardEvent('keydown', { key, bubbles: true })), MARKS.key)
       // クリップボード：貼り付けの中身と、直に読み書きしたもの
       await screen.page.evaluate((text) => navigator.clipboard.writeText(text), MARKS.board)
       const chosen = await select(screen, pitch)
@@ -453,14 +455,13 @@ export const checkRecord = async ({ check, server, PHONE, SAMPLE, asksKeyboard }
     const screen = await open(context, true)
     await screen.paste(SAMPLE)
     await screen.page.evaluate(() => {
-      for (let i = 0; i < 10000; i++) window.dispatchEvent(new KeyboardEvent('keyup', { key: `Key${i}` }))
+      for (let i = 0; i < 10000; i++) window.dispatchEvent(new PointerEvent('click', { pointerId: i }))
     })
     const record = await dump(screen)
     assert.ok(record.events.length <= 3000 && record.events.length >= 2990, `${record.events.length}件`)
-    const keys = record.events.filter(([, name]) => name === 'keyup').map(([, , key]) => key)
-    assert.equal(keys.at(-1), 'Key9999', '新しいほうが残っていない')
-    assert.ok(keys.every((key) => /^Key\d+$/.test(key)))
-    assert.ok(Number(keys[0].slice(3)) >= 7000, `古いものが残っている：${keys[0]}`)
+    const ids = record.events.filter(([, name]) => name === 'click').map(([, , id]) => id)
+    assert.equal(ids.at(-1), 9999, '新しいほうが残っていない')
+    assert.ok(ids[0] >= 7000, `古いものが残っている：${ids[0]}`)
     assert.ok(record.dropped >= 7000, `捨てた数 ${record.dropped}`)
     const pitch = await pitchOf(screen, true)
     await tap(screen, after(await screen.probe(), pitch, 8))
