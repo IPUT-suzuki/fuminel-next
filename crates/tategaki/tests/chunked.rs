@@ -28,7 +28,8 @@ fn close(a: f32, b: f32) -> bool {
 fn same_glyphs(a: &[Glyph], b: &[Glyph]) -> bool {
     a.len() == b.len()
         && a.iter().zip(b).all(|(a, b)| {
-            (std::env::var("EXOTIC").is_ok() || a.id == b.id) && a.kind == b.kind
+            (std::env::var("EXOTIC").is_ok() || a.id == b.id)
+                && a.kind == b.kind
                 && close(a.inline, b.inline)
                 && close(a.block, b.block)
                 && close(a.size, b.size)
@@ -37,9 +38,9 @@ fn same_glyphs(a: &[Glyph], b: &[Glyph]) -> bool {
 
 fn same_spans(a: &[Span], b: &[Span]) -> bool {
     a.len() == b.len()
-        && a.iter().zip(b).all(|(a, b)| {
-            a.line == b.line && close(a.start, b.start) && close(a.end, b.end)
-        })
+        && a.iter()
+            .zip(b)
+            .all(|(a, b)| a.line == b.line && close(a.start, b.start) && close(a.end, b.end))
 }
 
 /// 字形・行・位置が、まるごと組んだものと同じか。違えば、見つけた違いを返す。
@@ -53,7 +54,10 @@ fn difference(whole: &ParagraphLayout, chunked: &ParagraphLayout, text: &str) ->
     }
     let (a, b) = (whole.glyphs(), chunked.glyphs());
     if !same_glyphs(&a, &b) {
-        let at = a.iter().zip(&b).position(|(a, b)| !same_glyphs(&[*a], &[*b]));
+        let at = a
+            .iter()
+            .zip(&b)
+            .position(|(a, b)| !same_glyphs(&[*a], &[*b]));
         return Some(format!(
             "字形 {} と {} 個。最初の違い {at:?}：{:?} と {:?}",
             a.len(),
@@ -67,7 +71,9 @@ fn difference(whole: &ParagraphLayout, chunked: &ParagraphLayout, text: &str) ->
         for affinity in AFFINITIES {
             let (x, y) = (whole.caret(at, affinity), chunked.caret(at, affinity));
             if !same_spans(&[x], &[y]) {
-                return Some(format!("{at} バイト目のカーソル {affinity:?} {x:?} と {y:?}"));
+                return Some(format!(
+                    "{at} バイト目のカーソル {affinity:?} {x:?} と {y:?}"
+                ));
             }
         }
         if whole.next_grapheme(at) != chunked.next_grapheme(at) {
@@ -106,7 +112,9 @@ fn check(content: &Content, vertical: bool, columns: f32, window: usize) -> bool
     let whole = typesetter(vertical, columns, usize::MAX / 4)
         .layout(content)
         .unwrap();
-    let chunked = typesetter(vertical, columns, window).layout(content).unwrap();
+    let chunked = typesetter(vertical, columns, window)
+        .layout(content)
+        .unwrap();
     // 組めなくて飾りや字を外した所は、外す範囲が切れごとになるので、結果が違ってよい（#91）
     if whole.degraded() || chunked.degraded() {
         return false;
@@ -151,7 +159,15 @@ const LETTERS: &str = "あいうえおかきくけこ漢字本文吾輩猫っゃ
 fn random_content(random: &mut Random, length: usize) -> Content {
     let mut letters: Vec<char> = LETTERS.chars().collect();
     if std::env::var("EXOTIC").is_ok() {
-        letters.extend(['\u{20e3}', '\u{200b}', '\u{2060}', '\u{ad}', '\u{a0}', '\u{fffc}', '\u{e0100}']);
+        letters.extend([
+            '\u{20e3}',
+            '\u{200b}',
+            '\u{2060}',
+            '\u{ad}',
+            '\u{a0}',
+            '\u{fffc}',
+            '\u{e0100}',
+        ]);
     }
     // 少ない種類の文字を繰り返すほうが、組み合わせが当たりやすい
     let few: Vec<char> = (0..2 + random.below(10))
@@ -195,7 +211,9 @@ fn random_content(random: &mut Random, length: usize) -> Content {
 
 #[test]
 fn でたらめな長い段落はどこで切っても同じになる() {
-    let seed = std::env::var("SEED").ok().and_then(|seed| seed.parse().ok());
+    let seed = std::env::var("SEED")
+        .ok()
+        .and_then(|seed| seed.parse().ok());
     let rounds = std::env::var("ROUNDS").ok().and_then(|n| n.parse().ok());
     let mut random = Random(seed.unwrap_or(61));
     let mut compared = 0;

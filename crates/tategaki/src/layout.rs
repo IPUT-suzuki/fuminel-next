@@ -3,8 +3,8 @@ use std::{collections::HashMap, ops::Range, sync::Arc};
 use icu_segmenter::GraphemeClusterSegmenter;
 use jlreq::{
     Alignment, DocumentBuilder, FontLibrary, GlyphTransform, LayoutEngine, LayoutError,
-    LayoutOptions, MetricsFrame, OpenTypeFeature, OpenTypeTag, ResourceLimits, SpanStyle,
-    Style, TextLayout, WritingMode,
+    LayoutOptions, MetricsFrame, OpenTypeFeature, OpenTypeTag, ResourceLimits, SpanStyle, Style,
+    TextLayout, WritingMode,
     style::{HangingPunctuation, PunctuationSpacing},
 };
 use model::{Content, Mark, MarkKind};
@@ -177,6 +177,7 @@ impl Typesetter {
                     sum.wrapping_add(mark_hash(mark.range.clone(), &mark.kind))
                 });
                 layout.push(Body {
+                    id: Body::serial(),
                     glyphs,
                     lines: kept,
                     text: laid,
@@ -469,7 +470,10 @@ fn window_end(content: &Content, start: usize, width: usize) -> usize {
     if tail.chars().nth(width + width / 2).is_none() {
         return text.len();
     }
-    let probe = tail.char_indices().nth(width * 2).map_or(text.len(), |(at, _)| start + at);
+    let probe = tail
+        .char_indices()
+        .nth(width * 2)
+        .map_or(text.len(), |(at, _)| start + at);
     let boundaries: Vec<usize> = GraphemeClusterSegmenter::new()
         .segment_str(&text[start..probe])
         .collect();
@@ -489,7 +493,10 @@ fn window_end(content: &Content, start: usize, width: usize) -> usize {
 /// 本文の一部と、そこにかかる飾り。位置は範囲の始めから測る。
 fn window_of(content: &Content, range: Range<usize>) -> Content {
     let Range { start, end } = range.clone();
-    let marks = content.marks.iter().take_while(|mark| mark.range.start < end);
+    let marks = content
+        .marks
+        .iter()
+        .take_while(|mark| mark.range.start < end);
     let marks = marks
         .filter(|mark| start < mark.range.end && !matches!(mark.kind, MarkKind::Anchor(_)))
         .map(|mark| Mark {
@@ -529,9 +536,7 @@ fn joins(text: &str, at: usize) -> bool {
     let (Some(before), Some(after)) = (before, after) else {
         return false;
     };
-    let western = |ch: char| {
-        matches!(ch, '\0'..='\u{8}' | '\n'..'\u{2000}' | '\u{2010}'..='\u{2013}' | '\u{2018}'..='\u{201f}')
-    };
+    let western = |ch: char| matches!(ch, '\0'..='\u{8}' | '\n'..'\u{2000}' | '\u{2010}'..='\u{2013}' | '\u{2018}'..='\u{201f}');
     let dash = |ch: char| matches!(ch, '—' | '―');
     western(before) && western(after)
         || dash(before) && dash(after)

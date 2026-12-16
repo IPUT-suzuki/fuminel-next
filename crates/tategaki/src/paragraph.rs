@@ -9,7 +9,10 @@ use std::{
     collections::hash_map::DefaultHasher,
     hash::{Hash as _, Hasher as _},
     ops::Range,
-    sync::Arc,
+    sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    },
 };
 
 use jlreq::{Affinity, Point, TextLayout};
@@ -24,8 +27,13 @@ pub(crate) struct Laid {
     pub line: u32,
 }
 
+/// 切れを作るたびに増やす通し番号。試験で、同じ切れかどうかを見分けるのに使う
+static NEXT_BODY: AtomicUsize = AtomicUsize::new(0);
+
 /// 組んだ1つの切れ。中身は変えず、いくつもの `ParagraphLayout` で分け合う。
 pub(crate) struct Body {
+    /// 通し番号。`Body::serial` で振る
+    pub id: usize,
     /// 行の順。行の中では、本文の字形のあとに傍点
     pub glyphs: Vec<Laid>,
     /// 残した行の数。`text` には、捨てた行が続く
@@ -188,10 +196,13 @@ impl ParagraphLayout {
         // 飾りだけが変わったときは、本文はまるごと同じ
         let same_text = prefix == old_len && old_len == new_len;
 
-        let text_ok = |chunk: &Chunk| {
-            chunk.window_end() <= prefix && (!chunk.body.complete || same_text)
-        };
-        let candidates = self.chunks.iter().take_while(|chunk| text_ok(chunk)).count();
+        let text_ok =
+            |chunk: &Chunk| chunk.window_end() <= prefix && (!chunk.body.complete || same_text);
+        let candidates = self
+            .chunks
+            .iter()
+            .take_while(|chunk| text_ok(chunk))
+            .count();
         let hashes = mark_hashes(&self.chunks[..candidates], &new.marks);
         let kept = self.chunks[..candidates]
             .iter()
@@ -252,12 +263,20 @@ fn bidirectional(ch: char) -> bool {
 /// 先頭から同じ長さ。文字の境目で止める。
 fn common_prefix(a: &str, b: &str) -> usize {
     let same = a.bytes().zip(b.bytes()).take_while(|(a, b)| a == b).count();
-    (0..=same).rev().find(|at| a.is_char_boundary(*at) && b.is_char_boundary(*at)).unwrap_or(0)
+    (0..=same)
+        .rev()
+        .find(|at| a.is_char_boundary(*at) && b.is_char_boundary(*at))
+        .unwrap_or(0)
 }
 
 /// 終わりから同じ長さ。文字の境目で止める。
 fn common_suffix(a: &str, b: &str) -> usize {
-    let same = a.bytes().rev().zip(b.bytes().rev()).take_while(|(a, b)| a == b).count();
+    let same = a
+        .bytes()
+        .rev()
+        .zip(b.bytes().rev())
+        .take_while(|(a, b)| a == b)
+        .count();
     (0..=same)
         .rev()
         .find(|len| a.is_char_boundary(a.len() - len) && b.is_char_boundary(b.len() - len))
@@ -301,7 +320,8 @@ pub(crate) fn mark_hashes(chunks: &[Chunk], marks: &[Mark]) -> Vec<u64> {
             if chunk.window_end() <= start {
                 continue;
             }
-            let local = start.max(chunk.start) - chunk.start..end.min(chunk.window_end()) - chunk.start;
+            let local =
+                start.max(chunk.start) - chunk.start..end.min(chunk.window_end()) - chunk.start;
             out[index] = out[index].wrapping_add(mark_hash(local, &mark.kind));
         }
     }
@@ -312,7 +332,7 @@ impl ParagraphLayout {
     /// 組んである切れの中身の印。組み直していない切れは、同じ印のまま。
     #[doc(hidden)]
     pub fn chunk_ids(&self) -> Vec<usize> {
-        self.chunks.iter().map(|chunk| Arc::as_ptr(&chunk.body) as usize).collect()
+        self.chunks.iter().map(|chunk| chunk.body.id).collect()
     }
 
     /// 組んである字形すべて。位置は段落の始めから測る。
@@ -339,10 +359,13 @@ impl ParagraphLayout {
             let glyphs = &chunk.body.glyphs;
             let begin = glyphs.partition_point(|laid| laid.line < lo);
             let finish = glyphs.partition_point(|laid| laid.line <= hi);
-            glyphs[begin..finish.max(begin)].iter().map(move |laid| Glyph {
-                block: (chunk.first_line + laid.line as usize) as f32 * pitch + laid.glyph.block,
-                ..laid.glyph
-            })
+            glyphs[begin..finish.max(begin)]
+                .iter()
+                .map(move |laid| Glyph {
+                    block: (chunk.first_line + laid.line as usize) as f32 * pitch
+                        + laid.glyph.block,
+                    ..laid.glyph
+                })
         })
     }
 
@@ -437,13 +460,19 @@ impl ParagraphLayout {
 
     pub fn selection(&self, range: Range<usize>) -> Vec<Span> {
         let mut spans = Vec::new();
-        let first = self.chunks.partition_point(|chunk| chunk.end() <= range.start);
+        let first = self
+            .chunks
+            .partition_point(|chunk| chunk.end() <= range.start);
         for chunk in self.chunks.iter().skip(first) {
             if chunk.start > range.end || chunk.start == range.end && !range.is_empty() {
                 break;
             }
             let from = range.start.max(chunk.start) - chunk.start;
-            let to = range.end.min(chunk.end()).saturating_sub(chunk.start).max(from);
+            let to = range
+                .end
+                .min(chunk.end())
+                .saturating_sub(chunk.start)
+                .max(from);
             for rect in chunk.body.text.selection_rects(from..to) {
                 let (start, extent, block) = if self.metrics.vertical {
                     (rect.y(), rect.height(), rect.x() + rect.width() / 2.)
@@ -465,7 +494,9 @@ impl ParagraphLayout {
 
     /// 行の番号と行の中の位置にある字の、バイト位置と向き。組んである最後の行より後ろなら、その行を使う。
     pub fn hit(&self, line: usize, inline: f32) -> (usize, Affinity) {
-        let at = self.chunks.partition_point(|chunk| chunk.first_line <= line);
+        let at = self
+            .chunks
+            .partition_point(|chunk| chunk.first_line <= line);
         let Some(chunk) = self.chunks.get(at.wrapping_sub(1)) else {
             return (0, Affinity::Downstream);
         };
@@ -533,7 +564,9 @@ impl ParagraphLayout {
             let text = &chunk.body.text;
             let found = match boundaries {
                 Some(boundaries) => {
-                    let shifted = boundaries.iter().filter_map(|at| at.checked_sub(chunk.start));
+                    let shifted = boundaries
+                        .iter()
+                        .filter_map(|at| at.checked_sub(chunk.start));
                     text.word_range_in(local, shifted)
                 }
                 None => text.word_range_at(local),
@@ -560,5 +593,12 @@ impl ParagraphLayout {
             }
         }
         Some(word)
+    }
+}
+
+impl Body {
+    /// 新しい切れの通し番号。
+    pub fn serial() -> usize {
+        NEXT_BODY.fetch_add(1, Ordering::Relaxed)
     }
 }

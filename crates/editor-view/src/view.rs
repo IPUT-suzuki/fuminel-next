@@ -810,10 +810,7 @@ impl EditorView {
     /// 長い段落の組み残りを、1コマの間に少しだけ組む。
     pub(crate) fn lay_more(&mut self, cx: &mut Context<Self>) {
         let started = Instant::now();
-        report(
-            self.editor
-                .lay_rest(|| started.elapsed() >= REST_BUDGET),
-        );
+        report(self.editor.lay_rest(|| started.elapsed() >= REST_BUDGET));
         // 組み終えたら、行の数が確かになったバーなどを描き直す
         cx.notify();
     }

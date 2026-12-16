@@ -246,9 +246,9 @@ impl Editor {
     /// カーソルと表示の先頭の段落に、組み残しがあるか。
     pub fn has_rest(&self) -> bool {
         let head = self.document.locate(self.head).0;
-        [head, self.top.0]
-            .iter()
-            .any(|index| matches!(self.layouts.get(*index), Some(Some(layout)) if !layout.is_complete()))
+        [head, self.top.0].iter().any(
+            |index| matches!(self.layouts.get(*index), Some(Some(layout)) if !layout.is_complete()),
+        )
     }
 
     // --- カーソルと選択 ---
@@ -288,7 +288,9 @@ impl Editor {
 
     pub fn caret(&mut self) -> Result<Span, LayoutError> {
         let ((index, byte), affinity) = (self.document.locate(self.head), self.affinity);
-        Ok(self.layout_to(index, Goal::Byte(byte))?.caret(byte, affinity))
+        Ok(self
+            .layout_to(index, Goal::Byte(byte))?
+            .caret(byte, affinity))
     }
 
     fn set_selection(&mut self, anchor: Pos, head: Pos, affinity: Affinity) {
@@ -350,7 +352,9 @@ impl Editor {
                 else {
                     return Ok(());
                 };
-                let (byte, side) = self.layout_to(paragraph, Goal::Line(line))?.hit(line, inline);
+                let (byte, side) = self
+                    .layout_to(paragraph, Goal::Line(line))?
+                    .hit(line, inline);
                 affinity = side;
                 (paragraph, byte)
             }
@@ -366,7 +370,11 @@ impl Editor {
         movement: Movement,
     ) -> Result<Option<(usize, usize)>, LayoutError> {
         if movement == Movement::NextLine {
-            if line + 1 < self.layout_to(paragraph, Goal::Line(line + 1))?.line_count() {
+            if line + 1
+                < self
+                    .layout_to(paragraph, Goal::Line(line + 1))?
+                    .line_count()
+            {
                 return Ok(Some((paragraph, line + 1)));
             }
             return Ok((paragraph + 1 < self.layouts.len()).then_some((paragraph + 1, 0)));
@@ -1043,14 +1051,13 @@ impl Editor {
         for (paragraph, layout) in old.iter().zip(&mut layouts) {
             if let Some(&at) = places.get(&paragraph.id()) {
                 let content = new[at].content();
-                self.layouts[range.start + at] = if content.without_anchors()
-                    == paragraph.content().without_anchors()
-                {
-                    layout.take()
-                } else {
-                    let rebased = layout.take();
-                    rebased.map(|layout| self.typesetter.rebase(layout, Arc::clone(content)))
-                };
+                self.layouts[range.start + at] =
+                    if content.without_anchors() == paragraph.content().without_anchors() {
+                        layout.take()
+                    } else {
+                        let rebased = layout.take();
+                        rebased.map(|layout| self.typesetter.rebase(layout, Arc::clone(content)))
+                    };
             }
         }
         let top = self.top.0;
@@ -1272,7 +1279,9 @@ impl Editor {
             paragraph += 1;
         }
         let line = ((block - start) / pitch).floor().max(0.) as usize;
-        let (byte, affinity) = self.layout_to(paragraph, Goal::Line(line))?.hit(line, inline);
+        let (byte, affinity) = self
+            .layout_to(paragraph, Goal::Line(line))?
+            .hit(line, inline);
         Ok((self.document.at(paragraph, byte), affinity))
     }
 

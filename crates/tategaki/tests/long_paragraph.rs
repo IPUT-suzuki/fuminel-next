@@ -24,7 +24,10 @@ fn open_long() -> Page {
 fn middle(page: &Page) -> usize {
     let text = page.document().paragraphs()[0].text();
     let at = text.len() / 2;
-    (0..).map(|back| at - back).find(|at| text.is_char_boundary(*at)).unwrap()
+    (0..)
+        .map(|back| at - back)
+        .find(|at| text.is_char_boundary(*at))
+        .unwrap()
 }
 
 #[test]
@@ -38,9 +41,20 @@ fn 変わった所より前の切れは組み直さない() {
     let layout = page.layout(0).unwrap();
     let after = layout.chunk_ids();
     // 真ん中より前の切れは、同じものを使っている。窓が重なる分の2つは組み直してよい
-    let same = before.iter().zip(&after).take_while(|(a, b)| a == b).count();
-    assert!(same + 3 >= before.len() / 2, "同じ切れ {same} / {}", before.len());
-    assert!(same * 2 <= before.len() + 2, "変えた所より後ろまで同じ：{same}");
+    let same = before
+        .iter()
+        .zip(&after)
+        .take_while(|(a, b)| a == b)
+        .count();
+    assert!(
+        same + 3 >= before.len() / 2,
+        "同じ切れ {same} / {}",
+        before.len()
+    );
+    assert!(
+        same * 2 <= before.len() + 2,
+        "変えた所より後ろまで同じ：{same}"
+    );
 }
 
 #[test]
@@ -94,7 +108,11 @@ fn 行の始まりが重なれば後ろの切れは組み直さない() {
     let after = page.layout(0).unwrap().chunk_ids();
     let behind = before.iter().rev().zip(after.iter().rev());
     let same = behind.take_while(|(a, b)| a == b).count();
-    assert!(same * 2 >= before.len() - 4, "後ろで同じ切れ {same} / {}", before.len());
+    assert!(
+        same * 2 >= before.len() - 4,
+        "後ろで同じ切れ {same} / {}",
+        before.len()
+    );
 }
 
 #[test]
@@ -137,15 +155,24 @@ fn 飾りを付けても後ろの切れは組み直さない() {
     // 行の始まりが変わらないので、後ろの切れは前のものをそのまま使う
     let behind = before.iter().rev().zip(after.iter().rev());
     let same = behind.take_while(|(a, b)| a == b).count();
-    assert!(same + 3 >= before.len() / 2, "後ろで同じ切れ {same} / {}", before.len());
-    let front = before.iter().zip(&after).take_while(|(a, b)| a == b).count();
+    assert!(
+        same + 3 >= before.len() / 2,
+        "後ろで同じ切れ {same} / {}",
+        before.len()
+    );
+    let front = before
+        .iter()
+        .zip(&after)
+        .take_while(|(a, b)| a == b)
+        .count();
     assert!(front * 2 >= before.len() - 4, "前で同じ切れ {front}");
 }
 
 #[test]
 fn 末尾へ飛ぶと終わりまで組む() {
     let mut page = open_long();
-    page.move_by(tategaki::Movement::DocumentEnd, false).unwrap();
+    page.move_by(tategaki::Movement::DocumentEnd, false)
+        .unwrap();
     page.reveal_caret(300.).unwrap();
     let layout = page.layout_to(0, Goal::Line(0)).unwrap();
     assert!(layout.is_complete());

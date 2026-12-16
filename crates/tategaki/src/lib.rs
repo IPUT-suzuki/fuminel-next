@@ -19,6 +19,6 @@ pub use document::{Document, Paragraph};
 pub use editor::{Decorations, Editor, Movement, Outline};
 pub use jlreq::Affinity;
 pub use layout::{Glyph, GlyphKind, Goal, Metrics, Span, Typesetter};
-pub use paragraph::ParagraphLayout;
 pub use model::{Edit, Pos};
 pub use notation::parse;
+pub use paragraph::ParagraphLayout;
