@@ -1,11 +1,14 @@
 //! 選んだ文字のそばに出す、道具の帯。
 
+use std::time::Duration;
+
 use gpui::{
     AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
     KeyDownEvent, ParentElement as _, Pixels, Point, Size, Styled as _, Subscription, Window, div,
     point, prelude::FluentBuilder as _, px, size,
 };
 use ui::{InputEvent, InputState};
+use web_time::Instant;
 
 use crate::{
     geometry::beside,
@@ -13,6 +16,38 @@ use crate::{
 };
 
 const READING_WIDTH: Pixels = px(150.);
+
+/// 帯が入れ替わってから、押しを受けない間。連打している間は、押すたびに延びる。
+const SETTLE: Duration = Duration::from_millis(400);
+
+/// 帯が別の帯に入れ替わった直後の押しを、受けないための記録。
+///
+/// 読みの欄が閉じて道具に替わると、「付ける」のあった所に別のボタンが出る。
+/// 続けて押した2回目が、そのボタン（「切り取り」など）を押してしまわないようにする。
+#[derive(Default)]
+pub(crate) struct Swap {
+    since: Option<Instant>,
+}
+
+impl Swap {
+    fn mark_at(&mut self, now: Instant) {
+        self.since = Some(now);
+    }
+
+    /// 押しを受けてよいか。受けないときは、そこから数え直す（連打が止まるまで受けない）。
+    fn accepts_at(&mut self, now: Instant) -> bool {
+        match self.since {
+            Some(since) if now.saturating_duration_since(since) < SETTLE => {
+                self.since = Some(now);
+                false
+            }
+            _ => {
+                self.since = None;
+                true
+            }
+        }
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct Tools {
@@ -24,6 +59,8 @@ pub(crate) struct Tools {
     pub(crate) buttons: Vec<Point<Pixels>>,
     /// 描いた帯の大きさ
     pub(crate) size: Option<Size<Pixels>>,
+    /// 帯が入れ替わった時刻。直後の押しを受けない
+    swap: Swap,
 }
 
 impl Tools {
@@ -82,6 +119,18 @@ fn button_width(label: &str) -> Pixels {
 impl EditorView {
     pub(crate) fn can_type(&self) -> bool {
         self.mode() != Mode::ReadOnly
+    }
+
+    /// 帯のボタンの押しを受けてよいか。帯が入れ替わった直後は、同じ所に別のボタンが出ているので受けない。
+    /// 帯が消えても、描き直すまでは押しが届くので、それも受けない。
+    ///
+    /// 受けなかった押しでも、ボタンに移った入力先は本文へ戻す。戻さないと、本文を押し直すまで打てない。
+    fn accepts_press(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
+        let accepted = self.shows_tools() && self.tools.swap.accepts_at(Instant::now());
+        if !accepted && self.tools.reading.is_none() {
+            self.focus(window, cx);
+        }
+        accepted
     }
 
     pub(crate) fn shows_tools(&self) -> bool {
@@ -162,8 +211,15 @@ impl EditorView {
             }))
             .child(ui::field(input, window, cx).h(height - px(2.)).w_full());
         bar.add(field, READING_WIDTH);
-        let apply = ui::tools_button("ruby-apply", "付ける", window, cx)
-            .on_click(cx.listener(|view, _, window, cx| view.apply_reading(window, cx)));
+        let apply = ui::tools_button("ruby-apply", "付ける", window, cx).on_click(cx.listener(
+            |view, _, window, cx| {
+                if view.accepts_press(window, cx) {
+                    view.apply_reading(window, cx);
+                    // Enter や Esc で閉じたときは、押した所が無いので印を付けない
+                    view.tools.swap.mark_at(Instant::now());
+                }
+            },
+        ));
         bar.add(apply, button_width("付ける"));
         bar
     }
@@ -177,8 +233,10 @@ impl EditorView {
         if self.can_type() {
             let paste = ui::tools_button("paste", "貼り付け", window, cx).on_click(cx.listener(
                 |view, _, window, cx| {
-                    view.paste(window, cx);
-                    view.focus(window, cx);
+                    if view.accepts_press(window, cx) {
+                        view.paste(window, cx);
+                        view.focus(window, cx);
+                    }
                 },
             ));
             bar.add(paste, button_width("貼り付け"));
@@ -186,8 +244,10 @@ impl EditorView {
         if self.editor.document().utf16_len() > 0 {
             let all = ui::tools_button("select-all", "すべて選択", window, cx).on_click(
                 cx.listener(|view, _, window, cx| {
-                    view.select_all(window, cx);
-                    view.focus(window, cx);
+                    if view.accepts_press(window, cx) {
+                        view.select_all(window, cx);
+                        view.focus(window, cx);
+                    }
                 }),
             );
             bar.add(all, button_width("すべて選択"));
@@ -206,8 +266,11 @@ impl EditorView {
             if !now.rubies.is_empty() {
                 let remove = ui::tools_button("ruby-remove", "外す", window, cx).on_click(
                     cx.listener(|view, _, window, cx| {
-                        view.ruby(String::new(), window, cx);
-                        view.close_reading(window, cx);
+                        if view.accepts_press(window, cx) {
+                            view.ruby(String::new(), window, cx);
+                            view.close_reading(window, cx);
+                            view.tools.swap.mark_at(Instant::now());
+                        }
                     }),
                 );
                 bar.add(remove, button_width("外す"));
@@ -225,8 +288,11 @@ impl EditorView {
                 // 段落をまたいで付けることはできないが、まとめて外すことはできる
                 let remove = ui::tools_button("ruby-remove", "ルビを外す", window, cx).on_click(
                     cx.listener(|view, _, window, cx| {
-                        view.ruby(String::new(), window, cx);
-                        view.focus(window, cx);
+                        if view.accepts_press(window, cx) {
+                            view.ruby(String::new(), window, cx);
+                            view.tools.swap.mark_at(Instant::now());
+                            view.focus(window, cx);
+                        }
                     }),
                 );
                 bar.add(remove, button_width("ルビを外す"));
@@ -234,30 +300,42 @@ impl EditorView {
                 let ruby = ui::tools_button("ruby", "ルビ", window, cx)
                     .disabled(!now.takes_ruby)
                     .when(!now.rubies.is_empty(), |this| this.bg(on))
-                    .on_click(cx.listener(|view, _, window, cx| view.open_reading(window, cx)));
+                    .on_click(cx.listener(|view, _, window, cx| {
+                        if view.accepts_press(window, cx) {
+                            view.open_reading(window, cx);
+                        }
+                    }));
                 bar.add(ruby, button_width("ルビ"));
             }
             let emphasis = now.emphasis;
             let emphasize = ui::tools_button("emphasis", "傍点", window, cx)
                 .when(emphasis, |this| this.bg(on))
-                .on_click(cx.listener(move |view, _, window, cx| {
-                    view.emphasize(!emphasis, window, cx);
-                    view.focus(window, cx);
+                .on_click(cx.listener(|view, _, window, cx| {
+                    if view.accepts_press(window, cx) {
+                        // 描いたときの値ではなく、今の値から決める。続けて押しても、1回ずつ入れ替わる
+                        let now = report(view.editor.decorations()).unwrap_or_default();
+                        view.emphasize(!now.emphasis, window, cx);
+                        view.focus(window, cx);
+                    }
                 }));
             bar.add(emphasize, button_width("傍点"));
         }
         let copy = ui::tools_button("copy", "コピー", window, cx).on_click(cx.listener(
             |view, _, window, cx| {
-                view.copy(cx);
-                view.focus(window, cx);
+                if view.accepts_press(window, cx) {
+                    view.copy(cx);
+                    view.focus(window, cx);
+                }
             },
         ));
         bar.add(copy, button_width("コピー"));
         if self.can_type() {
             let cut = ui::tools_button("cut", "切り取り", window, cx).on_click(cx.listener(
                 |view, _, window, cx| {
-                    view.cut(window, cx);
-                    view.focus(window, cx);
+                    if view.accepts_press(window, cx) {
+                        view.cut(window, cx);
+                        view.focus(window, cx);
+                    }
                 },
             ));
             bar.add(cut, button_width("切り取り"));
@@ -265,8 +343,10 @@ impl EditorView {
             if self.finger {
                 let paste = ui::tools_button("paste", "貼り付け", window, cx).on_click(
                     cx.listener(|view, _, window, cx| {
-                        view.paste(window, cx);
-                        view.focus(window, cx);
+                        if view.accepts_press(window, cx) {
+                            view.paste(window, cx);
+                            view.focus(window, cx);
+                        }
                     }),
                 );
                 bar.add(paste, button_width("貼り付け"));
@@ -293,6 +373,8 @@ impl EditorView {
         self.tools.buttons.clear();
         self.tools.size = None;
         if !self.shows_tools() {
+            // 帯が消えたあとに新しく出る帯は、入れ替わりではない
+            self.tools.swap = Swap::default();
             return None;
         }
         let page = self.page?;
@@ -370,6 +452,34 @@ mod tests {
                 assert!(center.y + half_height <= origin.y + size.height - px(4.) + px(0.01));
             }
         }
+    }
+
+    #[test]
+    fn presses_right_after_a_swap_are_ignored_until_the_mashing_stops() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let mut swap = Swap::default();
+        // 入れ替わっていなければ、いつでも受ける
+        assert!(swap.accepts_at(at(0)));
+        swap.mark_at(at(0));
+        assert!(!swap.accepts_at(at(120)));
+        // 連打は、止まるまで受けない（0.06秒おきに10回）
+        for turn in 1..=10 {
+            assert!(!swap.accepts_at(at(120 + turn * 60)));
+        }
+        // 最後の押しから0.4秒を過ぎたら、1回で効く。そのあとの押しも
+        assert!(swap.accepts_at(at(720 + 401)));
+        assert!(swap.accepts_at(at(720 + 402)));
+    }
+
+    #[test]
+    fn a_press_after_the_wait_is_accepted() {
+        let start = Instant::now();
+        let mut swap = Swap::default();
+        swap.mark_at(start);
+        assert!(!swap.accepts_at(start + Duration::from_millis(399)));
+        swap.mark_at(start);
+        assert!(swap.accepts_at(start + Duration::from_millis(400)));
     }
 
     #[test]

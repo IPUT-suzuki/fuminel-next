@@ -96,6 +96,10 @@ impl EditorView {
     }
 
     fn choose(&mut self, choice: Choice, window: &mut Window, cx: &mut Context<Self>) {
+        // 閉じても、描き直すまでは押しが届く。続けて押しても、2回は選ばず、入力先を本文へ戻す
+        if self.menu.is_none() {
+            return self.focus(window, cx);
+        }
         if !self.can_choose(choice) {
             return;
         }
