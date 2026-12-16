@@ -84,37 +84,12 @@ pub fn segments<T: Copy + PartialEq + 'static>(
     window: &Window,
     cx: &App,
 ) -> impl IntoElement {
-    segments_in(id, choices, current, false, choose, window, cx)
-}
-
-/// 横1列に入らない選びを、縦に並べる切り替え。
-pub fn segments_stacked<T: Copy + PartialEq + 'static>(
-    id: &'static str,
-    choices: &[(T, &'static str)],
-    current: T,
-    choose: impl Fn(T, &mut Window, &mut App) + 'static,
-    window: &Window,
-    cx: &App,
-) -> impl IntoElement {
-    segments_in(id, choices, current, true, choose, window, cx)
-}
-
-fn segments_in<T: Copy + PartialEq + 'static>(
-    id: &'static str,
-    choices: &[(T, &'static str)],
-    current: T,
-    stacked: bool,
-    choose: impl Fn(T, &mut Window, &mut App) + 'static,
-    window: &Window,
-    cx: &App,
-) -> impl IntoElement {
     let colors = palette(cx);
     let (hover, accent) = (colors.hover, colors.accent);
     let height = if is_narrow(window) { px(40.) } else { px(30.) };
     let choose = Rc::new(choose);
     ToggleGroup::new(id)
         .flex()
-        .when(stacked, |this| this.flex_col())
         .p(px(2.))
         .border_1()
         .border_color(colors.line)

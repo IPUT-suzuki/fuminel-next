@@ -38,12 +38,7 @@ for (const theme of ['light', 'dark']) {
     if (name.includes(only)) await screen.page.screenshot({ path: join(folder, `${name}.png`) })
   }
   await screen.paste(story)
-  await screen.page.mouse.click(350, 24)
-  await screen.settle()
-  await screen.page.mouse.click(253, 189)
-  await screen.page.mouse.click(350, 24)
-  await screen.settle()
-  await screen.until((now) => now.view === 2)
+  await screen.until((now) => now.vertical)
   await keyboard(screen, KEYBOARD)
   await screen.until((now) => now.split === 1)
   await screen.page.mouse.click(300, 200)

@@ -33,16 +33,11 @@ for (const theme of ['light', 'dark']) {
     await screen.settle()
     if (name.includes(only)) await screen.page.screenshot({ path: join(folder, `${name}.png`) })
   }
-  const view = async (screen, index) => {
-    await screen.page.mouse.click(350, 24)
-    await screen.settle()
-    await screen.page.mouse.click(253, [109, 149, 189][index])
-    await screen.settle()
-  }
 
   // 書き始め：何も書いていない作品に、キーボードを出して打つ
   const screen = await Screen.open(context, server.url)
-  await view(screen, 2)
+  await screen.page.mouse.click(350, 24)
+  await screen.settle()
   await shot(screen, '8-view-menu')
   await screen.page.mouse.click(350, 24)
   await screen.settle()
