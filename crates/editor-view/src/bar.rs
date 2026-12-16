@@ -134,6 +134,13 @@ impl EditorView {
         self.scrolling += milliseconds(started);
     }
 
+    /// 別の所で本文が変わっても、つかんだまま続けられるようにする。
+    pub(crate) fn renew_bar(&mut self) {
+        if let Some(grab) = &mut self.bar.grab {
+            grab.outline = self.editor.outline();
+        }
+    }
+
     /// 組み方や本文が変わったら、つかんだときの見積もりは使えない。
     pub(crate) fn drop_bar(&mut self) {
         self.bar.grab = None;

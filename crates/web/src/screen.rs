@@ -227,14 +227,17 @@ impl Screen {
                 Access::ReadOnly if mode != Mode::ReadOnly => Mode::Waiting,
                 _ => Mode::ReadOnly,
             };
-            if !self.opened || (mode != Mode::Writable && next == Mode::Writable) {
+            let gained = mode != Mode::Writable && next == Mode::Writable;
+            // 別のタブが保存したものを、読み直しているかもしれない
+            let reading = next == Mode::ReadOnly && access != Access::Stopped;
+            if !self.opened || gained || reading {
                 self.book.find_scene();
             }
             let first = !std::mem::replace(&mut self.opened, true);
             self.editor.update(cx, |editor, cx| {
                 if first {
                     editor.open(cx);
-                } else if mode != next && next == Mode::Writable {
+                } else if gained || reading {
                     editor.refresh(cx);
                 }
                 editor.set_mode(next, window, cx);
@@ -274,8 +277,10 @@ impl Screen {
             screen
                 .update_in(cx, |screen, window, cx| {
                     if screen.book.access() == Access::ReadOnly {
+                        screen.book.find_scene();
                         screen.editor.update(cx, |editor, cx| {
                             editor.set_mode(Mode::ReadOnly, window, cx);
+                            editor.refresh(cx);
                         });
                         screen.sort_title(window, cx);
                         screen.renew(window, cx);

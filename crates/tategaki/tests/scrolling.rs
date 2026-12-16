@@ -120,8 +120,9 @@ fn 行の長さを変えても先頭の行の文字とカーソルの所が残�
     let document = page.document();
     let (before, after) = (document.locate(top), document.locate(after));
     assert_eq!(before.0, after.0);
-    let shown = after.1.saturating_sub(40)..=after.1;
-    assert!(shown.contains(&before.1), "{before:?} {after:?}");
+    let shown = page.hit(0., 0.).unwrap().0;
+    let shown = page.document().locate(shown).1..after.1;
+    assert!(shown.contains(&before.1), "{before:?} {shown:?}");
 
     // カーソルの行は、短くして戻しても同じ所にある
     page.set_metrics(METRICS).unwrap();
@@ -140,4 +141,44 @@ fn 行の長さを変えても先頭の行の文字とカーソルの所が残�
         assert!(line.contains(&head), "{line:?} {head}");
     }
     assert_eq!(page.visible(VIEW).unwrap(), place);
+}
+
+#[test]
+fn 別の所で書かれても見ている位置が動かない() {
+    let long = "　どこで生れたかとんと見当がつかぬ。".repeat(20);
+    let mut page = page(&[long.as_str(); 4].join("\n"));
+    let lines = |page: &mut Page, index| page.layout(index).unwrap().line_count() as f32;
+    let first = lines(&mut page, 0);
+    // 2つ目の段落の、6行目の途中を先頭にする
+    let pitch = METRICS.line_pitch;
+    page.scroll_by((first + 5.) * pitch + 10.).unwrap();
+    let see = |page: &mut Page| {
+        let pos = page.hit(0., 0.).unwrap().0;
+        let byte = page.document().locate(pos).1;
+        let paragraph = page.document().locate(pos).0;
+        let text = page.document().paragraphs()[paragraph].text();
+        let seen: String = text[byte..].chars().take(60).collect();
+        (seen, page.visible(VIEW).unwrap()[0].1.rem_euclid(pitch))
+    };
+    let before = see(&mut page);
+    let write = |page: &mut Page, paragraph: usize, byte: usize, text: &str| {
+        let body = page.replica.view().body(support::HOME);
+        let para = body[paragraph].id;
+        let at = tategaki::Pos { para, byte };
+        sync::replace(&mut page.replica, support::HOME, at, at, text).unwrap();
+        page.editor.refresh(page.replica.view().body(support::HOME));
+    };
+    // 前の段落に足す、前に段落を増やす、同じ段落の前の行に1行ぶん足す、後ろに足す
+    let row = "字".repeat((METRICS.line_extent / METRICS.font_size) as usize);
+    write(&mut page, 0, 0, &row.repeat(3));
+    assert_eq!(see(&mut page), before);
+    write(&mut page, 0, 0, "新しい段落\n\n");
+    assert_eq!(see(&mut page), before);
+    write(&mut page, 3, 0, &row);
+    let after = see(&mut page);
+    assert_eq!(after.1, before.1);
+    let kept: String = before.0.chars().skip(12).take(20).collect();
+    assert!(after.0.contains(&kept), "{before:?} {after:?}");
+    write(&mut page, 5, 0, "後ろ\n");
+    assert_eq!(see(&mut page), after);
 }

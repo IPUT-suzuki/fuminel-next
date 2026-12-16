@@ -89,6 +89,10 @@ impl Storage for WebStorage {
         self.send(&Command::TakeOver);
     }
 
+    fn read(&mut self) {
+        self.send(&Command::Read);
+    }
+
     /// 裏の処理が止まったあとでも、終わらせないと鍵を持ったまま残る。
     fn close(&mut self) {
         self.worker.set_onmessage(None);

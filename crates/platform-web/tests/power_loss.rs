@@ -170,6 +170,7 @@ impl Storage for Direct {
     fn release(&mut self) {}
     fn refuse(&mut self) {}
     fn take_over(&mut self) {}
+    fn read(&mut self) {}
     fn close(&mut self) {}
 }
 

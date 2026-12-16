@@ -151,6 +151,36 @@ await check('編集を移すと、前のタブが打ったばかりの文まで�
   assert.equal(await text(third), `${whole}終わり`)
 })
 
+await check('読むだけのタブにも、保存した文が届く。隠れている間は読まず、見えたら読む', async (work) => {
+  const [writer, reader, other] = [await open(context, url, { work }), await open(context, url, { work }), await open(context, url, { work })]
+  const shows = (page, text) => page.waitForFunction((text) => window.app.text() === text, text)
+  let whole = ''
+  for (let i = 0; i < 5; i++) {
+    await type(writer, `${i}番、`)
+    whole += `${i}番、`
+    await Promise.all([reader, other].map((page) => shows(page, whole)))
+  }
+  const visibility = (page, value) =>
+    page.evaluate((value) => {
+      Object.defineProperty(document, 'visibilityState', { configurable: true, value })
+      document.dispatchEvent(new Event('visibilitychange'))
+    }, value)
+  await visibility(reader, 'hidden')
+  await type(writer, '隠れている間')
+  await shows(other, `${whole}隠れている間`)
+  await new Promise((done) => setTimeout(done, 300))
+  assert.equal(await text(reader), whole)
+  await visibility(reader, 'visible')
+  await shows(reader, `${whole}隠れている間`)
+  assert.deepEqual(await state(reader), { access: 'read-only', saved: true, problem: undefined })
+
+  // 書くタブが替わっても届く
+  await takeOver(other)
+  await until(other, 'writing')
+  await type(other, '、続き')
+  await Promise.all([writer, reader].map((page) => shows(page, `${whole}隠れている間、続き`)))
+})
+
 await check('3つのタブが奪い合っても、書けるのは1つだけで、文は失われない', async (work) => {
   const pages = []
   for (let index = 0; index < 3; index++) pages.push(await open(context, url, { work }))
