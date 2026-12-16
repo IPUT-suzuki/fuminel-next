@@ -10,12 +10,22 @@ built="$target/wasm32-unknown-unknown/$profile"
 # 裏の処理は、画面と機能の指定が混ざって大きくならないよう、別に組む
 cargo build --profile "$profile" --locked --target wasm32-unknown-unknown -p web
 cargo build --profile "$profile" --locked --target wasm32-unknown-unknown -p platform-web --bin storage-worker
-rm -rf dist && mkdir dist
+# プログラムは、版の番号のフォルダ（dist/v/<番号>/）に置く。1回の読み込みは1つのフォルダの中で済み、入れ替えの途中でも
+# 新旧が混ざらない。番号はフォルダの全部のファイルの名前と中身から作るので、中身が同じなら番号も同じになる（#84）
+rm -rf dist && mkdir -p dist/fonts dist/stage
 for name in web storage-worker; do
-  wasm-bindgen --target web --no-typescript --out-dir dist "$built/$name.wasm"
+  wasm-bindgen --target web --no-typescript --out-dir dist/stage "$built/$name.wasm"
 done
-cp crates/web/www/* crates/platform-web/web/worker.js crates/fonts/web/fonts.js dist/
+for file in crates/web/www/*; do
+  case "$(basename "$file")" in index.html | boot.js) ;; *) cp "$file" dist/stage/ ;; esac
+done
+cp crates/platform-web/web/worker.js crates/fonts/web/fonts.js dist/stage/
 split=assets/fonts/noto-serif-jp/split
-mkdir dist/fonts && cp "$split"/*.otf dist/fonts/
+cp "$split"/*.otf dist/fonts/
 # プログラムを待たずに核を読み始められるよう、核の名前を書き込む
-sed -i "s/CORE_FONT/$(head -n 1 "$split/files.txt")/" dist/main.js
+sed -i "s/CORE_FONT/$(head -n 1 "$split/files.txt")/" dist/stage/main.js
+version=$(cd dist/stage && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)
+mkdir dist/v && mv dist/stage "dist/v/$version"
+# 入口は、版の番号を持つ。毎回確かめて読まれる
+cp crates/web/www/boot.js dist/
+sed "s/BUILD_VERSION/$version/g" crates/web/www/index.html > dist/index.html
