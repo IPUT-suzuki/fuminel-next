@@ -201,16 +201,25 @@ const calm = async (screen) => {
   await wait(150)
   await screen.settle()
 }
-/** 押したものを数えるため、裏の処理へ送った頼みを記録する。 */
+/** 押したものを数えるため、裏の処理へ送った頼みを、置き場の名前（作品か、本棚か）と一緒に記録する。 */
 const SENT = `(() => {
   window.sent = []
-  const post = Worker.prototype.postMessage
-  Worker.prototype.postMessage = function (message, transfer) {
-    window.sent.push(String(message?.[0]))
-    return post.call(this, message, transfer)
+  const names = new WeakMap()
+  const Original = Worker
+  window.Worker = class extends Original {
+    constructor(url, options) {
+      super(url, options)
+      names.set(this, options?.name ?? '')
+    }
+    postMessage(message, transfer) {
+      window.sent.push([names.get(this), String(message?.[0])])
+      return super.postMessage(message, transfer)
+    }
   }
 })()`
-const sent = (screen, kind) => screen.page.evaluate((kind) => window.sent.filter((one) => one === kind).length, kind)
+/** 作品の裏の処理への頼みの数。本棚も、用事ができると自分で書く権利を頼むので、数えない。 */
+const sent = (screen, kind) =>
+  screen.page.evaluate((kind) => window.sent.filter(([name, one]) => one === kind && !name.includes('shelf')).length, kind)
 
 export const checkMisuse = async ({ check, server }) => {
   for (const env of ENVS) {
@@ -251,7 +260,7 @@ export const checkMisuse = async ({ check, server }) => {
       await calm(screen)
       assert.equal(await screen.text(), full, 'ずらして離したのに戻った')
       await slide(env.redo, BLANK)
-      // 長押しは1回ぶん。スマホは、0.7秒押しても効かない（不具合）ので、効くか効かないかのどちらでもよいことだけ見る
+      // 長押しは1回ぶん。スマホは、0.7秒押しても効かない（#180）ので、効くか効かないかのどちらでもよいことだけ見る
       await hold(...env.undo)
       await calm(screen)
       const held = await screen.text()
@@ -262,6 +271,13 @@ export const checkMisuse = async ({ check, server }) => {
 
     const viewMenu = async (screen) => {
       const { tap, mash, slide } = hand(screen, env)
+      // スマホの空の作品では、本文を2回押すと「貼り付け」の帯が出る（#163）。メニューの絵と混ざらないよう、もう1回押して消す
+      const dropBar = async () => {
+        if (!(await screen.probe()).toolCount) return
+        await wait(600)
+        await tap(...BLANK)
+        assert.equal((await screen.probe()).toolCount, 0, '帯が消えない')
+      }
       await screen.saved()
       assert.equal(await menuOpen(screen, env, true), false, '押す前から開いている')
       // 1回押すと開き、もう1回で閉じる。10回の連打は偶数なので、閉じて終わる
@@ -291,6 +307,7 @@ export const checkMisuse = async ({ check, server }) => {
       await tap(...item(env, '大'))
       await calm(screen)
       assert.equal((await screen.probe()).size, 18, '閉じたあとの項目が効いた')
+      await dropBar()
       assert.equal(await menuOpen(screen, env), false)
       // 出た直後に項目を押す。効くか、本文を押したことになるかのどちらかで、どちらも壊れない
       await Promise.all([tap(...env.view), tap(...item(env, '大'))])
@@ -326,7 +343,7 @@ export const checkMisuse = async ({ check, server }) => {
       await tap(...item(env, '中'))
       await calm(screen)
       assert.deepEqual([(await screen.probe()).vertical, (await screen.probe()).size], [env.vertical, 18])
-      // 「表示」で閉じると、本文を押すまで打てない（不具合）ので、外を押して閉じる
+      // 「表示」で閉じると、本文を押すまで打てない（#181）ので、外を押して閉じる
       await tap(...BLANK)
       assert.equal(await menuOpen(screen, env, true), false)
       await ordinary(screen, env, '')
@@ -430,7 +447,7 @@ export const checkMisuse = async ({ check, server }) => {
         }
       }
       // 「付ける」を続けて2回押す（0.12秒おき）。縦書きでは、2回目は何も起こさない。
-      // 横書きでは、2回目が、同じ場所に出た「切り取り」を押してしまい、選んだ文が消える（不具合）ので、縦書きだけ確かめる
+      // 横書きでは、2回目が、同じ場所に出た「切り取り」を押してしまい、選んだ文が消える（#182）ので、縦書きだけ確かめる
       if (env.vertical) {
         let ruby = await choose(screen, env, true)
         await tap(...toolSpot(ruby, env, 0))
@@ -914,7 +931,7 @@ export const checkMisuse = async ({ check, server }) => {
         await hand(second, env).mash(env.take, 10)
         await second.until((now) => now.mode === 'Writable')
         await first.until((now) => now.mode === 'ReadOnly')
-        assert.equal(await sent(second, 'take-over'), 1, '「このタブで書く」を何度も頼んだ')
+        assert.equal(await sent(second, 'take-over'), 1, `「このタブで書く」を何度も頼んだ：${JSON.stringify(await second.page.evaluate(() => window.sent))}`)
         assert.equal(await second.text(), SAMPLE)
         await ordinary(second, env)
         assert.deepEqual([...first.errors, ...second.errors], [])
