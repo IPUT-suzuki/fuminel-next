@@ -217,6 +217,17 @@ await check('矢印は書く向きに合わせて動く', async ({ open }) => {
   assert.equal((await screen.probe()).head, 1)
 })
 
+for (const [name, init] of [['縦書き'], ['横書き', horizontal]]) {
+  await check(`${name}：タブや制御文字の多い文を貼り付けても、文字がすべて画面に出る`, async ({ open }) => {
+    const screen = await open(init)
+    const paragraphs = ['\t'.repeat(20) + '字下げ', 'あいうえお\t'.repeat(12), '前\0後\u0001終わり']
+    await screen.paste(paragraphs.join('\n'))
+    const { glyphs, count } = await screen.probe()
+    assert.ok(glyphs >= count, `${count}字のうち ${glyphs}字しか出ない`)
+    assert.deepEqual(screen.errors, [])
+  })
+}
+
 await check('文字・改行・削除・切り取り・貼り付け・元に戻す・やり直す', async ({ open }) => {
   const screen = await open()
   await sample(screen)
