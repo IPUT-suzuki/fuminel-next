@@ -376,6 +376,33 @@ fn 傍点は文字ごとに中心をそろえて打つ() {
     }
 }
 
+#[test]
+fn 縦中横は傍点を付けても立ったままで真ん中に1つ打つ() {
+    let plain = typeset("は12あ!?", true);
+    let count = plain.glyphs().len();
+    for source in ["《《は12あ!?》》", "は《《12》》あ!?", "は1《《2》》あ!?"] {
+        let dotted = typeset(source, true);
+        let glyphs = dotted.glyphs();
+        let (letters, dots) = glyphs.split_at(count);
+        for (found, expected) in letters.iter().zip(&plain.glyphs()) {
+            assert_eq!(
+                (found.id, found.kind),
+                (expected.id, expected.kind),
+                "{source}"
+            );
+            near(found.inline, expected.inline);
+            near(found.block, expected.block);
+        }
+        // 「12」と「!?」には、まとまりに1つずつ
+        let expected = if source.starts_with('《') { 4 } else { 1 };
+        assert_eq!(dots.len(), expected, "{source}");
+        let dot = dots[if expected == 4 { 1 } else { 0 }];
+        let alone = typeset("は《《漢》》あ", true).glyphs()[3];
+        near(dot.inline, alone.inline);
+        near(dot.block, alone.block);
+    }
+}
+
 // --- ルビと傍点（#51） ---
 
 /// ルビの字と傍点の、行から離れる向きの範囲。傍点は、枠の中央にある墨の分だけにする。
