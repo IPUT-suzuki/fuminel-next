@@ -61,10 +61,12 @@ pub struct Typesetter {
     dashes: HashMap<usize, Vec<(u32, f32)>>,
     /// 1回に組む字数
     window: usize,
+    /// 窓を組んだ回数。測るときに使う
+    composed: usize,
 }
 
 /// 1回に組む字数。長い段落は、この字数ほどずつ渡して組む（#61）。
-const WINDOW: usize = 800;
+const WINDOW: usize = 400;
 /// 窓の終わりで、形が定まらないので捨てる行の数
 const DROPPED: usize = 2;
 
@@ -91,7 +93,13 @@ impl Typesetter {
             dot: None,
             dashes: HashMap::new(),
             window: WINDOW,
+            composed: 0,
         })
+    }
+
+    /// 窓を組んだ回数。
+    pub fn composed(&self) -> usize {
+        self.composed
     }
 
     /// 1回に組む字数を変える。試験で、短い文でも切れに分けるために使う。
@@ -159,6 +167,7 @@ impl Typesetter {
             };
             let window = window_of(&content, start..end);
             let complete = end == text.len();
+            self.composed += 1;
             let (laid, plan, degraded) = self.compose_window(&window)?;
             let lines = laid.lines().len();
             let kept = if complete {

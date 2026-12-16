@@ -900,6 +900,7 @@ impl Screen {
         set("scrollMs", probe.scroll.into());
         set("fitMs", probe.fit.into());
         set("paints", probe.paints.into());
+        set("windows", (probe.windows as f64).into());
         set("glyphs", (probe.glyphs as f64).into());
         set("notdef", (probe.notdef as f64).into());
         set("layout", format!("{:016x}", probe.layout).into());

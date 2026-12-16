@@ -151,6 +151,11 @@ impl Editor {
         self.head = self.anchor;
     }
 
+    /// 窓を組んだ回数。測るときに使う。
+    pub fn composed(&self) -> usize {
+        self.typesetter.composed()
+    }
+
     pub fn metrics(&self) -> Metrics {
         self.typesetter.metrics()
     }
@@ -1028,9 +1033,12 @@ impl Editor {
         if range.is_empty() && new.is_empty() {
             return None;
         }
-        let new = new
-            .iter()
-            .map(|(id, content)| Paragraph::new(*id, (*content).clone()));
+        // 同じ段落の書き換えは、変わった所だけを数え直す
+        let olds: HashMap<_, _> = old[range.clone()].iter().map(|p| (p.id(), p)).collect();
+        let new = new.iter().map(|(id, content)| match olds.get(id) {
+            Some(old) => old.revised(Arc::clone(content)),
+            None => Paragraph::new(*id, Arc::clone(content)),
+        });
         Some((range, new.collect()))
     }
 

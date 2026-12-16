@@ -260,9 +260,35 @@ fn bidirectional(ch: char) -> bool {
         | '\u{1e800}'..='\u{1efff}')
 }
 
+/// 先頭から同じバイト数。8バイトずつ見る。
+fn same_head(a: &[u8], b: &[u8]) -> usize {
+    let len = a.len().min(b.len());
+    let mut at = 0;
+    while at + 8 <= len && a[at..at + 8] == b[at..at + 8] {
+        at += 8;
+    }
+    while at < len && a[at] == b[at] {
+        at += 1;
+    }
+    at
+}
+
+/// 終わりから同じバイト数。8バイトずつ見る。
+fn same_tail(a: &[u8], b: &[u8]) -> usize {
+    let len = a.len().min(b.len());
+    let mut at = 0;
+    while at + 8 <= len && a[a.len() - at - 8..a.len() - at] == b[b.len() - at - 8..b.len() - at] {
+        at += 8;
+    }
+    while at < len && a[a.len() - at - 1] == b[b.len() - at - 1] {
+        at += 1;
+    }
+    at
+}
+
 /// 先頭から同じ長さ。文字の境目で止める。
-fn common_prefix(a: &str, b: &str) -> usize {
-    let same = a.bytes().zip(b.bytes()).take_while(|(a, b)| a == b).count();
+pub(crate) fn common_prefix(a: &str, b: &str) -> usize {
+    let same = same_head(a.as_bytes(), b.as_bytes());
     (0..=same)
         .rev()
         .find(|at| a.is_char_boundary(*at) && b.is_char_boundary(*at))
@@ -270,13 +296,8 @@ fn common_prefix(a: &str, b: &str) -> usize {
 }
 
 /// 終わりから同じ長さ。文字の境目で止める。
-fn common_suffix(a: &str, b: &str) -> usize {
-    let same = a
-        .bytes()
-        .rev()
-        .zip(b.bytes().rev())
-        .take_while(|(a, b)| a == b)
-        .count();
+pub(crate) fn common_suffix(a: &str, b: &str) -> usize {
+    let same = same_tail(a.as_bytes(), b.as_bytes());
     (0..=same)
         .rev()
         .find(|len| a.is_char_boundary(a.len() - len) && b.is_char_boundary(b.len() - len))
