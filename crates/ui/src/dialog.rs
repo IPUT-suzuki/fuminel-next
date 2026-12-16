@@ -1,6 +1,6 @@
 use gpui::{
-    AnyElement, App, FontWeight, IntoElement, ParentElement as _, SharedString, Styled as _, div,
-    px, relative,
+    AnyElement, App, FontWeight, InteractiveElement as _, IntoElement, ParentElement as _,
+    SharedString, Styled as _, div, px, relative,
 };
 use gpui_base::{AlertDialog, AlertDialogBackdrop, AlertDialogPopup};
 
@@ -59,7 +59,9 @@ pub fn dialog(
                 .top_0()
                 .left_0()
                 .size_full()
-                .bg(colors.shade),
+                .bg(colors.shade)
+                // 指の長押しも、後ろの本文に届けない
+                .child(div().size_full().occlude()),
         )
         .popup(card)
 }

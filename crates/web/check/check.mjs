@@ -1670,6 +1670,44 @@ const chooseWriting = async (screen, vertical) => {
   await screen.settle()
   return screen.until((now) => now.vertical === vertical)
 }
+
+await check('スマホ：メニューの項目、道具、窓を長めに押しても、下の本文は選ばれない', async ({ context, open }) => {
+  await faulty(context, killable)
+  const screen = await open()
+  await screen.paste(Array(60).fill(SAMPLE).join('\n'))
+  await screen.press('Control+Home')
+  const touch = touching(screen)
+  const hold = async (x, y) => {
+    await touch('touchStart', [x, y])
+    await wait(700)
+    await touch('touchEnd')
+    await screen.settle()
+    return screen.probe()
+  }
+  await tap(screen, 350, 24)
+  const { size, start } = await screen.probe()
+  assert.equal(size, 18)
+  // 「文字の大きさ」の「大」
+  const held = await hold(325, 192)
+  assert.deepEqual([held.start, held.end], [start, start], '下の本文が選ばれた')
+  assert.equal(held.size, 21, '押した項目が選ばれない')
+  await tap(screen, 350, 24)
+
+  // メニューが無ければ、同じ所の長押しで選べる。そのあと道具を長めに押しても、選んだ所は変わらない
+  const chosen = await hold(200, 300)
+  assert.ok(chosen.end > chosen.start && chosen.toolsX > 0, '本文の長押しで選べない')
+  const pressed = await hold(chosen.toolsX + 30, chosen.toolsY + 20)
+  assert.deepEqual([pressed.start, pressed.end], [chosen.start, chosen.end], '道具を押したら、選んだ所が変わった')
+
+  // 窓の後ろの幕
+  await screen.saved()
+  await tell(screen, 'die')
+  await screen.until((now) => now.dialog)
+  const behind = await hold(200, 640)
+  assert.deepEqual([behind.start, behind.end], [chosen.start, chosen.end], '窓の後ろの本文が選ばれた')
+  assert.deepEqual(screen.errors, [])
+}, PHONE)
+
 const TABLET = { viewport: { width: 820, height: 1180 }, hasTouch: true, isMobile: true }
 const DIRECTION = `localStorage.setItem('fuminel-direction', 'vertical')`
 const stored = (screen) => screen.page.evaluate(() => localStorage.getItem('fuminel-direction'))

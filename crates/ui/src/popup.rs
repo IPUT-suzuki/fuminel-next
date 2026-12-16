@@ -57,6 +57,7 @@ pub fn toast(text: impl Into<SharedString>, cx: &App) -> Div {
         .min_w_0()
         .px(px(16.))
         .py(px(10.))
+        .occlude()
         .child(text.into())
 }
 
