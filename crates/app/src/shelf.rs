@@ -878,8 +878,8 @@ impl<S: Storage, W: Works> Shelf<S, W> {
                 Some(Problem::Stopped(error)) => error.clone(),
                 _ => StorageError::NoAnswer,
             },
-            // 保存の答えが来ない。待たせ続けない
-            (Access::Writing | Access::HandingOver, _)
+            // 開く頼みか、保存の答えが来ない。待たせ続けない
+            (Access::Opening | Access::Writing | Access::HandingOver, _)
                 if self.record.problem() == Some(&Problem::NoAnswer) =>
             {
                 StorageError::NoAnswer

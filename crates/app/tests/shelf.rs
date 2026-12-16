@@ -1154,6 +1154,19 @@ fn a_save_without_an_answer_ends_the_erase() {
 }
 
 #[test]
+fn a_shelf_that_never_opens_ends_the_erase() {
+    let mut rig = Rig::start();
+    rig.shelf.erase("cat", ms(1)).unwrap();
+    assert!(rig.shelf.take_outcomes().is_empty());
+    rig.shelf.tick(ANSWER + ms(1));
+    assert_eq!(
+        rig.shelf.take_outcomes(),
+        [("cat".to_owned(), Erase::Failed(StorageError::NoAnswer))]
+    );
+    assert!(rig.works.borrow().erased.is_empty());
+}
+
+#[test]
 fn a_stopped_shelf_ends_the_erase_waiting_for_the_save() {
     let mut rig = trashing("cat");
     rig.shelf.erase("cat", ms(2)).unwrap();
