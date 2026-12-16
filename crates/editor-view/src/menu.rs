@@ -40,6 +40,7 @@ impl EditorView {
     ) {
         // この後で本文に焦点が戻ると、矢印と Enter でメニューを選べない
         window.prevent_default();
+        self.finger = false;
         self.confirm(window, cx);
         self.release(cx);
         if !self.is_selected(event.position) {
@@ -108,11 +109,21 @@ impl EditorView {
     }
 
     /// ブラウザが、読んでよいかを利用者に尋ねることがある。答えが出るまで本文は変えない。
-    fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+    ///
+    /// 読む頼みは、押した処理の中ですぐに出す（ブラウザは、押したときの操作としてしか許さない）。
+    /// 答えを待つ間にもう一度頼まれても、2回は貼らない。答えが3秒たっても来なければ、頼み直せる。
+    pub(crate) fn paste(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(id) = self.pasting.start() else {
+            return;
+        };
         let read = cx.read_from_clipboard_async();
         cx.spawn_in(window, async move |view, cx| {
             let read = read.await;
             view.update_in(cx, |view, window, cx| {
+                // 頼み直したあとに、前の頼みの答えが来たら捨てる
+                if !view.pasting.finish(id) {
+                    return;
+                }
                 let text = read.map(|item| item.and_then(|item| item.text()));
                 match text {
                     Ok(Some(text)) if !text.is_empty() => {
@@ -125,7 +136,9 @@ impl EditorView {
                     }
                     Err(error) => {
                         log::warn!("貼り付けできません：{error}");
-                        cx.emit(EditorEvent::PasteFailed);
+                        cx.emit(EditorEvent::PasteFailed {
+                            finger: view.finger,
+                        });
                     }
                 }
             })

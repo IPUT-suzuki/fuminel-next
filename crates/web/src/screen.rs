@@ -350,12 +350,14 @@ impl Screen {
                 "コピーできませんでした。本文はそのままです。もう一度お試しください。",
                 cx,
             ),
-            EditorEvent::PasteFailed => {
-                self.toast(
-                    "貼り付けできませんでした。Ctrl+V なら貼り付けられます。",
-                    cx,
-                );
-            }
+            EditorEvent::PasteFailed { finger: true } => self.toast(
+                "貼り付けできませんでした。ブラウザの確認で「ペースト」か「許可」を押してください。",
+                cx,
+            ),
+            EditorEvent::PasteFailed { finger: false } => self.toast(
+                "貼り付けできませんでした。Ctrl+V なら貼り付けられます。",
+                cx,
+            ),
             EditorEvent::NothingToPaste => self.toast("貼り付けられる文字がありません。", cx),
         }
     }
@@ -424,6 +426,7 @@ impl Screen {
         self.editor.update(cx, |editor, cx| {
             editor.set_style(style, cx);
             editor.set_split(hidden, cx);
+            editor.set_keyboard(self.room.is_some(), cx);
         });
     }
 
