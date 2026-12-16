@@ -260,12 +260,51 @@ export const checkMisuse = async ({ check, server }) => {
       await calm(screen)
       assert.equal(await screen.text(), full, 'ずらして離したのに戻った')
       await slide(env.redo, BLANK)
-      // 長押しは1回ぶん。スマホは、0.7秒押しても効かない（#180）ので、効くか効かないかのどちらでもよいことだけ見る
+      // スマホは、ずらして離した直後の最初の押しが効かない（#187）ので、本文を1回押してから確かめる
+      await tap(...BLANK)
+      await calm(screen)
+      // 長押しは1回ぶん
       await hold(...env.undo)
       await calm(screen)
       const held = await screen.text()
-      if (env.phone) assert.ok(held === full || held === '一二三', `長押しで ${full} → ${held}`)
-      else assert.equal(held, '一二三', `長押しで ${full} → ${held}`)
+      assert.equal(held, '一二三', `長押しで ${full} → ${held}`)
+      await ordinary(screen, env)
+    }
+
+    // 指で0.7秒押して離すのも、1回押したのと同じ（#180）。ページを開いて最初の指の操作から見る。
+    // パソコンは、マウスを乗せると説明が出る
+    const longPress = async (screen) => {
+      const { tap, hold } = hand(screen, env)
+      await screen.commit('一二三')
+      await screen.saved()
+      await hold(...env.undo)
+      await calm(screen)
+      assert.equal(await screen.text(), '', '「元に戻す」を長押しして、効かない')
+      await hold(...env.redo)
+      await calm(screen)
+      assert.equal(await screen.text(), '一二三', '「やり直す」を長押しして、効かない')
+      await hold(...env.title)
+      await calm(screen)
+      assert.notEqual((await screen.probe()).titleField, undefined, '題名を長押しして、欄が開かない')
+      await tap(...BLANK)
+      await calm(screen)
+      // 続けて押して、2回効かない
+      await hold(...env.undo)
+      await hold(...env.undo)
+      await calm(screen)
+      assert.equal(await screen.text(), '', '長押しを2回して、おかしい')
+      if (!env.phone) {
+        const { width } = screen.page.viewportSize()
+        const under = (x) => ({ x: Math.max(0, Math.min(width - 240, x - 120)), y: 50, width: 240, height: 60 })
+        for (const [name, [x, y]] of [['題名', env.title], ['元に戻す', env.undo], ['やり直す', env.redo]]) {
+          await screen.page.mouse.move(...BLANK)
+          await wait(300)
+          const away = await screen.page.screenshot({ clip: under(x) })
+          await screen.page.mouse.move(x, y)
+          await wait(1500)
+          assert.ok((await gap(screen, away, await screen.page.screenshot({ clip: under(x) }))) > 100, `${name}：マウスを乗せても説明が出ない`)
+        }
+      }
       await ordinary(screen, env)
     }
 
@@ -789,6 +828,10 @@ export const checkMisuse = async ({ check, server }) => {
       await prepare(screen)
       await overlap(screen)
       if (env.phone) await keyboardStorm(screen)
+    }, env.options)
+
+    await check(`変な操作：帯の「元に戻す」「やり直す」と題名を0.7秒押す。パソコンは説明が出る・${env.name}`, async ({ open }) => {
+      await longPress(await open(init()))
     }, env.options)
 
     await check(`変な操作：本文を続けて押す、選んだ文の道具の連打、ずらして離す、閉じる途中に押す・${env.name}`, async ({ open }) => {

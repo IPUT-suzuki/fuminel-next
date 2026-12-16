@@ -8,8 +8,8 @@ use fonts::Fonts;
 use gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FontWeight,
     InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, ParentElement as _, Pixels,
-    Render, SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window,
-    actions, div, prelude::FluentBuilder as _, px,
+    Render, SharedString, Styled as _, Subscription, Task, Window, actions, div,
+    prelude::FluentBuilder as _, px,
 };
 use js_sys::Function;
 use platform_web::Closing;
@@ -599,11 +599,11 @@ impl Screen {
         } else {
             title
         };
-        ui::button("title", window, cx)
+        let button = ui::button("title", window, cx)
             .flex_shrink(1.)
             .min_w_0()
-            .px(px(8.))
-            .tooltip(ui::hint("題名を直す"))
+            .px(px(8.));
+        ui::hinted(button, "題名を直す", fingers(window))
             .on_click(cx.listener(|screen, _, window, cx| screen.edit_title(window, cx)))
             .child(
                 div()
@@ -637,28 +637,32 @@ impl Screen {
         // 狭い画面で題名を直す間は、欄に場所をゆずる
         let roomy = wide || self.title.is_none();
         let status = self.status(cx).filter(|_| roomy);
-        let undo = ui::button("undo", window, cx)
-            .disabled(!can_undo)
-            .tooltip(ui::hint("元に戻す（Ctrl+Z）"))
-            .on_click(cx.listener(|screen, _, window, cx| {
-                screen
-                    .editor
-                    .update(cx, |editor, cx| editor.undo(window, cx));
-                screen.focus_editor(window, cx);
-            }))
-            .child(Icon::Undo.draw(colors.text))
-            .when(wide, |this| this.child("元に戻す"));
-        let redo = ui::button("redo", window, cx)
-            .disabled(!can_redo)
-            .tooltip(ui::hint("やり直す（Ctrl+Y）"))
-            .on_click(cx.listener(|screen, _, window, cx| {
-                screen
-                    .editor
-                    .update(cx, |editor, cx| editor.redo(window, cx));
-                screen.focus_editor(window, cx);
-            }))
-            .child(Icon::Redo.draw(colors.text))
-            .when(wide, |this| this.child("やり直す"));
+        let undo = ui::hinted(
+            ui::button("undo", window, cx).disabled(!can_undo),
+            "元に戻す（Ctrl+Z）",
+            fingers(window),
+        )
+        .on_click(cx.listener(|screen, _, window, cx| {
+            screen
+                .editor
+                .update(cx, |editor, cx| editor.undo(window, cx));
+            screen.focus_editor(window, cx);
+        }))
+        .child(Icon::Undo.draw(colors.text))
+        .when(wide, |this| this.child("元に戻す"));
+        let redo = ui::hinted(
+            ui::button("redo", window, cx).disabled(!can_redo),
+            "やり直す（Ctrl+Y）",
+            fingers(window),
+        )
+        .on_click(cx.listener(|screen, _, window, cx| {
+            screen
+                .editor
+                .update(cx, |editor, cx| editor.redo(window, cx));
+            screen.focus_editor(window, cx);
+        }))
+        .child(Icon::Redo.draw(colors.text))
+        .when(wide, |this| this.child("やり直す"));
         div()
             .flex_none()
             .h(px(48.))
@@ -954,6 +958,18 @@ impl Screen {
         set("layout", format!("{:016x}", probe.layout).into());
         editor.probe_positions(&mut |key, value| set(key, value.into()));
     }
+}
+
+/// 指で使う画面か。画面の幅では決めない（iPad があるため）。
+///
+/// gpui が覚えている「最後の入力」は、指で押したあとにブラウザが送るマウスの出来事で、すぐ書き換わる。
+/// 描き直しが間に合わないうちに長押しが始まると、説明が出て、押したことにならない（#180）。
+/// ブラウザの `(hover: none)`（マウスを乗せられない端末）なら、入力の順に関わらず決まる。
+fn fingers(window: &Window) -> bool {
+    let hoverless = web_sys::window()
+        .and_then(|window| window.match_media("(hover: none)").ok().flatten())
+        .is_some_and(|query| query.matches());
+    hoverless || window.last_input_was_touch()
 }
 
 fn with_commas(number: usize) -> String {
