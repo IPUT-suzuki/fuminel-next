@@ -489,6 +489,8 @@ fn options(metrics: Metrics) -> Result<LayoutOptions, LayoutError> {
         .with_feature(feature("kern", u32::from(metrics.vertical))?)
         // 決まりどおりに折ると枠に収まらない並びは、決まりをゆるめて折る（#83）
         .with_emergency_breaks(true)
+        // 行は前から1行ずつ決める。段落の終わりに打ち足しても、前の行は動かない（#90）
+        .with_sequential_lines(true)
         // 上限を超えた段落は、まるごと組めなくなる。改行の無い長い文を貼り付けても出す（#91）。
         // ルビと縦中横の数の上限（4096）は残す。時間が数の2乗で増えるので、超えたら外して組む
         .with_limits(

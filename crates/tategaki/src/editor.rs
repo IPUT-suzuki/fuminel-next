@@ -1126,10 +1126,11 @@ impl Editor {
         self.reveal_line(self.document.locate(self.head).0, line, view_extent)
     }
 
-    /// `pos` のある行が見える位置まで動かす。カーソルは動かさない。
+    /// `pos` にある文字の行が見える位置まで動かす。カーソルは動かさない。
     pub fn reveal(&mut self, pos: Pos, view_extent: f32) -> Result<(), LayoutError> {
         let (paragraph, byte) = self.document.locate(pos);
-        let caret = self.layout(paragraph)?.caret(byte, Affinity::Downstream);
+        // `pos` は文字の前。行が折り返す所では、`Downstream` だと前の行の終わりになる
+        let caret = self.layout(paragraph)?.caret(byte, Affinity::Upstream);
         self.reveal_line(paragraph, caret.line, view_extent)
     }
 

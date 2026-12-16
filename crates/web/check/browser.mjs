@@ -6,6 +6,7 @@ import { tmpdir } from 'node:os'
 import { extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { chromium } from 'playwright'
+import { slack } from '../../../scripts/browser/suite.mjs'
 
 // CHECK_DIST を渡すと、別のフォルダを配る（直す前の版と比べるとき）
 const dist = process.env.CHECK_DIST ?? fileURLToPath(new URL('../../../dist', import.meta.url))
@@ -61,23 +62,32 @@ export const serve = async () => {
   })
 }
 
-/** 保存したものがディスクに残るブラウザ。 */
+const OPTIONS = { viewport: { width: 900, height: 640 }, permissions: ['clipboard-read', 'clipboard-write'] }
+const ARGS = [
+  '--use-angle=swiftshader',
+  '--enable-unsafe-swiftshader',
+  '--disable-features=WebGPU',
+  // https でも localhost でもないアドレス。名前を手元のサーバーに向けるだけで、外へは開かない
+  '--host-resolver-rules=MAP insecure.test 127.0.0.1',
+]
+
+let shared
+/**
+ * 1つのブラウザの中の、何も保存していない場所。閉じると、保存したものも消える。
+ *
+ * ブラウザを起動し直さないので、`launch` の半分の時間で済む。
+ */
+export const borrow = async (options) => {
+  if (!shared?.isConnected()) shared = await chromium.launch({ channel: 'chromium', args: ARGS })
+  const context = await shared.newContext({ ...OPTIONS, ...options })
+  return { context, close: () => context.close() }
+}
+
+/** 保存したものがディスクに残るブラウザ。閉じて開き直せる。 */
 export const launch = async ({ args = [], ...options } = {}) => {
   const path = await mkdtemp(join(process.env.PROFILE_DIR ?? tmpdir(), 'fuminel-web-'))
-  const start = () => chromium.launchPersistentContext(path, {
-    channel: 'chromium',
-    viewport: { width: 900, height: 640 },
-    permissions: ['clipboard-read', 'clipboard-write'],
-    ...options,
-    args: [
-      '--use-angle=swiftshader',
-      '--enable-unsafe-swiftshader',
-      '--disable-features=WebGPU',
-      // https でも localhost でもないアドレス。名前を手元のサーバーに向けるだけで、外へは開かない
-      '--host-resolver-rules=MAP insecure.test 127.0.0.1',
-      ...args,
-    ],
-  })
+  const start = () =>
+    chromium.launchPersistentContext(path, { channel: 'chromium', ...OPTIONS, ...options, args: [...ARGS, ...args] })
   let context = await start()
   /** ブラウザを閉じて、同じ端末で開き直す。 */
   const restart = async () => {
@@ -168,12 +178,16 @@ export class Screen {
     return this.page.evaluate(() => window.fuminel.text())
   }
 
-  /** 状態が `test` を満たすまで待つ。 */
-  async until(test, timeout = 15000) {
+  /** 状態が `test` を満たし、その絵が出るまで待つ。 */
+  async until(test, timeout = 15000 * slack) {
     const end = Date.now() + timeout
     for (;;) {
       const now = await this.probe()
-      if (test(now)) return now
+      if (test(now)) {
+        // 状態が変わった直後は、前の絵のままのボタンが残っていて、押しても効かない
+        await this.settle()
+        return now
+      }
       if (Date.now() > end) throw new Error(`${test} にならない：${JSON.stringify(now)}`)
       await new Promise((done) => setTimeout(done, 20))
     }
