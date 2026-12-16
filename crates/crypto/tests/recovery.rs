@@ -178,24 +178,26 @@ fn rejects_wrong_input_with_a_clear_reason() {
     );
 }
 
+/// 1語を別の語に替えると、検査の 8 ビットで約 255/256 が見つかる。
+///
+/// 決まったコードで、1語だけ違う打ち間違いをすべて試すので、結果は毎回同じになる。
 #[test]
 fn single_word_typos_are_caught_by_the_checksum() {
-    // 1語を別の語に替えると、検査の 8 ビットで約 255/256 が見つかる。
-    // 24語 × 数語を試して、見逃しが全体の 2% 未満であることを確かめる。
-    let words = RecoveryCode::generate(&mut os_rng()).to_words().to_string();
+    let entropy = Sha256::digest("1語の打ち間違い").into();
+    let words = RecoveryCode::from_entropy(entropy).to_words().to_string();
     let parts: Vec<&str> = words.split(' ').collect();
-    let list = word_list();
-    let (mut caught, mut total) = (0, 0);
+    let (mut missed, mut total) = (0, 0);
     for position in 0..WORD_COUNT {
-        for step in [1usize, 7, 100, 501, 1999] {
-            let at = list.iter().position(|w| *w == parts[position]).unwrap();
+        for word in word_list().iter().filter(|word| **word != parts[position]) {
             let mut changed = parts.clone();
-            changed[position] = list[(at + step) % 2048];
+            changed[position] = word;
             total += 1;
-            if RecoveryCode::parse(&changed.join(" ")).is_err() {
-                caught += 1;
+            match RecoveryCode::parse(&changed.join(" ")) {
+                Ok(_) => missed += 1,
+                Err(error) => assert_eq!(error, Error::RecoveryChecksum),
             }
         }
     }
-    assert!(caught * 100 >= total * 98, "{caught}/{total}");
+    assert_eq!(total, WORD_COUNT * 2047);
+    assert!(missed * 200 < total, "見逃し {missed}/{total}");
 }

@@ -4,9 +4,11 @@
 set -euo pipefail
 cd "$(dirname "$0")/../../.."
 target="${CARGO_TARGET_DIR:-target}"
+# PROFILE=fast にすると、LTO をかけずに速く組む（CI の試験用）
+profile="${PROFILE:-release}"
 out="$target/platform-web"
-built="$target/wasm32-unknown-unknown/release"
-cargo build -j "${JOBS:-3}" --release --target wasm32-unknown-unknown -p platform-web \
+built="$target/wasm32-unknown-unknown/$profile"
+cargo build -j "${JOBS:-3}" --profile "$profile" --target wasm32-unknown-unknown -p platform-web \
   --bin storage-worker --example harness
 rm -rf "$out" && mkdir -p "$out"
 wasm-bindgen --target web --no-typescript --out-dir "$out" "$built/storage-worker.wasm"

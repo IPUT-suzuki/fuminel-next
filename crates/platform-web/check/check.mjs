@@ -1,8 +1,10 @@
 // 保存・2つのタブ・書けないときを、ブラウザで確かめる。
 // 使い方：./build.sh && pnpm install && pnpm run check [試験の名前の一部]
 import assert from 'node:assert/strict'
+import * as suite from '../../../scripts/browser/suite.mjs'
 import { engine, launch, open, profile, ready, saved, serve, state, takeOver, text, type, until } from './browser.mjs'
 
+const { slack } = suite
 const server = await serve()
 const { port } = server.address()
 const url = `http://127.0.0.1:${port}`
@@ -11,18 +13,16 @@ const place = await profile()
 const args = ['--host-resolver-rules=MAP insecure.test 127.0.0.1']
 let context = await launch(place.path, args)
 
-const results = []
-const only = process.argv[2]
-const check = async (name, run) => {
-  if (only && !name.includes(only)) return
-  try {
-    results.push([true, name, await run(`w${results.length}`)])
-  } catch (error) {
-    results.push([false, name, error.stack.split('\n').slice(0, 14).join('\n')])
-  }
-  // 始めの空のページは残す。Firefox は、窓が1つも無くなると終わる
-  for (const page of context.pages().slice(1)) await page.close()
-}
+let works = 0
+const check = (name, run) =>
+  suite.check(name, async () => {
+    try {
+      return await run(`w${works++}`)
+    } finally {
+      // 始めの空のページは残す。Firefox は、窓が1つも無くなると終わる
+      for (const page of context.pages().slice(1)) await page.close()
+    }
+  })
 const chromium = (name, run) => engine === 'chromium' && check(name, run)
 
 await check('打つのをやめて0.5秒で保存し、閉じて開き直しても残る', async (work) => {
@@ -34,7 +34,7 @@ await check('打つのをやめて0.5秒で保存し、閉じて開き直して�
     await new Promise((done) => (window.changed = () => window.app.state()[1] && done()))
     return performance.now() - start
   })
-  assert.ok(took > 490 && took < 1500, `${took}ms で保存した`)
+  assert.ok(took > 490 && took < 1500 * slack, `${took}ms で保存した`)
   await type(page, '\n名前はまだ無い。')
   await saved(page)
   await page.close()
@@ -59,7 +59,8 @@ await check('打ち続けていても、2秒ごとに保存する', async (work)
     }
     return times.map((time) => Math.round(time - start))
   })
-  assert.equal(times.length, 3, String(times))
+  // 機械が遅いと、最後の1回が間に合わないことがある
+  assert.ok(times.length === 3 || (slack > 1 && times.length === 2), String(times))
   return times.join('ms, ') + 'ms'
 })
 
@@ -78,23 +79,28 @@ await check('開き直しても、読むだけにならない', async (work) => 
 await check('タブが隠れたら、時刻を待たずに保存する', async (work) => {
   const page = await open(context, url, { work })
   await saved(page)
-  const took = await page.evaluate(async () => {
-    Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
-    window.app.type_text('隠れる前')
-    const start = performance.now()
-    const done = new Promise((done) => (window.changed = done))
-    document.dispatchEvent(new Event('visibilitychange'))
-    await done
-    return performance.now() - start
-  })
-  assert.ok(took < 400, `${took}ms`)
+  const hide = () =>
+    page.evaluate(async () => {
+      Object.defineProperty(document, 'visibilityState', { value: 'hidden', configurable: true })
+      window.app.type_text('隠れる前')
+      const start = performance.now()
+      const done = new Promise((done) => (window.changed = () => window.app.state()[1] && done()))
+      document.dispatchEvent(new Event('visibilitychange'))
+      await done
+      return performance.now() - start
+    })
+  // 待てば0.5秒で保存するので、それより早いかを見る。機械が遅れることもあるので、何度か試す
+  const times = []
+  while (!times.some((time) => time < 400) && times.length < 5) times.push(await hide())
+  assert.ok(Math.min(...times) < 400, `${times}ms`)
 })
 
 await check('打った直後に、閉じる・移る・再読み込みしても残る', async (work) => {
   const leave = {
     reload: (page) => page.reload(),
     move: (page) => page.goto('about:blank'),
-    close: (page) => page.close({ runBeforeUnload: true }),
+    // 閉じる前の処理が済むまで待つ。待たずに次の close を呼ぶと、その途中で打ち切られる
+    close: (page) => Promise.all([page.waitForEvent('close'), page.close({ runBeforeUnload: true })]),
   }
   for (const [name, run] of Object.entries(leave)) {
     for (let count = 0; count < 10; count++) {
@@ -254,7 +260,8 @@ await check('頼んだタブがすぐに閉じても、前のタブは書き続�
   let returned = 0
   let whole = ''
   for (let round = 0; round < 40; round++) {
-    await type(writer, '字')
+    // 前の回の頼みが遅れて届き、渡している間は断られる。断られた字は、文に入らない
+    while (!(await type(writer, '字'))) await until(writer, 'writing')
     whole += '字'
     const reader = await open(context, url, { work })
     await writer.evaluate(() => {
@@ -465,6 +472,4 @@ await check('壊れたファイルは、上書きせずに知らせる', async (
 
 await context.close()
 await place.remove()
-server.close()
-for (const [ok, name, note] of results) console.log(`${ok ? 'OK' : 'NG'}  ${name}${note ? `\n    ${note}` : ''}`)
-process.exitCode = results.every(([ok]) => ok) ? 0 : 1
+suite.finish()

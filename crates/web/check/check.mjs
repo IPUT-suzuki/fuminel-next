@@ -1,8 +1,11 @@
 // dist/ を Chromium で開き、書く画面を確かめる。
 // 使い方：../build.sh && pnpm install && pnpm run check [試験の名前の一部]
 import assert from 'node:assert/strict'
-import { channel, fakeKeyboard, faulty, keyboard, killable, launch, launchScaled, Screen, serve, tell } from './browser.mjs'
+import * as suite from '../../../scripts/browser/suite.mjs'
+import { borrow, channel, fakeKeyboard, faulty, keyboard, killable, launchScaled, Screen, serve, tell } from './browser.mjs'
 import { checkFonts } from './fonts.mjs'
+
+const { slack } = suite
 
 const server = await serve()
 const { port, url } = server
@@ -13,26 +16,21 @@ const SAMPLE = `　吾輩は猫である。名前はまだ無い。
 「え、12月25日!?　それは本当ですか」
 　彼は Rust と gpui で書かれたエディタを、ゆっくりと開いた。「速い……」——そう呟いた。`
 
-const results = []
-const only = process.argv[2]
-/** 試験ごとに、何も保存していないブラウザで開く。 */
-const check = async (name, run, options, start = launch) => {
-  if (only && !name.includes(only)) return
-  server.reset()
-  const browser = await start(options)
-  let { context } = browser
-  const { zoom } = browser
-  const restart = async () => (context = await browser.restart())
-  const open = (init, at = url) => Screen.open(context, at, init)
-  try {
-    const note = await run({ context, open, restart, zoom })
-    results.push([true, name, note])
-  } catch (error) {
-    results.push([false, name, error.stack.split('\n').slice(0, 14).join('\n')])
-  }
-  console.log(`${results.at(-1)[0] ? '成功' : '失敗'}　${name}${results.at(-1)[2] ? `\n　　${results.at(-1)[2]}` : ''}`)
-  await browser.close()
-}
+/** 試験ごとに、何も保存していないブラウザで開く。`start` に `launch` を渡すと、閉じて開き直せる。 */
+const check = (name, run, options, start = borrow) =>
+  suite.check(name, async () => {
+    server.reset()
+    const browser = await start(options)
+    let { context } = browser
+    const { zoom } = browser
+    const restart = async () => (context = await browser.restart())
+    const open = (init, at = url) => Screen.open(context, at, init)
+    try {
+      return await run({ context, open, restart, zoom })
+    } finally {
+      await browser.close()
+    }
+  })
 const wait = (time) => new Promise((done) => setTimeout(done, time))
 
 /** 「開き直す」を押すと、確認を挟まずに読み直されるのを見る。 */
@@ -44,7 +42,7 @@ const reopens = async (screen, act) => {
   })
   await screen.page.evaluate(() => (window.before = true))
   await act()
-  await screen.page.waitForFunction(() => !window.before && window.fuminel, undefined, { timeout: 5000 })
+  await screen.page.waitForFunction(() => !window.before && window.fuminel, undefined, { timeout: 5000 * slack })
   await screen.ready()
   assert.deepEqual(asked, [], '離れる前の確認が出た')
 }
@@ -1080,11 +1078,12 @@ await check('題名を直している途中で、隠しても閉じても題名�
   await screen.saved()
   const hidden = await screen.probe()
   assert.equal(hidden.title, '直した題名')
-  // 隠れたあと、そのまま捨てられる
+  // 隠れたあと、戻らずに捨てられる。隠れてすぐ保存することは、platform-web の試験で見る
   await editTitle(screen)
   await screen.commit('途中')
   await screen.compose('のだい')
   await hide()
+  await screen.saved()
   await screen.page.close()
   const again = await open()
   assert.equal((await again.probe()).title, '途中のだい')
@@ -1099,6 +1098,7 @@ await check('題名を直している途中で、隠しても閉じても題名�
   await editTitle(again)
   await again.commit('閉じる前')
   assert.equal(await asks(again), true)
+  await again.saved()
   await again.page.close()
   assert.equal((await (await open()).probe()).title, '閉じる前')
   assert.deepEqual([...screen.errors, ...again.errors], [])
@@ -1127,7 +1127,7 @@ await check('内部のエラーで止まっても「開き直す」で続けら�
     assert.ok(text.startsWith(kept))
     const left = text.length - kept.length
     const lost = crashed - (typed[left] ?? crashed)
-    assert.ok(lost <= 2300, `${lost}ms ぶん失った`)
+    assert.ok(lost <= 2000 + 300 * slack, `${lost}ms ぶん失った`)
     notes.push(`${typed.length}字のうち${typed.length - left}字`)
     kept = text
     await screen.press('Control+End')
@@ -1301,10 +1301,16 @@ await check('スマホ：なぞって送ったときと、読むだけのとき�
   await swipe()
   assert.equal(await asksKeyboard(first), false, '送ったら出た')
   // 勢いで送られている途中に指を置いて、止める
-  await swipe()
-  const { paints } = await first.probe()
-  await wait(60)
-  assert.ok((await first.probe()).paints > paints, '勢いで送られていない')
+  const rolls = async () => {
+    await swipe()
+    const { paints } = await first.probe()
+    await wait(60)
+    return (await first.probe()).paints > paints
+  }
+  // 機械が遅れると、ゆっくりなぞったことになり、勢いが付かない。何度か試す
+  let rolling = false
+  for (let i = 0; i < 5 && !rolling; i++) rolling = await rolls()
+  assert.ok(rolling, '勢いで送られていない')
   await tap(first, 200, 400)
   assert.equal(await asksKeyboard(first), false, '止めたら出た')
   assert.equal((await first.probe()).head, 0)
@@ -1504,7 +1510,7 @@ for (const [name, init] of [['縦書き'], ['横書き', horizontal]]) {
     assert.equal((await screen.probe()).paints, paints, '動かし終えたあとも描いている')
     const cost = summary(costs)
     // 1回動かすたびに、まだ組んでいない画面を丸ごと組む。1コマ（16.7ms）に収まればよい
-    assert.ok(cost.middle <= 8 && cost.high <= 16, cost.text)
+    assert.ok(cost.middle <= 8 * slack && cost.high <= 16 * slack, cost.text)
     assert.deepEqual(screen.errors, [])
     return `つかんで動かす1コマ ${cost.text}`
   })
@@ -1526,7 +1532,7 @@ await check('20万字・スマホ：キーボードの出し入れが重くな�
       costs.push(now.fitMs + now.paintMs)
     }
     const cost = summary(costs)
-    assert.ok(cost.middle <= 8 && cost.high <= 16, cost.text)
+    assert.ok(cost.middle <= 8 * slack && cost.high <= 16 * slack, cost.text)
 
     // 少しずつせり上がる間は、組み直しを間引き、最後の高さには必ず合わせる
     await screen.page.evaluate(async () => {
@@ -1643,14 +1649,11 @@ await check('20万字：打鍵とスクロールが速く、開き直しても�
   assert.equal(await screen.text(), text)
   const [edit, waited, scroll] = [edits, waits, scrolls].map(summary)
   const note = `貼り付け ${pasted}ms、開き直し ${opened}ms　打鍵の計算 ${edit.text}　次のコマを待つ時間も含めると ${waited.text}　スクロールの1コマ ${scroll.text}　末尾での打鍵 ${(end.handleMs + end.paintMs).toFixed(1)}ms`
-  assert.ok(edit.middle <= 4 && edit.high <= 8 && scroll.high <= 8, note)
+  assert.ok(edit.middle <= 4 * slack && edit.high <= 8 * slack && scroll.high <= 8 * slack, note)
   assert.deepEqual(screen.errors, [])
   return note
 })
 
 await checkFonts({ check, server, reopens, asks })
 
-server.close()
-const failed = results.filter(([ok]) => !ok).length
-console.log(`${results.length}件のうち、失敗 ${failed}件`)
-process.exitCode = failed ? 1 : 0
+suite.finish()

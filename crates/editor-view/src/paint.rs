@@ -42,7 +42,7 @@ impl EditorView {
 
         let (from, to) = page.visible();
         let edges = from - page.pitch()..to + page.pitch();
-        let mut glyphs = 0;
+        let (mut glyphs, mut notdef) = (0, 0);
         let mut layout_hash = DefaultHasher::new();
         for (index, start) in self.visible() {
             let Some(layout) = report(self.editor.layout(index)) else {
@@ -54,6 +54,7 @@ impl EditorView {
                     continue;
                 }
                 glyphs += 1;
+                notdef += usize::from(glyph.id == 0);
                 let rotation = match glyph.kind {
                     GlyphKind::Upright => 0.,
                     GlyphKind::Rotated => FRAC_PI_2,
@@ -99,6 +100,7 @@ impl EditorView {
         let marked = marked.and_then(|marked| self.range_bounds(marked.start..marked.start));
         self.probe.marked = marked.map(|bounds| bounds.center());
         self.probe.glyphs = glyphs;
+        self.probe.notdef = notdef;
         self.paint_bar(window, cx);
         self.probe.layout = layout_hash.finish();
         self.probe.paints += 1;

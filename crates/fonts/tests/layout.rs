@@ -122,6 +122,10 @@ const LINES: &[(&str, &str)] = &[
         "𠮷野家の𠮷。髙橋と高橋、﨑と崎、唖然、鯵、鴎、竈、凜、蠱、饅頭、齲",
     ),
     (
+        "第2水準にも無い漢字",
+        "𰻞𰻞麺、龘、简体字。鱻と𠀋と龠、㐀㐁㐂、𫠝𫠞、𬺰𭔥",
+    ),
+    (
         "第2水準の連続",
         "丼丿乂乖乘亂亅豫亊舒弍于亞亟亠亢亰亳亶从仍仄仆仂仗仞仭仟价伉佚估",
     ),
@@ -227,6 +231,70 @@ fn finds_the_parts_that_a_text_needs() {
     let rare = parts_for("鬱蒼とした森で、𠮷田は髙橋と魑魅魍魎を見た。", &face);
     assert!(rare.len() > 1 && rare.iter().all(|part| *part < PARTS));
     assert_eq!(parts_for("鬱", &face), [0]);
+}
+
+/// 公式の全部入りの書体から持ってきた字（#105）。これまでは文字表に無く、四角（字形番号0）で出た。
+#[test]
+fn rare_kanji_are_laid_out_as_glyphs_and_come_from_the_parts() {
+    let text = "𰻞𰻞麺\n龘\n简体字\n";
+    let core = core();
+    let face = Face::parse(&core, 0).expect("核を読める");
+    let parts = parts_for(text, &face);
+    assert!(!parts.is_empty() && parts.iter().all(|part| *part < PARTS));
+    // 縦書きでも横書きでも、字形番号0（四角）にならず、持ち主がある。増えた字は、後ろの部品（16〜）から出る
+    for typesetter in &mut typesetters(&core) {
+        let mut added = 0;
+        for paragraph in parse(text) {
+            let layout = typesetter.layout(&paragraph).expect("組める");
+            assert!(!layout.glyphs().is_empty());
+            for glyph in layout.glyphs() {
+                assert_ne!(glyph.id, 0, "{}", paragraph.text);
+                assert_ne!(owner(glyph.id), Owner::Nobody, "{}", paragraph.text);
+                added += usize::from(matches!(owner(glyph.id), Owner::Part(part) if part >= 16));
+            }
+        }
+        // 「𰻞」2字と「龘」、「简」（「体」「字」は第1水準）
+        assert!(added >= 4, "{added}");
+    }
+}
+
+/// 異体字の指定で選んだ字形は、輪郭がどのファイルにも無く、空白になっていた（#111）。
+#[test]
+fn glyphs_chosen_by_a_variation_sequence_come_from_the_parts() {
+    let core = core();
+    let face = Face::parse(&core, 0).expect("核を読める");
+    for (text, plain) in [("葛\u{e0100}", "葛"), ("辻\u{e0100}", "辻")] {
+        assert_eq!(parts_for(plain, &face), []);
+        let parts = parts_for(text, &face);
+        assert_eq!(parts.len(), 1, "{plain}");
+        for typesetter in &mut typesetters(&core) {
+            let layout = typesetter.layout(&parse(text)[0]).expect("組める");
+            let owners: Vec<_> = layout
+                .glyphs()
+                .iter()
+                .map(|glyph| owner(glyph.id))
+                .collect();
+            assert!(owners.contains(&Owner::Part(parts[0])), "{plain}");
+            assert!(!owners.contains(&Owner::Nobody), "{plain}");
+        }
+    }
+}
+
+/// 公式の書体には、中国と韓国の字形に替える決まりがある。言語を指定しない文章では、日本の字形のまま。
+#[test]
+fn text_without_a_language_keeps_the_japanese_forms() {
+    let core = core();
+    let face = Face::parse(&core, 0).expect("核を読める");
+    // 日本と中国で字形が違う字。文字表が指す字形に、組んだ字形が一致する（縦書きの置き換えが無い字）
+    let text = "直骨令海刃";
+    let mut typesetter = typesetters(&core);
+    let layout = typesetter[1].layout(&parse(text)[0]).expect("組める");
+    let ids: Vec<u32> = layout.glyphs().iter().map(|glyph| glyph.id).collect();
+    let expected: Vec<u32> = text
+        .chars()
+        .map(|char| face.glyph_index(char).expect("文字表にある").0.into())
+        .collect();
+    assert_eq!(ids, expected);
 }
 
 #[test]

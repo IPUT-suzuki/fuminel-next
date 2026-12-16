@@ -22,19 +22,20 @@ jobs:
     env:
       CARGO_INCREMENTAL: 0
       CARGO_PROFILE_DEV_DEBUG: 0
+      # 試験そのものの時間のほうが長いので、少し最適化する
+      CARGO_PROFILE_DEV_OPT_LEVEL: 1
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 2
 
-      # 必須の試験なので、workflow ごと飛ばすと PR が待ちのまま止まる。中身だけ飛ばす
-      - name: 文書だけの変更か調べる
+      # 必須の試験は、この check だけ。workflow ごと飛ばすと PR が待ちのまま止まるので、中身だけ飛ばす
+      - name: 変わった場所から、回すものを決める
         id: changes
         run: |
-          if git diff --name-only HEAD^1 HEAD | grep -qv '\.md$'; then
-            echo "code=true" >> "$GITHUB_OUTPUT"
-          fi
+          node scripts/changed.mjs HEAD^1 HEAD >> "$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
 
       # 非公開の写しを、リポジトリごとの読み取り専用の鍵で取ってくる
       - name: 写しを読む鍵を用意する
@@ -52,5 +53,13 @@ jobs:
         with:
           save-if: ${{ github.ref == 'refs/heads/dev' }}
 
-      - run: ./scripts/check.sh
+      # dev に入れたあとは、PR で回した試験をもう一度は回さず、キャッシュにするものを組むだけにする
+      - run: ./scripts/check.sh ${{ github.event_name == 'push' && '--no-run' || '' }}
         if: steps.changes.outputs.code == 'true'
+
+      # 仕事を分けると、Web 版を二度組み、分単位の切り上げも増えるので、続けて回す
+      - name: ブラウザの試験
+        if: github.event_name == 'pull_request' && steps.changes.outputs.browser != ''
+        run: |
+          npm install --global pnpm@12.26.0
+          ./scripts/browser/run.sh ${{ steps.changes.outputs.browser }}
