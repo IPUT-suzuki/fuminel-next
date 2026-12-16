@@ -1,7 +1,8 @@
-// スマホで、払って離したあとの、最初の1回の押しが効く試験（#174、#187）。check.mjs から呼ぶ。
+// スマホで、払って離したあとの、最初の1回の押しが効く試験（#174、#187、#189）。check.mjs から呼ぶ。
 //
 // 指をすばやく動かして離すと、送りに「勢い」が残る。送るものが無い所（ボタン、始めや終わりに着いた本文）では、
 // 勢いだけが見えないまま残り、次の1回の押しが、その勢いを止めるだけで終わっていた。
+// 本文が勢いで動いている間は、本文の外にある上の帯のボタンも、1回で効く（#189）。
 // スマホだけを、指（touch）で動かす。パソコンには指の勢いが無い。
 import assert from 'node:assert/strict'
 import { setTimeout as wait } from 'node:timers/promises'
@@ -33,6 +34,21 @@ const still = async (screen, ms = 300) => {
     const now = (await screen.probe()).layout
     if (now !== last) [last, since] = [now, Date.now()]
   }
+}
+
+/** 本文が、いま動いている最中であること（送りの位置が、続けて変わっている）を確かめる。押す前に呼ぶ。 */
+const assertMoving = async (screen) => {
+  const before = (await screen.probe()).layout
+  await wait(40)
+  assert.notEqual((await screen.probe()).layout, before, '払ったのに、本文が動いていない')
+}
+
+/** 押したあと、本文が止まっている。 */
+const assertStopped = async (screen, what) => {
+  await calm(screen)
+  const stopped = (await screen.probe()).layout
+  await wait(300)
+  assert.equal((await screen.probe()).layout, stopped, `${what}：押しても、送りが止まらない`)
 }
 
 /** 本文を、読み進める向きに払う線。縦書きは右へ、横書きは上へ。 */
@@ -157,6 +173,103 @@ export const checkFling = async ({ check }) => {
       await tap(...INSIDE)
       await calm(screen)
       assert.notEqual((await screen.probe()).start, first.start, '止めたあとの押しが効かない')
+      await ordinary(screen, env)
+    }, env.options)
+
+    // 本文に、5回分の「元に戻す」を用意して、長い本文を始めに置き、止まるまで待つ
+    const arrange = async (open) => {
+      const screen = await open(init())
+      await prepare(screen, LONG)
+      await still(screen, 600)
+      const base = await screen.text()
+      const typed = '一二三四五'
+      for (const step of typed) {
+        await screen.press('Control+End')
+        await screen.commit(step)
+        await screen.press('Control+Home')
+      }
+      await screen.saved()
+      await still(screen, 600)
+      assert.equal(await screen.text(), base + typed)
+      return { screen, base, typed }
+    }
+    /** 本文を払って、動いている最中にする。 */
+    const startFling = async (screen) => {
+      // 元に戻すと、本文は書き換えた所（終わり）へ動いている。始めへ戻してから払う
+      await screen.press('Control+Home')
+      await still(screen)
+      await fling(screen, ...forward(env))
+      await wait(SOON)
+      await assertMoving(screen)
+    }
+
+    await check(`勢い：本文が動いている間に、「表示」「元に戻す」「やり直す」と題名を1回押すと、効いて、本文が止まる・${env.name}`, async ({ open }) => {
+      const { screen, base, typed } = await arrange(open)
+      const tap = touchTap(screen)
+      await menuOpen(screen, env, true)
+      await startFling(screen)
+      await tap(...env.undo)
+      await assertStopped(screen, '元に戻す')
+      assert.equal(await screen.text(), base + typed.slice(0, -1), '動いている間の「元に戻す」の1回目が、効かない')
+      await startFling(screen)
+      await tap(...env.redo)
+      await assertStopped(screen, 'やり直す')
+      assert.equal(await screen.text(), base + typed, '動いている間の「やり直す」の1回目が、効かない')
+      await startFling(screen)
+      await tap(...env.view)
+      await assertStopped(screen, '表示')
+      assert.equal(await menuOpen(screen, env), true, '動いている間の「表示」の1回目が、効かない')
+      await tap(...BLANK)
+      await calm(screen)
+      await startFling(screen)
+      await tap(...env.title)
+      await assertStopped(screen, '題名')
+      assert.notEqual((await screen.probe()).titleField, undefined, '動いている間の題名の1回目の押しが、効かない')
+      await tap(...BLANK)
+      await calm(screen)
+      assert.equal((await screen.probe()).titleField, undefined)
+      await ordinary(screen, env, base + typed)
+    }, env.options)
+
+    await check(`勢い：本文が動いている間に「元に戻す」を続けて5回押すと、5回戻る・${env.name}`, async ({ open }) => {
+      const { screen, base } = await arrange(open)
+      const { mash } = hand(screen, env)
+      await startFling(screen)
+      await mash(env.undo, 5)
+      await calm(screen)
+      assert.equal(await screen.text(), base, '動いている間に5回押して、5回戻らない')
+      await ordinary(screen, env, base)
+    }, env.options)
+
+    await check(`勢い：本文が動いている間に「元に戻す」を0.7秒押すと、1回だけ戻る・${env.name}`, async ({ open }) => {
+      const { screen, base, typed } = await arrange(open)
+      const { hold } = hand(screen, env)
+      await startFling(screen)
+      await hold(...env.undo, 700)
+      await calm(screen)
+      assert.equal(await screen.text(), base + typed.slice(0, -1), '動いている間の長押しで、1回だけ戻らない')
+      await ordinary(screen, env)
+    }, env.options)
+
+    await check(`勢い：本文が動いている間に上の帯からなぞると、ボタンは効かず、そのあとの1回の押しが効く・${env.name}`, async ({ open }) => {
+      const { screen, base, typed } = await arrange(open)
+      const tap = touchTap(screen)
+      const touch = touching(screen)
+      await startFling(screen)
+      const [x, y] = env.undo
+      await touch('touchStart', [x, y])
+      for (let i = 1; i <= 6; i++) {
+        await wait(20)
+        await touch('touchMove', [x, y + ((BLANK[1] - y) * i) / 6])
+      }
+      // 離す前に止めて、新しい勢いを付けない
+      await wait(150)
+      await touch('touchEnd')
+      await assertStopped(screen, '帯からのなぞり')
+      assert.equal(await screen.text(), base + typed, 'なぞっただけで、ボタンが効いた')
+      await tap(...env.undo)
+      await calm(screen)
+      assert.equal(await screen.text(), base + typed.slice(0, -1), 'なぞったあとの1回の押しが、効かない')
       await ordinary(screen, env)
     }, env.options)
   }
