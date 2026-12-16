@@ -1115,3 +1115,119 @@ fn 単語を文字の種類か渡した切れ目で選ぶ() {
     }
     assert_eq!(select(15, Some(&[6, 9, 12, 15, 21, 24])), "ある");
 }
+
+// --- ぶら下がった字（#112） ---
+
+/// 1行5字で、1行目の終わりの「。」が枠の外にぶら下がる本文。
+fn hanging(vertical: bool) -> Page {
+    let metrics = tategaki::Metrics {
+        vertical,
+        line_extent: 100.,
+        ..METRICS
+    };
+    support::open(&parse("あいうえお。かきくけこ。さしすせそ"), metrics)
+}
+
+const STOP: usize = "あいうえお".len();
+const AFTER_STOP: usize = STOP + "。".len();
+
+#[test]
+fn ぶら下がった字の前後にカーソルを置ける() {
+    for vertical in [true, false] {
+        let mut page = hanging(vertical);
+        let first = page.layout(0).unwrap();
+        assert_eq!(first.line_count(), 3);
+        // 句点の前は5字目の後ろ、句点の後ろは枠の外
+        page.put_caret(0, STOP);
+        let before = page.caret().unwrap();
+        assert_eq!((before.line, before.start), (0, 100.), "縦書き {vertical}");
+        page.move_by(Movement::NextCharacter, false).unwrap();
+        let after = page.caret().unwrap();
+        assert_eq!(
+            (page.place(), after.line, after.start),
+            ((0, AFTER_STOP), 0, 120.)
+        );
+        // 次の字へ進むと、次の行の中に入る
+        page.move_by(Movement::NextCharacter, false).unwrap();
+        assert_eq!(page.place(), (0, AFTER_STOP + "か".len()));
+        let next = page.caret().unwrap();
+        assert_eq!((next.line, next.start), (1, 20.));
+        // 戻ると、ぶら下がった字の後ろ、その前に戻る
+        page.move_by(Movement::PreviousCharacter, false).unwrap();
+        page.move_by(Movement::PreviousCharacter, false).unwrap();
+        assert_eq!(page.place(), (0, STOP));
+    }
+}
+
+#[test]
+fn ぶら下がった字の後ろから行頭と行末と上下に動ける() {
+    for vertical in [true, false] {
+        let mut page = hanging(vertical);
+        page.put_caret(0, AFTER_STOP);
+        // 行末は、ぶら下がった字の後ろ。行頭は、行の最初の字の前
+        page.move_by(Movement::LineStart, false).unwrap();
+        assert_eq!(page.place(), (0, 0));
+        page.move_by(Movement::LineEnd, false).unwrap();
+        assert_eq!(page.place(), (0, AFTER_STOP));
+        assert_eq!(page.caret().unwrap().line, 0);
+        // 下の行へ行って戻ると、同じ位置に戻る。枠の外の位置からも、下の行の終わりに入る
+        page.move_by(Movement::NextLine, false).unwrap();
+        let down = page.caret().unwrap();
+        assert_eq!(down.line, 1);
+        assert_eq!(page.place().1, AFTER_STOP + "かきくけこ。".len());
+        page.move_by(Movement::PreviousLine, false).unwrap();
+        assert_eq!(page.place(), (0, AFTER_STOP));
+    }
+}
+
+#[test]
+fn ぶら下がった字の後ろで打つと消せる() {
+    for vertical in [true, false] {
+        let mut page = hanging(vertical);
+        page.put_caret(0, AFTER_STOP);
+        page.write("ん");
+        assert_eq!(page.body(), "あいうえお。んかきくけこ。さしすせそ");
+        // 前向きに消すと、打った字が消える
+        page.put_caret(0, AFTER_STOP);
+        page.erase(true);
+        assert_eq!(page.body(), "あいうえお。かきくけこ。さしすせそ");
+        // 後ろ向きに消すと、ぶら下がった字そのものが消えて、次の字が前の行へ上がる
+        page.erase(false);
+        assert_eq!(page.body(), "あいうえおかきくけこ。さしすせそ");
+        let layout = page.layout(0).unwrap();
+        assert_eq!(layout.line_count(), 3);
+    }
+}
+
+#[test]
+fn ぶら下がった字は選択の帯と押した位置が合う() {
+    for vertical in [true, false] {
+        let mut page = hanging(vertical);
+        let layout = page.layout(0).unwrap();
+        // 句点だけを選ぶと、枠の外の1文字分の帯になる
+        let bands = layout.selection(STOP..AFTER_STOP);
+        assert_eq!(bands.len(), 1);
+        assert_eq!(
+            (bands[0].line, bands[0].start, bands[0].end),
+            (0, 100., 120.)
+        );
+        // 行の終わりまでの選択にも、句点が入る
+        let bands = layout.selection(0..AFTER_STOP);
+        assert_eq!(bands.iter().map(|span| span.end).fold(0., f32::max), 120.);
+        // 句点の前半を押すと句点の前、後半と、その先の余白を押すと後ろに入る
+        for (inline, byte) in [(105., STOP), (115., AFTER_STOP), (150., AFTER_STOP)] {
+            page.click(10., inline, false).unwrap();
+            assert_eq!(page.place(), (0, byte), "縦書き {vertical}　{inline}");
+        }
+        // 押した後ろにカーソルを置くと、1行目の終わりにある
+        let caret = page.caret().unwrap();
+        assert_eq!((caret.line, caret.start), (0, 120.));
+        // 選択を伸ばす
+        page.click(10., 20., false).unwrap();
+        page.click(10., 150., true).unwrap();
+        assert_eq!(
+            page.selection(),
+            page.at(0, "あ".len())..page.at(0, AFTER_STOP)
+        );
+    }
+}

@@ -69,6 +69,7 @@ fn lines(content: &Content, vertical: bool, columns: f32) -> Vec<String> {
 ///
 /// 広げてよいのは、1か所につき、和文の字どうしで文字の半分まで、欧文や約物の隣で4分の3まで。
 /// 行の終わりの半角の空白は、欧文の組版の決まりで幅に数えないので、枠の外に出てよい。
+/// 行の終わりの「、」「。」は、1文字分まで枠の外にぶら下げてよい（#112）。
 #[track_caller]
 fn check(content: &Content, vertical: bool, columns: f32) {
     let text = &*content.text;
@@ -77,8 +78,10 @@ fn check(content: &Content, vertical: bool, columns: f32) {
     let name = || format!("{text:?}　縦書き {vertical}　1行 {columns}字");
     for cell in &cells {
         let blank = cell.end - cell.start < 0.1 || text[cell.byte..].starts_with(' ');
+        let hung =
+            text[cell.byte..].starts_with(['、', '。']) && cell.end <= SIZE * (columns + 1.) + 0.1;
         assert!(
-            blank || cell.end <= SIZE * columns + 0.1,
+            blank || hung || cell.end <= SIZE * columns + 0.1,
             "{}：{}行目の {} バイト目が {} まで出る",
             name(),
             cell.line,
@@ -215,14 +218,16 @@ fn でたらめに混ぜた並びも枠に収める() {
 fn 手前の行はゆるめて折った分で埋める() {
     for vertical in [true, false] {
         let after = |text: &str| lines(&parse(text)[0], vertical, 10.);
+        // 行をそろえないので、手前の行を埋めるために決まりをゆるめることはしない。
+        // 割れない並びが1行に入らないときだけ、その並びの中で折る（#112）
         assert_eq!(
             after("ああああっっっっっっっっっっっっ"),
-            ["ああああっっっっっっ", "っっっっっっ"]
+            ["あああ", "あっっっっっっっっっ", "っっっ"]
         );
-        // 「っ」の前では、ふつうの文でも、手前の行が広がりすぎるなら折る
+        // 「っ」の前で折らなくても1行に入るなら、「っ」の前では折らない
         assert_eq!(
             after("ああああああっっっっっ"),
-            ["ああああああっっっっ", "っ"]
+            ["あああああ", "あっっっっっ"]
         );
         // 1行に入る英単語は割らない。手前の行は、間を広げずに短く残す
         assert_eq!(

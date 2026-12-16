@@ -1552,6 +1552,68 @@ await check('20万字・スマホ：キーボードの出し入れが重くな�
   return `出し入れの1回 ${notes.join('、')}`
 }, PHONE)
 
+/** 画面の `box` の中で、地の色と違う点の数。 */
+const inked = async (screen, box) => {
+  const picture = await screen.page.screenshot({ clip: box })
+  return screen.page.evaluate(async (base64) => {
+    const bytes = Uint8Array.from(atob(base64), (letter) => letter.charCodeAt(0))
+    const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }))
+    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height)
+    const context = canvas.getContext('2d')
+    context.drawImage(bitmap, 0, 0)
+    const { data } = context.getImageData(0, 0, bitmap.width, bitmap.height)
+    let count = 0
+    for (let i = 4; i < data.length; i += 4)
+      if (Math.abs(data[i] - data[0]) + Math.abs(data[i + 1] - data[1]) + Math.abs(data[i + 2] - data[2]) > 90) count++
+    return count
+  }, picture.toString('base64'))
+}
+
+for (const vertical of [true, false]) {
+  const name = vertical ? '縦書き' : '横書き'
+  await check(`スマホ・${name}：行の終わりの句点が枠の外にぶら下がり、字もカーソルも画面の中にある`, async ({ context, open }) => {
+    const notes = []
+    for (const size of [16, 18, 21]) {
+      const init = `localStorage.setItem('fuminel-size', '${size}'); ${vertical ? '' : `(${horizontal})()`}`
+      const screen = await open(init)
+      const rewrite = async (text) => {
+        await screen.press('Control+a')
+        await screen.paste(text)
+        await screen.press('Control+Home', 'End')
+        return screen.probe()
+      }
+      // 1行に入る字数
+      const columns = (await rewrite('あ'.repeat(80))).head
+      assert.ok(columns > 8 && columns < 40, `1行が ${columns}字`)
+      // 字数ちょうどで、次の字は次の行。行の終わりの次の1文字分は、何も描かれていない
+      const edge = await rewrite(`${'あ'.repeat(columns)}いう`)
+      assert.equal(edge.head, columns)
+      const { width, height } = PHONE.viewport
+      const box = vertical
+        ? { x: edge.caretX - size, y: edge.caretY + 2, width: size * 2, height: size - 4 }
+        : { x: edge.caretX + 2, y: edge.caretY - size, width: size - 4, height: size * 2 }
+      assert.ok(box.x >= 0 && box.y >= 0 && box.x + box.width <= width && box.y + box.height <= height, `${size}px：余白が画面の外 ${JSON.stringify(box)}`)
+      const blank = await inked(screen, box)
+      assert.equal(blank, 0, `${size}px：行の外に何かある ${blank}`)
+      // 字数ちょうどの次の句点は、同じ行に残り、次の行の頭に来ない
+      const hung = await rewrite(`${'あ'.repeat(columns)}。いう`)
+      assert.equal(hung.head, columns + 1, `${size}px：句点が次の行へ送られた`)
+      // 句点の字形が、行の外の余白に描かれ、その後ろのカーソルも画面の中にある
+      const ink = await inked(screen, box)
+      assert.ok(ink > 4, `${size}px：ぶら下げた句点の点が ${ink}`)
+      assert.ok(hung.caretX > size && hung.caretX < width - 2, `${size}px：カーソルの x が ${hung.caretX}`)
+      assert.ok(hung.caretY > size && hung.caretY < height - 2, `${size}px：カーソルの y が ${hung.caretY}`)
+      // 打つと、ぶら下がった句点の後ろに入る
+      await screen.commit('ん')
+      assert.equal(await screen.text(), `${'あ'.repeat(columns)}。んいう`)
+      assert.deepEqual(screen.errors, [])
+      notes.push(`${size}px ${columns}字`)
+      await screen.page.close()
+    }
+    return notes.join('、')
+  }, PHONE)
+}
+
 await check('20万字：打鍵とスクロールが速く、開き直しても残る', async ({ open }) => {
   const screen = await open()
   const long = longText()

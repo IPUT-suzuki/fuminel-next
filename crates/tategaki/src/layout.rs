@@ -2,9 +2,10 @@ use std::{collections::HashMap, ops::Range};
 
 use icu_segmenter::GraphemeClusterSegmenter;
 use jlreq::{
-    Affinity, DocumentBuilder, FontLibrary, GlyphTransform, LayoutEngine, LayoutError,
+    Affinity, Alignment, DocumentBuilder, FontLibrary, GlyphTransform, LayoutEngine, LayoutError,
     LayoutOptions, MetricsFrame, OpenTypeFeature, OpenTypeTag, Point, ResourceLimits, SpanStyle,
-    TextLayout, WritingMode,
+    Style, TextLayout, WritingMode,
+    style::{HangingPunctuation, PunctuationSpacing},
 };
 use model::{Content, MarkKind};
 
@@ -483,8 +484,16 @@ fn options(metrics: Metrics) -> Result<LayoutOptions, LayoutError> {
         } else {
             WritingMode::HorizontalTb
         })
-        // jlreq は約物の後ろの空きを別に足すので、約物そのものは半角の幅で受け取る
-        .with_feature(feature(if metrics.vertical { "vhal" } else { "halt" }, 1)?)
+        // 行はそろえない。半端は行の終わりに残し、入りきらない「、」「。」は枠の外に出す（#112）
+        .with_alignment(Alignment::Start)
+        // 約物も、書体の1文字分の幅のまま置く。空きを足したり詰めたりしない
+        .with_style(
+            Style::builder()
+                .hanging_punctuation(HangingPunctuation::Hanging)
+                .punctuation_spacing(PunctuationSpacing::Fixed)
+                .build()
+                .expect("矛盾しない組み合わせ"),
+        )
         // 和文は字の間をそろえて組む。横書きの欧文だけ、`compose` で字詰めを戻す
         .with_feature(feature("kern", u32::from(metrics.vertical))?)
         // 決まりどおりに折ると枠に収まらない並びは、決まりをゆるめて折る（#83）
