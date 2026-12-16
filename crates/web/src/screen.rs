@@ -602,6 +602,9 @@ impl Screen {
         let button = ui::button("title", window, cx)
             .flex_shrink(1.)
             .min_w_0()
+            // 題名が1字でも、指で押せる幅にする。字は左に寄せたまま
+            .min_w(px(44.))
+            .justify_start()
             .px(px(8.));
         ui::hinted(button, "題名を直す", fingers(window))
             .on_click(cx.listener(|screen, _, window, cx| screen.edit_title(window, cx)))

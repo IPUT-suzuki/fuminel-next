@@ -584,6 +584,14 @@ export const checkMisuse = async ({ check, server }) => {
         ['とても長い文', '長'.repeat(3000), '長'.repeat(3000)],
       ]
       const body = await screen.text()
+      // 題名が1字でも、ボタンは幅が44ピクセル以上ある（左の端から8ピクセルあと、44ピクセルの右の端を押す。#184）
+      await edit('一')
+      await confirm()
+      assert.equal((await screen.probe()).title, '一')
+      await tap(50, 24)
+      await calm(screen)
+      assert.equal((await screen.probe()).titleField, '一', '題名が1字のとき、ボタンの右の端が押せない')
+      await confirm()
       for (const [name, text, expected] of cases) {
         await edit(text)
         await confirm()
