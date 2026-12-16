@@ -217,3 +217,36 @@ fn 折り返した行の先頭の文字を見せるとその行が見える() {
 fn layout_hit(page: &mut Page, line: usize) -> usize {
     page.layout(0).unwrap().hit(line, 0.).0
 }
+
+#[test]
+fn 終わりに着いたあとに送っても位置は動かない() {
+    let mut page = novel(60);
+    page.layout(0).unwrap();
+    let mut seen = Vec::new();
+    for _ in 0..6 {
+        page.scroll_by(5000.).unwrap();
+        seen.push(page.scroll_top());
+    }
+    assert!(
+        seen.windows(2).skip(1).all(|pair| pair[0] == pair[1]),
+        "終わりで位置がゆれた：{seen:?}"
+    );
+    page.scroll_by(-1e6).unwrap();
+    assert_eq!(page.scroll_top(), (0, 0.));
+    page.scroll_by(-100.).unwrap();
+    assert_eq!(page.scroll_top(), (0, 0.));
+}
+
+#[test]
+fn 最後が空の段落でも終わりで位置は動かない() {
+    let mut page = page("　吾輩は猫である。\n　名前はまだ無い。\n");
+    let mut seen = Vec::new();
+    for delta in [5000., 16., 38., 37., 1., 100.] {
+        page.scroll_by(delta).unwrap();
+        seen.push(page.scroll_top());
+    }
+    assert!(
+        seen.windows(2).all(|pair| pair[0] == pair[1]),
+        "終わりで位置がゆれた：{seen:?}"
+    );
+}

@@ -1151,6 +1151,12 @@ impl Editor {
         Ok(self.layout_to(paragraph, Goal::Line(line))?.line_count() as f32 * pitch)
     }
 
+    /// 面の先頭の位置。段落の番号と、その段落の頭からの送り。
+    /// 送っても動かなかった（始めか終わりに着いている）ことを、前後で比べて知るのに使う。
+    pub fn scroll_top(&self) -> (usize, f32) {
+        self.top
+    }
+
     pub fn scroll_by(&mut self, delta: f32) -> Result<(), LayoutError> {
         let (mut paragraph, mut offset) = (self.top.0, self.top.1 + delta);
         while offset < 0. && paragraph > 0 {
@@ -1160,11 +1166,12 @@ impl Editor {
         let last = self.layouts.len() - 1;
         loop {
             let extent = self.extent_through(paragraph, offset + self.metrics().line_pitch)?;
-            if offset < extent {
+            if paragraph == last {
+                // 終わりは、最後の行の頭まで。その手前なら、そのまま
+                offset = offset.min(extent - self.metrics().line_pitch);
                 break;
             }
-            if paragraph == last {
-                offset = extent - self.metrics().line_pitch;
+            if offset < extent {
                 break;
             }
             offset -= extent;

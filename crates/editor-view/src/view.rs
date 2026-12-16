@@ -1006,6 +1006,7 @@ impl EditorView {
             (true, ScrollSource::Pointer) => x - y,
         };
         // 分けているときは、指を置いた側の動きにする。左は縮めた分だけ多く送り、右は縦にも動かす
+        let landed = self.glide.is_some();
         self.land();
         let left = self.in_pull(event.position);
         let scale = self.pull.filter(|_| left).map_or(1., |pull| pull.scale());
@@ -1013,15 +1014,20 @@ impl EditorView {
         let slid = !left && event.source == ScrollSource::Touch && self.slide(-y);
         if block != 0. || slid {
             self.close_menu(window, cx);
-            self.tools.bare = false;
+            let bare = std::mem::take(&mut self.tools.bare);
             let started = Instant::now();
+            let before = self.editor.scroll_top();
             if block != 0. {
                 report(self.editor.scroll_by(block));
             }
             self.scrolling += milliseconds(started);
-            self.keep_busy(cx);
-            window.invalidate_character_coordinates();
-            cx.notify();
+            // 始めか終わりに着いていて動かなかったときは、描き直さない。描き直すと、指の勢いが
+            // 動かない面に渡され続けて、次の1回の押しが、見えない勢いを止めるだけで終わる（#174、#187）
+            if slid || self.editor.scroll_top() != before || bare || landed {
+                self.keep_busy(cx);
+                window.invalidate_character_coordinates();
+                cx.notify();
+            }
         }
     }
 
