@@ -632,6 +632,10 @@ impl EditorView {
         cx: &mut Context<Self>,
     ) {
         window.focus(&self.focus, cx);
+        if self.can_type() {
+            // 面を送ると止まるので、押すたびに頼む。iPhone では、指を離した処理の中で頼まないと出ない
+            window.request_virtual_keyboard();
+        }
         self.confirm(window, cx);
         match event.click_count {
             2 => {
@@ -734,6 +738,10 @@ impl EditorView {
         let Some(page) = self.page else {
             return;
         };
+        if event.source == ScrollSource::Touch {
+            // 送りの勢いを指で止めただけのときに、押したとみなしてキーボードを出さない
+            window.prevent_default();
+        }
         let delta = event.delta.pixel_delta(px(page.pitch()));
         let (x, y) = (f32::from(delta.x), f32::from(delta.y));
         let block = match (page.vertical, event.source) {

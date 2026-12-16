@@ -1141,6 +1141,74 @@ await check('スマホ：押して書く所を決め、長押しで単語を選�
   assert.deepEqual(screen.errors, [])
 }, { viewport: { width: 390, height: 720 }, hasTouch: true, isMobile: true })
 
+const PHONE = { viewport: { width: 390, height: 720 }, hasTouch: true, isMobile: true }
+const touching = (screen) => (type, ...points) =>
+  screen.cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y]) => ({ x, y })) })
+const tap = async (screen, x, y) => {
+  const touch = touching(screen)
+  await touch('touchStart', [x, y])
+  await touch('touchEnd')
+  await screen.settle()
+}
+/** 見えない入力欄が、キーボードを出す状態で選ばれているか。 */
+const asksKeyboard = (screen) =>
+  screen.page.evaluate(() => {
+    const field = document.activeElement
+    return field.tagName === 'TEXTAREA' && field.inputMode === 'text'
+  })
+
+await check('スマホ：本文を押すと、いつもキーボードを出す', async ({ open }) => {
+  const screen = await open()
+  await screen.paste(SAMPLE)
+  await screen.press('Control+Home')
+  const { caretX, caretY } = await screen.probe()
+  const places = { 字の上: [caretX, caretY + 60], 行の後ろの余白: [caretX, 690], 本文の後ろの余白: [30, 400] }
+  for (const [name, [x, y]] of Object.entries(places)) {
+    // 押す前の状態に戻す。キーボードを閉じると、次に指を置いたときに止まる
+    await touching(screen)('touchStart', [200, 400])
+    assert.equal(await asksKeyboard(screen), false, `${name}：指を置いただけで出た`)
+    await touching(screen)('touchCancel')
+    await tap(screen, x, y)
+    assert.ok(await asksKeyboard(screen), `${name}：出ない`)
+  }
+  for (let i = 0; i < 4; i++) {
+    await tap(screen, caretX, caretY + 60)
+    assert.ok(await asksKeyboard(screen), `続けて${i + 1}回押した：出ない`)
+  }
+  await screen.commit('字')
+  assert.ok((await screen.text()).includes('字'))
+  assert.deepEqual(screen.errors, [])
+}, PHONE)
+
+await check('スマホ：なぞって送ったときと、読むだけのときは、キーボードを出さない', async ({ open }) => {
+  const first = await open()
+  await first.paste(Array(20).fill(SAMPLE).join('\n'))
+  await first.press('Control+Home')
+  const touch = touching(first)
+  const swipe = async () => {
+    await touch('touchStart', [60, 400])
+    for (let x = 60; x <= 300; x += 30) await touch('touchMove', [x, 400])
+    await touch('touchEnd')
+  }
+  await swipe()
+  assert.equal(await asksKeyboard(first), false, '送ったら出た')
+  // 勢いで送られている途中に指を置いて、止める
+  await swipe()
+  const { paints } = await first.probe()
+  await wait(60)
+  assert.ok((await first.probe()).paints > paints, '勢いで送られていない')
+  await tap(first, 200, 400)
+  assert.equal(await asksKeyboard(first), false, '止めたら出た')
+  assert.equal((await first.probe()).head, 0)
+  await first.saved()
+
+  const second = await open()
+  await second.until((now) => now.mode === 'ReadOnly')
+  await tap(second, 200, 400)
+  assert.equal(await asksKeyboard(second), false, '読むだけなのに出た')
+  assert.deepEqual([...first.errors, ...second.errors], [])
+}, PHONE)
+
 await check('スマホ：スクロールバーを指でつかんで動かせる', async ({ open }) => {
   const screen = await open()
   await screen.paste(Array(60).fill(SAMPLE).join('\n'))
