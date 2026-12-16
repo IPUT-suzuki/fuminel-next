@@ -7,9 +7,9 @@ use editor_view::{EditorEvent, EditorView, Mode};
 use fonts::Fonts;
 use gpui::{
     AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FontWeight,
-    InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, ParentElement as _, Pixels,
-    Render, SharedString, Styled as _, Subscription, Task, Window, actions, div,
-    prelude::FluentBuilder as _, px,
+    InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, MouseButton,
+    ParentElement as _, Pixels, Render, SharedString, Styled as _, Subscription, Task, Window,
+    actions, div, prelude::FluentBuilder as _, px,
 };
 use js_sys::Function;
 use platform_web::Closing;
@@ -701,6 +701,8 @@ impl Screen {
     fn render_view_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let color = ui::palette(cx).text;
         let trigger = ui::button("view", window, cx)
+            // 開いているときに押すと、メニューが閉じて本文に焦点が戻る。そのあとで、このボタンが焦点を取り返さないようにする
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .child(Icon::View.draw(color))
             .child("表示");
         let screen = cx.weak_entity();

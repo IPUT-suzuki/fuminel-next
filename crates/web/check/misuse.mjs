@@ -382,10 +382,44 @@ export const checkMisuse = async ({ check, server }) => {
       await tap(...item(env, '中'))
       await calm(screen)
       assert.deepEqual([(await screen.probe()).vertical, (await screen.probe()).size], [env.vertical, 18])
-      // 「表示」で閉じると、本文を押すまで打てない（#181）ので、外を押して閉じる
+      // どの閉じ方でも、閉じたらすぐ打った文字が本文に入る（#181）
       await tap(...BLANK)
       assert.equal(await menuOpen(screen, env, true), false)
-      await ordinary(screen, env, '')
+      const typed = async (way) => {
+        await screen.settle()
+        assert.equal(await menuOpen(screen, env), false, `${way}：閉じない`)
+        const before = await screen.text()
+        const { start, end } = await screen.probe()
+        if (env.phone) await screen.commit(LINE)
+        else await screen.page.keyboard.type(LINE)
+        assert.equal(await screen.text(), before.slice(0, start) + LINE + before.slice(end), `${way}：閉じてすぐ打った文字が入らない`)
+        // 閉じているメニューの絵と見比べられるよう、本文を空に戻す
+        await screen.press('Control+a', 'Backspace')
+        await calm(screen)
+      }
+      const open = async () => {
+        await tap(...env.view)
+        await calm(screen)
+        assert.equal(await menuOpen(screen, env), true, '開かない')
+      }
+      await open()
+      await tap(...env.view)
+      await typed('「表示」で閉じる')
+      await open()
+      await tap(...item(env, '中'))
+      await calm(screen)
+      assert.equal(await menuOpen(screen, env), true, '項目を選ぶと閉じた')
+      await tap(...env.view)
+      await typed('項目を選んでから「表示」で閉じる')
+      if (!env.phone) {
+        await open()
+        await screen.press('Escape')
+        await typed('Esc で閉じる')
+      }
+      await open()
+      await tap(...BLANK)
+      await typed('外を押して閉じる')
+      await ordinary(screen, env)
     }
 
     const tools = async (screen) => {
@@ -613,6 +647,11 @@ export const checkMisuse = async ({ check, server }) => {
               // パソコンの保存。変換の途中の文字も、続けて打てる
               '保存（Ctrl+S）を続けて押す': async () => screen.press('Control+s', 'Control+s', 'Control+s'),
             }),
+        '表示を開いて、「表示」で閉じる': async () => {
+          await tap(...env.view)
+          await calm(screen)
+          await tap(...env.view)
+        },
         本文を押す: async () => {
           await screen.commit(word)
           await tap(...BLANK)
