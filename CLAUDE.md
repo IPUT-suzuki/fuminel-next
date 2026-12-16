@@ -17,6 +17,7 @@
 | Web 版を作る | `./crates/web/build.sh`（`dist/` に出る） |
 | 画面をブラウザで確かめる | `cd crates/web/check && pnpm install && pnpm run check`（先に `build.sh`。写真は `pnpm run photo <フォルダ>`、時間は `pnpm run bench`） |
 | 暗号と同期の速さを測る（Chromium の Worker） | `./spikes/crypto-bench/build.sh && cd spikes/crypto-bench && pnpm install && pnpm run bench`（`wasm-opt` は `node wasm-opt.mjs`） |
+| 1つの操作を、パソコンとスマホ、縦書きと横書きで動かす | `node .claude/skills/verify/drive.mjs <台本> <写真のフォルダ>`（先に `build.sh`。書き方は `verify` skill） |
 | 保存をブラウザで確かめる | `cd crates/platform-web/check && ./build.sh && pnpm install && pnpm run check`（強制終了は `pnpm run kill 100`、時間は `pnpm run time`） |
 
 要るもの：Rust（版は `rust-toolchain.toml`）、`wasm-bindgen-cli`（`Cargo.lock` の `wasm-bindgen` と同じ版）。
@@ -45,5 +46,6 @@
 - 1つのリポジトリにまとめ、部品は crate で分ける。リポジトリを分けるのは、外部のライブラリを直した写しだけ（理由は #1）
 - 直した写しは `IPUT-suzuki/fuminel-gpui` と `IPUT-suzuki/fuminel-jlreq`。どちらも作業は `fuminel` ブランチで行い、ここからは commit を固定して参照する。本家の変更を取り込みやすいよう、直すのは要る所だけにする
 - 中核の crate から gpui を使わない
+- 画面・入力・送り・組版・保存を変えたら、commit の前に `verify` skill で動かして確かめる。試験の作り方は `.claude/rules/tests.md`（#160）
 - 読み上げ（アクセシビリティ）への対応は、今回の再構築では考えない（2026-12-15 オーナー決定）
 - 弱点や不具合が見つかったら、その場で直さないものも issue に起票する（2026-12-15 オーナー決定）
