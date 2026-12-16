@@ -472,6 +472,24 @@ const tool = async (screen, index) => {
   return screen.probe()
 }
 
+await check('選んだ文を、同じ字で始まる文に置き換えても、頭の字が消えない', async ({ open }) => {
+  const screen = await open()
+  await screen.paste('わがはい')
+  const put = async (keys, selected, text) => {
+    await screen.press(...keys)
+    // 見えない入力欄にも選択が写ってから入れる。写る前だと、この不具合は出ない
+    await screen.page.waitForFunction((selected) => {
+      const { value, selectionStart, selectionEnd } = document.querySelector('textarea')
+      return value.slice(selectionStart, selectionEnd) === selected
+    }, selected)
+    await screen.commit(text)
+    return screen.text()
+  }
+  assert.equal(await put(['Control+Home', 'ArrowDown', 'Shift+ArrowDown', 'Shift+ArrowDown'], 'がは', 'がき'), 'わがきい')
+  assert.equal(await put(['Control+a'], 'わがきい', 'われ'), 'われ')
+  assert.deepEqual(screen.errors, [])
+})
+
 await check('ルビと傍点を付け、直し、外せる。元に戻せて、開き直しても残る', async ({ open }) => {
   const screen = await open()
   await sample(screen, 1)
