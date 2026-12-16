@@ -3,10 +3,10 @@ name = "crypto-bench"
 version.workspace = true
 edition.workspace = true
 publish.workspace = true
-description = "暗号の部品を、ブラウザ（wasm）で測る試作（捨てる前提）"
+description = "暗号と同期の速さを、ブラウザの裏の処理（Worker）と実機で測る試作（捨てる前提）"
 
 [lib]
-crate-type = ["cdylib"]
+crate-type = ["cdylib", "rlib"]
 
 # wasm の大きさを、部品ごとに測るための切り替え。ふだんは全部入り
 [features]
@@ -16,8 +16,12 @@ kem = []
 dsa = []
 recovery = []
 
-[target.'cfg(target_family = "wasm")'.dependencies]
+[dependencies]
 crypto = { path = "../../crates/crypto" }
+model = { path = "../../crates/model" }
+sync = { path = "../../crates/sync" }
+
+[target.'cfg(target_family = "wasm")'.dependencies]
 wasm-bindgen = "0.2"
 
 [lints]

@@ -313,10 +313,18 @@ impl Screen {
         &mut self,
         _: &Entity<EditorView>,
         event: &EditorEvent,
-        _: &mut Window,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         match event {
+            // 別のタブが書いている間は、替えても書けない
+            EditorEvent::WriteHere if self.editor.read(cx).mode() == Mode::ReadOnly => {}
+            EditorEvent::WriteHere => {
+                // 押した所にカーソルを置いてある。向きを替えて組み直す時間が入っても、
+                // 指を離した処理の中で頼まないと、iPhone ではキーボードが出ない
+                self.change_settings(|settings| settings.vertical = false, window, cx);
+                window.request_virtual_keyboard();
+            }
             EditorEvent::Edited => {
                 self.settle(cx);
                 cx.notify();
@@ -374,15 +382,24 @@ impl Screen {
         window.focus(&focus, cx);
     }
 
-    fn change_settings(&mut self, change: impl FnOnce(&mut Settings), cx: &mut Context<Self>) {
+    fn change_settings(
+        &mut self,
+        change: impl FnOnce(&mut Settings),
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         change(&mut self.settings);
         self.settings.save();
         if ui::palette(cx).dark != self.settings.dark {
             ui::set_dark(self.settings.dark, cx);
         }
         let style = self.settings.style();
-        self.editor
-            .update(cx, |editor, cx| editor.set_style(style, cx));
+        let reading = self.settings.reading();
+        self.editor.update(cx, |editor, cx| {
+            // 向きを替える前に、見ている所を決める
+            editor.set_reading(reading, window, cx);
+            editor.set_style(style, cx);
+        });
         cx.notify();
     }
 
@@ -615,6 +632,18 @@ impl Screen {
             }))
             .child(Icon::Redo.draw(colors.text))
             .when(wide, |this| this.child("やり直す"));
+        let reading = self.settings.reading();
+        let write = ui::button("write", window, cx)
+            .on_click(cx.listener(|screen, _, window, cx| {
+                // 見ていた所のまま横書きに戻る。キーボードは出さない
+                screen.change_settings(|settings| settings.vertical = false, window, cx);
+                screen.focus_editor(window, cx);
+                // 書けるようになると、ブラウザがキーボードを出そうとする。押した字の所から書くときだけ出す
+                cx.on_next_frame(window, |_, window, cx| {
+                    cx.on_next_frame(window, |_, window, _| window.dismiss_virtual_keyboard());
+                });
+            }))
+            .child("書く");
         div()
             .flex_none()
             .h(px(48.))
@@ -646,7 +675,8 @@ impl Screen {
                         )
                     }),
             )
-            .when(roomy, |this| this.child(undo).child(redo))
+            .when(roomy && !reading, |this| this.child(undo).child(redo))
+            .when(roomy && reading, |this| this.child(write))
             .child(self.render_view_menu(window, cx))
     }
 
@@ -677,15 +707,20 @@ impl Screen {
             .content(move |_, window, cx| {
                 let choose = |change: fn(&mut Settings, u8)| {
                     let screen = screen.clone();
-                    move |value: u8, _: &mut Window, cx: &mut App| {
+                    move |value: u8, window: &mut Window, cx: &mut App| {
                         let _ = screen.update(cx, |screen, cx| {
-                            screen.change_settings(|settings| change(settings, value), cx);
+                            screen.change_settings(|settings| change(settings, value), window, cx);
                         });
                     }
                 };
+                let (label, choices) = if settings.phone {
+                    ("見え方", [(0, "横書きで書く"), (1, "縦書きで読む")])
+                } else {
+                    ("書く向き", [(1, "縦書き"), (0, "横書き")])
+                };
                 let direction = ui::segments(
                     "direction",
-                    &[(1, "縦書き"), (0, "横書き")],
+                    &choices,
                     u8::from(settings.vertical),
                     choose(|settings, value| settings.vertical = value == 1),
                     window,
@@ -718,7 +753,7 @@ impl Screen {
                     .flex()
                     .flex_col()
                     .gap(px(12.))
-                    .child(group("書く向き", direction.into_any_element()))
+                    .child(group(label, direction.into_any_element()))
                     .child(group("文字の大きさ", size.into_any_element()))
                     .child(group("明るさ", theme.into_any_element()))
             })
@@ -885,6 +920,8 @@ impl Screen {
         set("titleField", field.into());
         set("count", (editor.character_count() as f64).into());
         set("vertical", self.settings.vertical.into());
+        set("phone", self.settings.phone.into());
+        set("reading", self.editor.read(cx).is_reading().into());
         set("size", self.settings.size.into());
         set("dark", self.settings.dark.into());
         let toast = self.toast.as_ref().map(|(text, _)| text.to_string());
@@ -941,7 +978,17 @@ impl Render for Screen {
             .on_action(cx.listener(|screen, _: &Save, _, _| screen.book.save_now()))
             .child(self.render_bar(window, cx))
             .children(self.render_notice(window, cx))
-            .child(div().flex_1().min_h_0().child(self.editor.clone()))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.editor.clone())
+                    // 読む画面でメニューの外を押したときは、メニューを閉じるだけにし、書く画面に替えない
+                    .when(self.menu_open && self.settings.reading(), |this| {
+                        this.child(div().absolute().inset_0().occlude())
+                    }),
+            )
             .when_some(toast, |this, text| {
                 this.child(
                     div()
