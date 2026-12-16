@@ -4,6 +4,7 @@
 mod book;
 mod check;
 mod messages;
+mod rescue;
 mod screen;
 mod settings;
 

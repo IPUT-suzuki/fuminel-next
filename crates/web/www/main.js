@@ -9,16 +9,61 @@ find('loading').onmousedown = (event) => event.preventDefault()
 let started = false
 let stopped = false
 
+const query = new URLSearchParams(location.search)
+// ?rescue のときは、本文を描く部品を動かさず、保存した文章を取り出す画面だけを出す（#79）
+const rescuing = query.has('rescue')
+
+// 同じ作品が続けて止まったかを見るための記録。使えないブラウザでは、いつも続けて止まったことにする（出しすぎても害が無い）
+const STOPPED = 'fuminel-stopped'
+const AGAIN = 10 * 60 * 1000
+/** 作品の名前。決め方は Rust の側（`book.rs`）と同じ：英小文字と数字だけの64字まで、ほかは `work` */
+const workName = () => {
+  const asked = query.get('work')
+  return asked !== null && /^[a-z0-9]{1,64}$/.test(asked) ? asked : 'work'
+}
+/** 今止まったことを記録し、同じ作品が10分以内にも止まっていたかを返す。 */
+const stoppedAgain = () => {
+  try {
+    const work = workName()
+    const now = Date.now()
+    let before = null
+    try {
+      before = JSON.parse(localStorage.getItem(STOPPED))
+    } catch {
+      // 壊れた記録は、無いものとして扱う
+    }
+    localStorage.setItem(STOPPED, JSON.stringify({ work, at: now }))
+    return before?.work === work && Math.abs(now - before.at) <= AGAIN
+  } catch {
+    return true
+  }
+}
+
 // Rust の側は、止まると何も描けなくなる。気づいて知らせるのは、こちらで行う。
 const watch = (error) => {
   if (stopped || !(error instanceof WebAssembly.RuntimeError || error instanceof RangeError)) return
   stopped = true
   find('loading')?.remove()
+  // 取り出す画面が止まったときは、記録も、取り出しの案内も出さない。開き直すだけにする
+  if (!rescuing && stoppedAgain()) {
+    find('stopped-title').textContent = '画面がまた止まりました'
+    find('stopped-text').textContent =
+      '開き直しても止まるときは、書いた文章を取り出せます。文章は、最後に保存した所まで、この端末に残っています。'
+    const take = find('take-out')
+    take.hidden = false
+    take.onclick = () => {
+      location.href = `${location.pathname}${location.search ? `${location.search}&rescue` : '?rescue'}${location.hash}`
+    }
+  }
   find('stopped').hidden = false
   // 入力欄から離れないと、打った文字が消え続ける
   document.activeElement?.blur()
   find('reopen').focus()
 }
+// 止まったあとに、描く側が残していた処理が入力欄へ焦点を移すことがある。窓の外へ移ったら戻す
+addEventListener('focusin', (event) => {
+  if (stopped && !find('stopped').contains(event.target)) find('reopen').focus()
+})
 addEventListener('error', (event) => watch(event.error))
 addEventListener('unhandledrejection', (event) => watch(event.reason))
 
@@ -31,14 +76,14 @@ addEventListener('beforeunload', (event) => {
 // 起動の時間の印（?times で表にする）。数が決まっていて軽いので、いつも付ける
 const mark = (name) => performance.mark(`fuminel:${name}`)
 const core = 'CORE_FONT'
-const query = new URLSearchParams(location.search)
-// ?record のときだけ、画面を作る前から出来事を書き留める
-const record = query.has('record') ? (await import('./record.js')).start() : null
+// ?record のときだけ、画面を作る前から出来事を書き留める。取り出す画面では書き留めない
+const record = query.has('record') && !rescuing ? (await import('./record.js')).start() : null
 // 裏の処理は、同じ版のものを使う。画面を作る前に読めることを確かめておき、版が入れ替わっていたら、
 // 読み込みの失敗として boot.js に開き直させる（#84）。読んだものは、あとの Worker が通信せずに使う
 const worker = new URL('./worker.js', import.meta.url).href
+// 取り出す画面は、本文を描かないので、本文のフォントを読まない
 const [font] = await Promise.all([
-  read(core).then((bytes) => (mark('font'), bytes)),
+  rescuing ? null : read(core).then((bytes) => (mark('font'), bytes)),
   init().then(() => mark('init')),
   ...['./worker.js', './storage-worker.js', './storage-worker_bg.wasm'].map(async (name) => {
     const response = await fetch(new URL(name, import.meta.url))
@@ -46,13 +91,18 @@ const [font] = await Promise.all([
     await response.arrayBuffer()
   }),
 ])
-started = true
-mark('start')
-app.start(font, worker, () => {
-  mark('ready')
-  record?.ready(app)
-  find('loading')?.remove()
-  if (query.has('times')) import('./times.js').then((times) => times.show({ app, core }))
-})
-if (query.has('check')) window.fuminel = app
-if (query.has('viewport')) (await import('./viewport.js')).show(app)
+if (rescuing) {
+  // 画面を作る部品（app.start）は呼ばない。止まった画面が、ここでも止まるのを避けるため
+  ;(await import('./rescue.js')).show(app, worker)
+} else {
+  started = true
+  mark('start')
+  app.start(font, worker, () => {
+    mark('ready')
+    record?.ready(app)
+    find('loading')?.remove()
+    if (query.has('times')) import('./times.js').then((times) => times.show({ app, core }))
+  })
+  if (query.has('check')) window.fuminel = app
+  if (query.has('viewport')) (await import('./viewport.js')).show(app)
+}
