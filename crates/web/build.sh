@@ -4,10 +4,12 @@
 set -euo pipefail
 cd "$(dirname "$0")/../.."
 target="${CARGO_TARGET_DIR:-target}"
-built="$target/wasm32-unknown-unknown/release"
+# PROFILE=fast にすると、LTO をかけずに速く組む（CI の試験用）
+profile="${PROFILE:-release}"
+built="$target/wasm32-unknown-unknown/$profile"
 # 裏の処理は、画面と機能の指定が混ざって大きくならないよう、別に組む
-cargo build --release --locked --target wasm32-unknown-unknown -p web
-cargo build --release --locked --target wasm32-unknown-unknown -p platform-web --bin storage-worker
+cargo build --profile "$profile" --locked --target wasm32-unknown-unknown -p web
+cargo build --profile "$profile" --locked --target wasm32-unknown-unknown -p platform-web --bin storage-worker
 rm -rf dist && mkdir dist
 for name in web storage-worker; do
   wasm-bindgen --target web --no-typescript --out-dir dist "$built/$name.wasm"
