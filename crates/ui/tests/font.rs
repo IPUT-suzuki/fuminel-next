@@ -11,7 +11,10 @@ fn characters(folder: &Path, found: &mut BTreeSet<char>) {
             characters(&path, found);
         } else if path.extension().is_some_and(|extension| extension == "rs") {
             let source = fs::read_to_string(&path).expect("ソースを読める");
-            let shown = source.split("#[cfg(test)]\nmod ").next().unwrap_or_default();
+            let shown = source
+                .split("#[cfg(test)]\nmod ")
+                .next()
+                .unwrap_or_default();
             let code = shown.lines().filter_map(|line| line.split("//").next());
             found.extend(code.flat_map(str::chars).filter(|char| !char.is_ascii()));
         }
