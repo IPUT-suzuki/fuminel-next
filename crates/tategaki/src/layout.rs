@@ -229,7 +229,7 @@ impl Typesetter {
                 metrics,
             });
         }
-        let mut plan = Plan::new(content, metrics.vertical);
+        let mut plan = Plan::new(content, metrics);
         let mut text = self.compose(&plan, self.options.clone());
         if text.is_err() && !plan.constructs.is_empty() {
             // 「fi」のような合字の途中に飾りの境目があると組めない。合字を使わずに組む
@@ -484,6 +484,8 @@ fn options(metrics: Metrics) -> Result<LayoutOptions, LayoutError> {
         .with_feature(feature(if metrics.vertical { "vhal" } else { "halt" }, 1)?)
         // 和文は字の間をそろえて組む。横書きの欧文だけ、`compose` で字詰めを戻す
         .with_feature(feature("kern", u32::from(metrics.vertical))?)
+        // 決まりどおりに折ると枠に収まらない並びは、決まりをゆるめて折る（#83）
+        .with_emergency_breaks(true)
         .with_line_gap(metrics.line_pitch - metrics.font_size)
 }
 
@@ -517,7 +519,8 @@ struct Plan {
 }
 
 impl Plan {
-    fn new(content: &Content, vertical: bool) -> Self {
+    fn new(content: &Content, metrics: Metrics) -> Self {
+        let vertical = metrics.vertical;
         // 「―」も同じダッシュとして組む。バイト数は変わらない
         let mut plan = Self {
             text: content.text.replace('―', "—"),
@@ -548,7 +551,10 @@ impl Plan {
             let range = plan.widen(&mark.range);
             match &mark.kind {
                 MarkKind::Ruby(reading) if !reading.is_empty() => {
-                    plan.add(range, Construct::Ruby(reading.clone()));
+                    let columns = (metrics.line_extent / metrics.font_size) as usize;
+                    for (range, reading) in plan.split_ruby(range, reading, columns.max(1)) {
+                        plan.add(range, Construct::Ruby(reading));
+                    }
                 }
                 MarkKind::Emphasis => plan.emphasis.push(range),
                 MarkKind::Upright if vertical => upright.push(range),
@@ -578,6 +584,38 @@ impl Plan {
         let start = self.boundaries.partition_point(|at| *at <= range.start) - 1;
         let end = self.boundaries.partition_point(|at| *at < range.end);
         self.boundaries[start]..self.boundaries[end]
+    }
+
+    /// 1行に入らない長さのルビを、入る長さに分ける。ふつうの長さなら、そのまま返す。
+    ///
+    /// 1文字だけで1行を超える読みは、分けても入らないので出さない。`columns` は1行の文字数。
+    fn split_ruby(
+        &self,
+        range: Range<usize>,
+        reading: &str,
+        columns: usize,
+    ) -> Vec<(Range<usize>, String)> {
+        let segmenter = GraphemeClusterSegmenter::new();
+        let reading_ends: Vec<_> = segmenter.segment_str(reading).collect();
+        let first = self.boundaries.partition_point(|at| *at < range.start);
+        let last = self.boundaries.partition_point(|at| *at < range.end);
+        let (letters, kana) = (last - first, reading_ends.len() - 1);
+        // ルビの字は本文の半分の大きさ
+        let pieces = letters.div_ceil(columns).max(kana.div_ceil(columns * 2));
+        if pieces > letters {
+            return Vec::new();
+        }
+        (0..pieces)
+            .map(|piece| {
+                let cut = |count: usize| count * piece / pieces..count * (piece + 1) / pieces;
+                let (base, part) = (cut(letters), cut(kana));
+                (
+                    self.boundaries[first + base.start]..self.boundaries[first + base.end],
+                    reading[reading_ends[part.start]..reading_ends[part.end]].to_owned(),
+                )
+            })
+            .filter(|(_, reading)| !reading.is_empty())
+            .collect()
     }
 
     /// 同じ種類で重なるものと、互い違いになるものは組めないので、先にあるほうを残す。
