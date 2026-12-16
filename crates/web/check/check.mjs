@@ -1283,6 +1283,45 @@ await check('開いた作品の名前と題名が、本棚に写る', async ({ c
   assert.deepEqual(screen.errors, [])
 })
 
+await check('本棚は、書けるようになってから開く。開いてすぐ題名を変えて閉じても、次に開くと写る', async ({ context }) => {
+  // 裏の処理を始めたときに、まだ読み込み中の画面が出ていたか
+  const watch = () => {
+    window.started = []
+    window.Worker = class extends Worker {
+      constructor(url, options) {
+        super(url, options)
+        window.started.push([options.name, !!document.getElementById('loading')])
+      }
+    }
+  }
+  const screen = await Screen.open(context, url, watch, '&work=abc123')
+  await screen.page.waitForFunction(() => window.started.length === 2)
+  assert.deepEqual(await screen.page.evaluate(() => window.started), [['work:abc123', true], ['shelf', false]])
+  await screen.page.close()
+
+  // 本棚を開けないまま題名を変えて閉じる
+  const broken = () => {
+    window.Worker = class extends Worker {
+      constructor(url, options) {
+        if (options.name === 'shelf') throw new Error('試験のために開かせない')
+        super(url, options)
+      }
+    }
+  }
+  const first = await Screen.open(context, url, broken, '&work=abc123')
+  await first.page.mouse.click(40, 24)
+  await first.settle()
+  await first.commit('霧笛')
+  await first.press('Enter')
+  await first.saved()
+  await first.page.close()
+  const next = await Screen.open(context, url, undefined, '&work=abc123')
+  const written = async () => Buffer.from(await shelfBytes(next.page)).includes('霧笛')
+  for (let i = 0; i < 100 && !(await written()); i++) await wait(100)
+  assert.ok(await written(), '題名が本棚に写らない')
+  assert.deepEqual([...first.errors, ...next.errors], [])
+})
+
 await check('保存した文章が壊れていたら、新しい作品として始めない', async ({ context, open }) => {
   const first = await open()
   await first.commit('大事な文')

@@ -279,8 +279,9 @@ impl Screen {
         {
             // 描いた画面を見せてから、読み込み中の画面を外す
             cx.on_next_frame(window, move |_, window, cx| {
-                cx.on_next_frame(window, move |_, _, _| {
+                cx.on_next_frame(window, move |screen, _, _| {
                     let _ = ready.call0(&JsValue::NULL);
+                    screen.book.open_shelf();
                 });
                 cx.notify();
             });
