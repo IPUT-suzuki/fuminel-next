@@ -15,14 +15,13 @@ const cases = [
 
 const server = await serve()
 const { context, close } = await launch()
-const { page } = await Screen.open(context, `http://127.0.0.1:${server.address().port}`)
+const { page } = await Screen.open(context, server.url)
 for (const vertical of [true, false]) {
   for (const [name, source] of cases) {
     const times = await page.evaluate(
-      async ([source, vertical]) => {
-        const font = new Uint8Array(await (await fetch('./NotoSerifJP-Regular.otf')).arrayBuffer())
-        window.fuminel.layout_times(font, source, vertical, 20) // ブラウザの最適化が済むまで回す
-        return [...window.fuminel.layout_times(font, source, vertical, 60)]
+      ([source, vertical]) => {
+        window.fuminel.layout_times(source, vertical, 20) // ブラウザの最適化が済むまで回す
+        return [...window.fuminel.layout_times(source, vertical, 60)]
       },
       [source, vertical],
     )

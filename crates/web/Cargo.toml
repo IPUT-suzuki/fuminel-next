@@ -11,6 +11,7 @@ crate-type = ["cdylib"]
 [target.'cfg(target_family = "wasm")'.dependencies]
 app = { path = "../app" }
 editor-view = { path = "../editor-view" }
+fonts = { path = "../fonts" }
 gpui.workspace = true
 gpui_platform.workspace = true
 js-sys = "0.3"

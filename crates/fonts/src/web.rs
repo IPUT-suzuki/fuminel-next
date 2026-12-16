@@ -1,6 +1,9 @@
 use std::{
     borrow::Cow,
-    sync::{Arc, Mutex, PoisonError},
+    sync::{
+        Arc, Mutex, PoisonError,
+        atomic::{AtomicBool, Ordering},
+    },
     time::Duration,
 };
 
@@ -33,6 +36,8 @@ pub struct Fonts {
 struct Outlines {
     parts: Mutex<Parts<FontId>>,
     wanted: Sender<usize>,
+    /// 要る部品がサーバーから無くなっていた
+    outdated: AtomicBool,
 }
 
 impl Outlines {
@@ -75,6 +80,7 @@ pub fn install(core: Vec<u8>, cx: &mut App) -> anyhow::Result<Fonts> {
     let outlines = Arc::new(Outlines {
         parts: Mutex::default(),
         wanted,
+        outdated: AtomicBool::new(false),
     });
     cx.text_system()
         .set_glyph_outlines(FAMILY, outlines.clone());
@@ -97,21 +103,36 @@ pub fn install(core: Vec<u8>, cx: &mut App) -> anyhow::Result<Fonts> {
     })
 }
 
+/// サーバーに無いという失敗か。`fonts.js` が、この名前の失敗にする。
+fn is_gone(error: &JsValue) -> bool {
+    error
+        .dyn_ref::<js_sys::Error>()
+        .is_some_and(|error| error.name() == "NotFoundError")
+}
+
 async fn serve(outlines: &Arc<Outlines>, requests: Receiver<usize>, cx: &mut AsyncApp) {
     while let Ok(part) = requests.recv().await {
         let outlines = outlines.clone();
         cx.spawn(async move |cx| {
             let name = part_files().nth(part).expect("部品の名前がある");
-            let bytes = load(
+            let loaded = load(
                 || read(name),
+                is_gone,
                 async |wait: Duration, error| {
                     log::warn!("フォントを読めません。やり直します：{error:?}");
                     rest(wait.as_millis() as f64).await;
                 },
             )
-            .await
-            .to_vec();
+            .await;
             cx.update(|cx| {
+                let bytes = match loaded {
+                    Ok(bytes) => bytes.to_vec(),
+                    Err(error) => {
+                        log::warn!("フォントがサーバーにありません：{error:?}");
+                        outlines.outdated.store(true, Ordering::Relaxed);
+                        return cx.refresh_windows();
+                    }
+                };
                 if let Err(error) = cx.text_system().add_fonts(vec![Cow::Owned(bytes)]) {
                     return log::error!("{name} を登録できません：{error:#}");
                 }
@@ -128,6 +149,13 @@ impl Fonts {
     /// 組版に渡すフォント。
     pub fn core(&self) -> &'static [u8] {
         self.core
+    }
+
+    /// フォントを作り直した新しい版がサーバーにあり、この画面のままでは読めない字があるか。
+    ///
+    /// 真になったときは画面を描き直すので、描くときに見ればよい。
+    pub fn is_outdated(&self) -> bool {
+        self.outlines.outdated.load(Ordering::Relaxed)
     }
 
     /// 文章に要る部品を、描く前に頼んでおく。場面を開いたときに呼ぶと、動かした先で四角が出にくい。

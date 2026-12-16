@@ -25,7 +25,8 @@ pub fn text() -> Option<String> {
 
 /// 段落を `count` 回組み、1回ごとの時間（ミリ秒）を返す。`source` はルビなどの記法で書いた1段落。
 #[wasm_bindgen]
-pub fn layout_times(font: Vec<u8>, source: &str, vertical: bool, count: usize) -> Vec<f64> {
+pub fn layout_times(source: &str, vertical: bool, count: usize) -> Vec<f64> {
+    let font = with_screen(|screen, _| screen.font().to_vec()).expect("画面を開いている");
     let metrics = Metrics {
         font_size: 22.,
         line_pitch: 40.,

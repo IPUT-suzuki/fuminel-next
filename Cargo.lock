@@ -1385,18 +1385,6 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "77ce24cb58228fbb8aa041425bb1050850ac19177686ea6e0f41a70416f56fdb"
 
 [[package]]
-name = "font-split"
-version = "0.1.0"
-dependencies = [
- "fonts",
- "gpui",
- "gpui_platform",
- "tategaki",
- "wasm-bindgen",
- "web-sys",
-]
-
-[[package]]
 name = "font-types"
 version = "0.11.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -5776,6 +5764,7 @@ version = "0.1.0"
 dependencies = [
  "app",
  "editor-view",
+ "fonts",
  "gpui",
  "gpui_platform",
  "js-sys",

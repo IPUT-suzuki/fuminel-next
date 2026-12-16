@@ -7,7 +7,7 @@ mod messages;
 mod screen;
 mod settings;
 
-use std::{borrow::Cow, cell::RefCell};
+use std::cell::RefCell;
 
 use gpui::{App, AppContext as _, WeakEntity, WindowOptions};
 use js_sys::Function;
@@ -26,22 +26,21 @@ fn with_screen<T>(read: impl FnOnce(&Screen, &App) -> T) -> Option<T> {
     Some(app.update(|cx| read(screen.read(cx), cx)))
 }
 
-/// 画面を作る。`font` は本文のフォント。`ready` は、作品か、開けない理由を描けるようになったときに呼ぶ。
+/// 画面を作る。`font` は本文のフォントの核。`ready` は、作品か、開けない理由を描けるようになったときに呼ぶ。
 #[wasm_bindgen]
 pub fn start(font: Vec<u8>, ready: Function) {
     gpui_platform::web_init();
     gpui_platform::single_threaded_web().run(move |cx: &mut App| {
-        let mut fonts = ui::fonts();
-        fonts.push(Cow::Owned(font.clone()));
+        let fonts = fonts::install(font, cx).expect("本文のフォントを登録できる");
         cx.text_system()
-            .add_fonts(fonts)
-            .expect("同梱のフォントを登録できる");
+            .add_fonts(ui::fonts())
+            .expect("画面のフォントを登録できる");
         ui::init(cx);
         cx.bind_keys(editor_view::key_bindings());
         cx.bind_keys(screen::key_bindings());
         let app = cx.to_async();
         let opening = cx.open_window(WindowOptions::default(), move |window, cx| {
-            let screen = cx.new(|cx| Screen::new(font, ready, window, cx));
+            let screen = cx.new(|cx| Screen::new(fonts, ready, window, cx));
             OPENED.set(Some((app, screen.downgrade())));
             cx.new(|cx| ui::Root::new(screen, window, cx))
         });

@@ -22,7 +22,7 @@ docker run --rm -v "$PWD/../..:/src" -w /src/tools/fonts python:3.13-slim \
 
 画面の文言のフォント（`assets/fonts/noto-sans-jp-ui/`）は `.venv/bin/python ui.py` で作る。文言に使う字だけを Noto Sans JP から抜く。字が足りないと `cargo test -p ui` が失敗するので、そのときに作り直す。
 
-組版の結果（字形番号・位置・行）の比較と、核に入れる字の決まりの試験は `crates/fonts/tests/`。ブラウザでの確認は `spikes/font-split/`。
+組版の結果（字形番号・位置・行）の比較と、核に入れる字の決まりの試験は `crates/fonts/tests/`。ブラウザでの確認は `crates/web/check/fonts.mjs`（`pnpm run check フォント` で、この分だけ回せる）。
 
 ## できたファイルを commit する理由
 
