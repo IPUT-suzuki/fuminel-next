@@ -3,7 +3,7 @@
 //! 開いた作品は、題名と字数を本棚（端末にある作品の一覧）に写す。本棚の画面はまだ無い。
 
 use std::{
-    cell::Cell,
+    cell::{Cell, OnceCell},
     rc::{Rc, Weak},
     sync::Arc,
 };
@@ -23,8 +23,9 @@ pub struct Book(Rc<Inner>);
 struct Inner {
     name: String,
     session: Result<Session, StorageError>,
-    /// 本棚が開けなくても、作品は書ける。本棚は作品の写しなので、失うものは無い
-    shelf: Result<ShelfSession, StorageError>,
+    /// 書けるようになってから開く（[`Book::open_shelf`]）。開けなくても、作品は書ける。
+    /// 本棚は作品の写しなので、失うものは無い
+    shelf: OnceCell<Result<ShelfSession, StorageError>>,
     home: Cell<Option<Home>>,
     /// 利用者がここで何かを書いた
     written: Cell<bool>,
@@ -79,7 +80,7 @@ impl Book {
             };
             Inner {
                 session: Session::open("./worker.js", &name, DEVICE, changed, closing),
-                shelf: ShelfSession::open_shelf("./worker.js", DEVICE, || {}),
+                shelf: OnceCell::new(),
                 name,
                 home: Cell::new(None),
                 written: Cell::new(false),
@@ -87,6 +88,13 @@ impl Book {
                 leaving: Cell::new(false),
             }
         }))
+    }
+
+    /// 本棚を開き、この作品を写す。作品と同時に開くと、書けるようになるまでが延びるので、あとで呼ぶ。
+    pub fn open_shelf(&self) {
+        let open = || ShelfSession::open_shelf("./worker.js", DEVICE, || {});
+        self.0.shelf.get_or_init(open);
+        self.0.note();
     }
 
     pub fn access(&self) -> Access {
@@ -165,7 +173,7 @@ impl Book {
 impl Inner {
     /// 作品が変わったとき。本棚に、開いた時刻と、題名・字数を写す。写すかどうかは本棚が決める。
     fn note(&self) {
-        let (Ok(session), Ok(shelf)) = (&self.session, &self.shelf) else {
+        let (Ok(session), Some(Ok(shelf))) = (&self.session, self.shelf.get()) else {
             return;
         };
         let at = wall();
