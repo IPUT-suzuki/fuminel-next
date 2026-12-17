@@ -51,7 +51,7 @@ use gpui::App;
 use gpui_base::{input::CursorBlink, theme_tokens::ColorTokens};
 
 pub use gpui_base::{
-    Popover, Root,
+    Button, Popover, Root,
     input::{InputEvent, InputState},
 };
 

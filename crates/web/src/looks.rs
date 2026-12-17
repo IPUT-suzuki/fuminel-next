@@ -55,7 +55,9 @@ pub fn load(kind: Kind, cx: &mut App) {
                     }
                 }
                 Ok(_) => {}
-                Err(error) => note(&format!("見た目のフォントがサーバーにありません：{error:?}")),
+                Err(error) => note(&format!(
+                    "見た目のフォントがサーバーにありません：{error:?}"
+                )),
             });
         })
         .detach();

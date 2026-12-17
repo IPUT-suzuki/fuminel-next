@@ -181,7 +181,7 @@ fn dress(id: &'static str, variant: Variant, window: &Window, cx: &App) -> Butto
             };
             let still = frame(c.line, 3. * skin.zm);
             let with_ring = [dot_key(&skin), ring(ring_color)].concat();
-            let line = c.line;
+            let (line, muted) = (c.line, c.muted);
             base.px(skin.s(16.))
                 .m(px(3.))
                 .bg(bg)
@@ -201,6 +201,7 @@ fn dress(id: &'static str, variant: Variant, window: &Window, cx: &App) -> Butto
                             .border_2()
                             .border_dashed()
                             .border_color(line)
+                            .text_color(muted)
                             .opacity(0.62)
                             .cursor_not_allowed()
                     })

@@ -2,7 +2,7 @@
 // 使い方：../build.sh && pnpm run photo <写真を置くフォルダ> [名前の一部]
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { fakeKeyboard, faulty, keyboard, killable, launch, Screen, serve, tell } from './browser.mjs'
+import { borrow, fakeKeyboard, faulty, keyboard, killable, launch, Screen, serve, tell } from './browser.mjs'
 
 const [folder, only = ''] = process.argv.slice(2)
 if (!folder) throw new Error('写真を置くフォルダを渡す')
@@ -197,6 +197,30 @@ for (const { name, hidden, ...viewport } of phones) {
     await screen.commit('よみ')
     await shot('3-reading')
     await close()
+  }
+}
+// 部品の見本ページ（?parts）。5つの見た目を、明暗・パソコン・スマホで撮る（#217）
+for (const width of [900, 390]) {
+  for (const look of ['machine', 'morph', 'cursor', 'margin', 'dot']) {
+    for (const theme of ['light', 'dark']) {
+      const name = `parts-${width}-${look}-${theme}`
+      if (!name.includes(only)) continue
+      const { context, close } = await borrow({ viewport: { width, height: width > 620 ? 1900 : 3000 }, hasTouch: width < 620 })
+      await context.addInitScript(
+        ([look, theme]) => {
+          localStorage.setItem('fuminel-look', look)
+          localStorage.setItem('fuminel-theme', theme)
+        },
+        [look, theme],
+      )
+      const page = await context.newPage()
+      await page.goto(`${url}/?parts`)
+      await page.waitForSelector('#loading', { state: 'detached' })
+      // 題名用と数字用の書体が届いて、描き終わるまで
+      await page.waitForTimeout(3500)
+      await page.screenshot({ path: join(folder, `${name}.png`) })
+      await close()
+    }
   }
 }
 server.close()

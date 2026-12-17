@@ -122,6 +122,7 @@ pub fn tools_button(id: &'static str, label: &'static str, window: &Window, cx: 
         }
         Kind::Morph => base
             .rounded(px(26. * skin.rd * skin.zm))
+            .bg(gpui::transparent_black())
             .hover(|style| style.bg(kit::black(0.14)))
             .active(|style| style.bg(kit::black(0.28)))
             .focus_visible(move |style| style.shadow(focus))
@@ -144,6 +145,8 @@ pub fn tools_button(id: &'static str, label: &'static str, window: &Window, cx: 
             let (yellow, on_pop) = (c.yellow, c.on_pop);
             base.m(px(0.))
                 .rounded(px(0.))
+                .bg(gpui::transparent_black())
+                .shadow(vec![])
                 .hover(|style| style)
                 .active(move |style| style.bg(yellow).text_color(on_pop))
                 .focus_visible(move |style| style.shadow(focus))

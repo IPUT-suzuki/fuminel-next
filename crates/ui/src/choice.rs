@@ -121,6 +121,7 @@ pub fn segments<T: Copy + PartialEq + 'static>(
                 .items_center()
                 .justify_center()
                 .relative()
+                .px(skin.s(10.))
                 .h(h)
                 .cursor_pointer()
                 .focus_visible(move |style| style.shadow(ring(accent)))

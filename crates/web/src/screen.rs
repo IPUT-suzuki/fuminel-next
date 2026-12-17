@@ -631,7 +631,7 @@ impl Screen {
                 div()
                     .min_w_0()
                     .truncate()
-                    .font_family(ui::BODY)
+                    .font_family(ui::title_font(ui::look(cx).kind, &text))
                     .text_size(ui::TITLE)
                     .child(text),
             )
@@ -670,7 +670,7 @@ impl Screen {
                 .update(cx, |editor, cx| editor.undo(window, cx));
             screen.focus_editor(window, cx);
         }))
-        .child(Icon::Undo.draw(colors.text))
+        .child(Icon::Undo.shown(colors.text, 16., cx))
         .when(wide, |this| this.child("元に戻す"));
         let redo = ui::hinted(
             ui::button("redo", window, cx).disabled(!can_redo),
@@ -683,7 +683,7 @@ impl Screen {
                 .update(cx, |editor, cx| editor.redo(window, cx));
             screen.focus_editor(window, cx);
         }))
-        .child(Icon::Redo.draw(colors.text))
+        .child(Icon::Redo.shown(colors.text, 16., cx))
         .when(wide, |this| this.child("やり直す"));
         div()
             .flex_none()
@@ -706,13 +706,16 @@ impl Screen {
                     .text_color(colors.muted)
                     .when(wide, |this| this.child(count))
                     .when_some(status, |this, (text, bad)| {
+                        let state = match (bad, text) {
+                            (true, _) => ui::State::Bad,
+                            (false, "保存しています") => ui::State::Busy,
+                            _ => ui::State::Idle,
+                        };
+                        // 保存のたびに題名と字数が動かないよう、「保存しています」の幅を空けておく
                         this.child(
-                            // 保存のたびに題名と字数が動かないよう、「保存しています」の幅を空けておく
                             div()
                                 .min_w(ui::TEXT * 7.)
-                                .when(!wide, |this| this.text_right())
-                                .when(bad, |this| this.text_color(colors.danger))
-                                .child(text),
+                                .child(ui::status("saved", text, state, cx)),
                         )
                     }),
             )
@@ -725,7 +728,7 @@ impl Screen {
         let trigger = ui::button("view", window, cx)
             // 開いているときに押すと、メニューが閉じて本文に焦点が戻る。そのあとで、このボタンが焦点を取り返さないようにする
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .child(Icon::View.draw(color))
+            .child(Icon::View.shown(color, 16., cx))
             .child("表示");
         let screen = cx.weak_entity();
         let opened = screen.clone();

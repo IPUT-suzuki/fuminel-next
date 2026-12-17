@@ -6,6 +6,7 @@ import { borrow, channel, fakeKeyboard, faulty, keyboard, killable, launchScaled
 import { checkFingerTools } from './finger-tools.mjs'
 import { checkFling } from './fling.mjs'
 import { checkFonts } from './fonts.mjs'
+import { checkLooks } from './looks.mjs'
 import { checkMisuse } from './misuse.mjs'
 import { checkRecord } from './record.mjs'
 import { checkRescue } from './rescue.mjs'
@@ -3211,5 +3212,6 @@ await checkFingerTools({ check, PHONE, SAMPLE, DIRECTION, touching, tap, flick, 
 await checkRecord({ check, server, PHONE, SAMPLE, asksKeyboard })
 await checkVersion({ check, server, SAMPLE })
 await checkRescue({ check, server })
+await checkLooks({ check, server })
 
 suite.finish()

@@ -12,6 +12,8 @@ let stopped = false
 const query = new URLSearchParams(location.search)
 // ?rescue のときは、本文を描く部品を動かさず、保存した文章を取り出す画面だけを出す（#79）
 const rescuing = query.has('rescue')
+// ?parts のときは、作品も保存も開かず、部品の見本だけを出す（#217）
+const parts = query.has('parts') && !rescuing
 
 // 同じ作品が続けて止まったかを見るための記録。使えないブラウザでは、いつも続けて止まったことにする（出しすぎても害が無い）
 const STOPPED = 'fuminel-stopped'
@@ -99,7 +101,7 @@ const [font, uiFont] = await Promise.all([
   // 選んだ見た目の文言用の書体は、核と並べて読む。読めなくても始める（同梱の書体で出て、届いたら替わる）
   rescuing || !lookFont ? null : read(lookFont).catch(() => null),
   init().then(() => mark('init')),
-  ...['./worker.js', './storage-worker.js', './storage-worker_bg.wasm'].map(async (name) => {
+  ...(parts ? [] : ['./worker.js', './storage-worker.js', './storage-worker_bg.wasm']).map(async (name) => {
     const response = await fetch(new URL(name, import.meta.url))
     if (!response.ok) throw new Error(`${name} を読めません（${response.status}）`)
     await response.arrayBuffer()
@@ -108,6 +110,10 @@ const [font, uiFont] = await Promise.all([
 if (rescuing) {
   // 画面を作る部品（app.start）は呼ばない。止まった画面が、ここでも止まるのを避けるため
   ;(await import('./rescue.js')).show(app, worker)
+} else if (parts) {
+  started = true
+  app.start_parts(font, uiFont ?? new Uint8Array(), () => find('loading')?.remove())
+  window.fuminel = app
 } else {
   started = true
   mark('start')
