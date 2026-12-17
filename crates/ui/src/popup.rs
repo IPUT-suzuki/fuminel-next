@@ -77,7 +77,17 @@ fn tools_button_tall(skin: &Skin) -> f32 {
     match skin.kind {
         Kind::Machine => 40.,
         Kind::Morph => 48.,
-        _ => 44.,
+        Kind::Dot => 44.,
+        // 小さく控えめな帯。文字は左右に10pxずつ
+        Kind::Cursor | Kind::Margin => 34.,
+    }
+}
+
+/// 道具の帯の中のボタンの、左右の余白。
+fn tools_button_pad(skin: &Skin) -> f32 {
+    match skin.kind {
+        Kind::Cursor | Kind::Margin => 10.,
+        _ => 11.,
     }
 }
 
@@ -90,7 +100,7 @@ pub fn tools_button_height(window: &Window, cx: &App) -> gpui::Pixels {
 /// 道具の帯の中のボタンの幅。文字の数から決める。
 pub fn tools_button_width(label: &str, cx: &App) -> gpui::Pixels {
     let skin = skin(Part::Tools, cx);
-    kit::text_size(&skin) * label.chars().count() as f32 + skin.s(22.)
+    kit::text_size(&skin) * label.chars().count() as f32 + skin.s(tools_button_pad(&skin) * 2.)
 }
 
 /// 道具の帯の中のボタン。
@@ -99,7 +109,7 @@ pub fn tools_button(id: &'static str, label: &'static str, window: &Window, cx: 
     let c = skin.c;
     let base = button(id, window, cx)
         .h(tools_button_height(window, cx))
-        .px(skin.s(11.))
+        .px(skin.s(tools_button_pad(&skin)))
         .font_family(skin.kind.family())
         .text_size(kit::text_size(&skin))
         .rounded(skin.r(5.))
