@@ -19,9 +19,6 @@ use wasm_bindgen::JsValue;
 
 use crate::{book::Library, messages};
 
-/// この冊数からは、探す欄と並べ替えを出す。
-const MANY: usize = 8;
-
 /// 根元（`Desk`）への知らせ。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum ShelfEvent {
@@ -405,18 +402,7 @@ fn build(key: Key, width: f32) -> Plan {
 
 /// 出している題名（題名の無い作品は「無題の作品」）に、探す言葉が含まれる作品。英字の大文字と小文字は区別しない。
 fn filter(rows: &[Row], query: &str) -> Vec<Row> {
-    if query.is_empty() {
-        return rows.to_vec();
-    }
-    let query = query.to_ascii_lowercase();
-    rows.iter()
-        .filter(|row| {
-            ui::shown_title(&row.title)
-                .to_ascii_lowercase()
-                .contains(&query)
-        })
-        .cloned()
-        .collect()
+    ui::filter_by(rows, query, |row| &row.title)
 }
 
 /// 並べ替える。同じものは、最近書いた順（元の並び）のまま。
@@ -425,22 +411,16 @@ fn sort(rows: &mut [Row], by: Sort) {
         Sort::Recent => {}
         Sort::Title => {
             let compare = collator();
-            rows.sort_by(|a, b| {
-                let (a_none, b_none) = (ui::is_untitled(&a.title), ui::is_untitled(&b.title));
-                a_none.cmp(&b_none).then_with(|| match &compare {
-                    Some(compare) => collate(compare, &a.title, &b.title),
-                    None => a.title.cmp(&b.title),
-                })
-            });
+            ui::sort_by_title(
+                rows,
+                |row| &row.title,
+                |a, b| match &compare {
+                    Some(compare) => collate(compare, a, b),
+                    None => a.cmp(b),
+                },
+            );
         }
-        Sort::Count => {
-            rows.sort_by(|a, b| match (a.count, b.count) {
-                (Some(a), Some(b)) => b.cmp(&a),
-                (Some(_), None) => std::cmp::Ordering::Less,
-                (None, Some(_)) => std::cmp::Ordering::Greater,
-                (None, None) => std::cmp::Ordering::Equal,
-            });
-        }
+        Sort::Count => ui::sort_by_count(rows, |row| row.count),
     }
 }
 
@@ -728,7 +708,7 @@ impl Render for ShelfView {
         let narrow = ui::is_narrow(window);
         let usable = self.is_usable();
         let all = self.rows();
-        let many = all.len() >= MANY;
+        let many = all.len() >= ui::MANY;
         // 作品が減って8冊未満になったら、探す言葉と並べ替えを戻して、欄を隠す
         if !many && (!self.query.is_empty() || self.sort != Sort::Recent) {
             self.reset_filters(window, cx);

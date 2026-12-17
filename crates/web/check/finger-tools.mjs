@@ -173,12 +173,14 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
     ['縦書き', true],
     ['横書き', false],
   ]
+  // コピー・切り取り・貼り付けは、書き方で動きが変わらない（変わるのは帯を出す位置で、別の試験が見る）。縦書きだけ（#287）
+  const COPYING = LAYOUTS.slice(0, 1)
   const KEYBOARDS = [
     ['キーボードなし', false],
     ['キーボードあり', true],
   ]
 
-  for (const [direction, vertical] of LAYOUTS) {
+  for (const [direction, vertical] of COPYING) {
     for (const [keys, up] of KEYBOARDS) {
       const name = `指だけ・スマホ・${direction}・${keys}`
 
@@ -408,7 +410,7 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
   // --- 変な使い方（スマホの縦書き。処理は横書きと同じ） ---
   const MISUSE = `指だけ・スマホ・縦書き・変な使い方`
 
-  for (const [direction, vertical] of LAYOUTS) {
+  for (const [direction, vertical] of COPYING) {
     for (const [keys, up] of KEYBOARDS) {
       const name = `指だけ・スマホ・${direction}・${keys}`
       await check(`${name}：「コピー」のあと「コピーしました」が出て消え、30回連打しても文も選んだ所も変わらない`, async ({ open }) => {
@@ -493,7 +495,7 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
     })
   }
 
-  for (const [direction, vertical] of LAYOUTS) {
+  for (const [direction, vertical] of COPYING) {
     await check(`指だけ・スマホ・${direction}：短い文の同じ所を続けて押しても、出てきた「切り取り」「貼り付け」を押したことにならない`, async ({ open }) => {
       // 帯が出る →「すべて選択」→「切り取り」が、どれも押している指の下に来る（#209）
       const { screen } = await begin(open, { vertical, text: '' })
