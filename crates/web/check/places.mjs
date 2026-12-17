@@ -215,7 +215,14 @@ export const checkPlaces = async ({ check, server }) => {
       const now = await screen.until((now) => now.place === 'shelf' && now.rows[0]?.x !== undefined)
       await hand(screen, env).mash([now.rows[0].x, now.rows[0].y], 10)
       await inWork(screen)
-      assert.equal(await screen.text(), '連打の文')
+      try {
+        assert.equal(await screen.text(), '連打の文')
+      } catch (error) {
+        // 落ちたとき、開いている作品・読み込み中か・開いた回数（履歴の数）を、失敗の文に載せる
+        const { place, name, status, length } = await screen.probe()
+        const page = await screen.page.evaluate(() => ({ loading: !!document.getElementById('loading'), history: history.length, search: location.search }))
+        throw new Error(`${error.message} ${JSON.stringify({ opened: a, now: { place, name, status, length }, ...page })}`, { cause: error })
+      }
       assert.equal((await screen.probe()).name, a)
       await ordinary(screen, '連打の文')
       await toShelf(screen)

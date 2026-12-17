@@ -124,6 +124,17 @@ dist/
 - ラベルにミドルウェアを書かない。名前を全アプリで共有していて、中身の違う定義が1つでも入ると、ほかのアプリが 503 になる
 - Coolify の画面でドメインを変えない。ラベルが作り直される
 
+## 組み立ての使い回し（sccache、#285）
+
+VM の利用者全体の設定で、worktree の間で組んだ crate を使い回す。リポジトリの設定にも CI にも入れない（CI に無く、GitHub で料金が出うる設定を避けるため）。
+
+- 入れ方：mozilla/sccache の GitHub Releases の `sccache-v<版>-x86_64-unknown-linux-musl.tar.gz` を取り、同じ場所の `.sha256` と照らしてから `~/.local/bin/sccache` に置く（今は 0.21.0）
+- `~/.cargo/config.toml` に `[build]` の `rustc-wrapper = "/home/aidev/.local/bin/sccache"`
+- `~/.config/sccache/config` に `[cache.disk]` の `dir = "/home/aidev/.cache/sccache"`、`size = 64424509440`（60GiB。ディスクは 385GB 空き）
+- 当たりは `sccache --show-stats`（`--zero-stats` で数え直し）。止めるときは `RUSTC_WRAPPER= cargo ...`
+- 新しい worktree の最初の組み立て（目安）：`cargo test -p tategaki --no-run` 12秒 → 7秒、`PROFILE=fast ./crates/web/build.sh` 91秒 → 73秒
+- incremental は変えない。dev の incremental は自分の crate（パスの依存）だけで、パスが worktree ごとに違うので、sccache の当たりにならない。外の crate は incremental ではなく、`CARGO_INCREMENTAL=0` でも時間は同じだった（7秒・73秒に対して 6秒・72秒）。2回目以降の組み直しは incremental のほうが速いので、そのままにする
+
 ## 入口
 
 インターネット → Cloudflare（Access でオーナーだけを通す）→ Tunnel → Traefik → アプリ。振り分けの正本は my-home の `cloudflared/ingress.json` で、旧版のときのものをそのまま使う。**Access のアプリを、DNS か振り分けより先に消さない。** 先に消すと、誰にでも見えるようになる。
