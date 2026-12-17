@@ -47,6 +47,34 @@ fn mark(cell: &Rc<Cell<Bounds<Pixels>>>) -> AnyElement {
         .into_any_element()
 }
 
+/// 背の字（字数・日付）と同じ色。「作品の操作」の点に使う。
+pub fn spine_text(cx: &App) -> Hsla {
+    let skin = skin(Part::Book, cx);
+    let c = skin.c;
+    match skin.kind {
+        Kind::Margin => c.muted,
+        Kind::Morph => faded(hex(0x0d0d14), 0.78),
+        Kind::Dot => faded(hex(0xffffff), 0.78),
+        _ => faded(c.text, 0.78),
+    }
+}
+
+/// 「…」の3つの点。線の細い見た目でも読めるよう、図形ではなく塗った点で描く。ドットは四角。
+pub fn more_dots(color: Hsla, square: bool) -> Div {
+    let dot = move || {
+        div()
+            .size(px(4.))
+            .bg(color)
+            .when(!square, |this| this.rounded_full())
+    };
+    div()
+        .flex()
+        .gap(px(3.))
+        .child(dot())
+        .child(dot())
+        .child(dot())
+}
+
 /// 本を描く見た目。
 pub fn book_kind(cx: &App) -> Kind {
     skin(Part::Book, cx).kind
@@ -229,7 +257,7 @@ pub fn spine(id: impl Into<ElementId>, spec: Spine, window: &Window, cx: &App) -
     let meta = div()
         .flex_none()
         .w_full()
-        .pb(px(8.))
+        .pb(px(crate::shelf::more_button_height(narrow)))
         .flex()
         .flex_col()
         .items_center()
@@ -358,6 +386,8 @@ pub struct Open {
     /// 本の幅。パソコンは336、スマホは棚の幅いっぱい
     pub width: f32,
     pub marks: Marks,
+    /// 「作品の操作」ボタン。下の段の、「続きを書く」の左に置く
+    pub more: Option<AnyElement>,
 }
 
 /// 開いた本の、余白と下の段の高さ。
@@ -601,6 +631,7 @@ pub fn open_book(
                 .child(div().truncate().font_family(BODY).child(spec.place))
                 .child(div().truncate().text_color(foot_weak).child(spec.detail)),
         )
+        .children(spec.more)
         .child(resume);
 
     let root = div()

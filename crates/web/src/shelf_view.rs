@@ -650,9 +650,7 @@ impl ShelfView {
                     .items_start()
                     .gap(px(dims.book_gap))
                     .px(px(dims.pad_side))
-                    .h(px(
-                        dims.height + ui::more_height(plan.key.narrow).max(dims.row_gap)
-                    ))
+                    .h(px(dims.height + dims.row_gap))
                     .children(books)
                     .into_any_element()
             })
@@ -669,26 +667,6 @@ impl ShelfView {
         cx: &mut App,
     ) -> AnyElement {
         let row = &plan.shown[index];
-        let side = ui::more_height(plan.key.narrow);
-        // 段の間（`row_gap`）の分も、ボタンの段に使う
-        let more = |book: AnyElement, width: f32| {
-            // 本の下に「作品の操作」の段を足す。本の高さと並びは変えない
-            div()
-                .flex_none()
-                .w(px(width))
-                .flex()
-                .flex_col()
-                .child(book)
-                .child(
-                    div()
-                        .flex_none()
-                        .h(px(side))
-                        .flex()
-                        .justify_end()
-                        .child(more_button(&row.name, view, spots, plan.key.narrow, cx)),
-                )
-                .into_any_element()
-        };
         let mark = marks
             .borrow_mut()
             .entry(row.name.clone())
@@ -719,9 +697,16 @@ impl ShelfView {
                 detail,
                 width: plan.open_width,
                 marks: mark,
+                more: Some(more_button(
+                    &row.name,
+                    view,
+                    spots,
+                    plan.key.narrow,
+                    ui::palette(cx).muted,
+                    cx,
+                )),
             };
-            let book = ui::open_book(spec, open_it, window, cx).into_any_element();
-            return more(book, plan.open_width);
+            return ui::open_book(spec, open_it, window, cx).into_any_element();
         }
         let Some(Some((fitted, width))) = plan.fits.get(index) else {
             return div().into_any_element();
@@ -739,7 +724,30 @@ impl ShelfView {
         let book = ui::spine(id, spec, window, cx)
             .on_click(move |event, window, cx| open_it(event, window, cx))
             .into_any_element();
-        more(book, *width)
+        // ボタンは背の下端の中に重ねる。背の字数・日付の下に、その高さを空けてある
+        div()
+            .relative()
+            .flex_none()
+            .w(px(*width))
+            .child(book)
+            .child(
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .left_0()
+                    .right_0()
+                    .flex()
+                    .justify_center()
+                    .child(more_button(
+                        &row.name,
+                        view,
+                        spots,
+                        plan.key.narrow,
+                        ui::spine_text(cx),
+                        cx,
+                    )),
+            )
+            .into_any_element()
     }
 }
 

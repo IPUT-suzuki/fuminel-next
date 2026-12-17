@@ -675,6 +675,7 @@ impl PartsPage {
                 detail: format!("{}・今日", ui::count_label(Some(count)).unwrap_or_default()),
                 width: 336.,
                 marks: ui::Marks::default(),
+                more: None,
             };
             div()
                 .id(id)
