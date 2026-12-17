@@ -25,8 +25,8 @@ mod theme;
 pub mod typeset;
 
 pub use book::{
-    Marks, Open, Spine, book_kind, more_dots, open_book, open_excerpt, open_title, spine,
-    spine_fit, spine_text,
+    Marks, Open, Spine, book_kind, more_dots, open_book, open_excerpt, open_more_text, open_title,
+    spine, spine_fit, spine_text,
 };
 pub use button::{button, danger, filled, hint, hinted, ink, outlined};
 pub use choice::segments;

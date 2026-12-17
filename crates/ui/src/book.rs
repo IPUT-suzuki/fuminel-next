@@ -59,6 +59,15 @@ pub fn spine_text(cx: &App) -> Hsla {
     }
 }
 
+/// 開いた本の下の段の、字数・日付と同じ色。「作品の操作」の点に使う。
+pub fn open_more_text(cx: &App) -> Hsla {
+    let skin = skin(Part::Book, cx);
+    match skin.kind {
+        Kind::Morph => faded(hex(0xffffff), 0.8),
+        _ => skin.c.muted,
+    }
+}
+
 /// 「…」の3つの点。線の細い見た目でも読めるよう、図形ではなく塗った点で描く。ドットは四角。
 pub fn more_dots(color: Hsla, square: bool) -> Div {
     let dot = move || {

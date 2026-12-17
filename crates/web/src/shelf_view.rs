@@ -702,7 +702,7 @@ impl ShelfView {
                     view,
                     spots,
                     plan.key.narrow,
-                    ui::palette(cx).muted,
+                    ui::open_more_text(cx),
                     cx,
                 )),
             };
