@@ -93,7 +93,9 @@ for (const file of files) {
   for (const name of left) results.push({ file, ok: false, name, note: '動かせなかった' })
 }
 for (const file of files) {
-  if (!results.some((result) => result.file === file)) results.push({ file, ok: false, name: file, note: '試験が1件も動いていない' })
+  // 台に分けたとき、その台に1件も渡らないファイルがあってよい。名前の一覧が空だったか、台に分けていないときだけ、動いていないと見る
+  const expected = shards === 1 || !listed.get(file).length || listed.get(file).some((name) => owner(file, name) === shard)
+  if (expected && !results.some((result) => result.file === file)) results.push({ file, ok: false, name: file, note: '試験が1件も動いていない' })
 }
 console.log(`\n${'='.repeat(40)}`)
 summarize(results)
