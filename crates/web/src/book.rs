@@ -9,7 +9,7 @@ use std::{
     sync::Arc,
 };
 
-use app::{Access, Problem, StorageError};
+use app::{Access, Problem, Spot, StorageError};
 use editor_view::Manuscript;
 use model::{Edit, Home, Op, Pos, WorkField};
 use platform_web::{Closing, Session, ShelfSession};
@@ -80,6 +80,8 @@ struct Inner {
     session: Result<Session, StorageError>,
     library: Library,
     home: Cell<Option<Home>>,
+    /// 最後に書いた所。本棚に、文の続きを写すときに使う
+    last: Cell<Option<Spot>>,
     /// 利用者がここで何かを書いた
     written: Cell<bool>,
     /// 本棚に、開いた時刻を残した
@@ -122,6 +124,7 @@ impl Book {
                 library,
                 name,
                 home: Cell::new(None),
+                last: Cell::new(None),
                 written: Cell::new(false),
                 noted: Cell::new(false),
                 leaving: Cell::new(false),
@@ -232,7 +235,9 @@ impl Inner {
         }
         let (wrote, force) = (self.written.get(), self.leaving.take());
         let mirrored = session.read(|work| {
-            shelf.update(|shelf, now| shelf.mirror(&self.name, work, wrote, force, now, at))
+            shelf.update(|shelf, now| {
+                shelf.mirror(&self.name, work, self.last.get(), wrote, force, now, at)
+            })
         });
         // 保存が済んでいなければ、済んだときに写す
         self.leaving.set(force && !mirrored);
@@ -246,6 +251,7 @@ impl Manuscript for Book {
             .update(|work, now| work.edit(home, edit, now))
             .ok()?;
         self.0.written.set(true);
+        self.0.last.set(Some(Spot { home, pos: end }));
         Some(end)
     }
 

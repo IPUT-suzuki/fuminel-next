@@ -18,8 +18,8 @@ pub use find::{
 };
 pub use schedule::{ANSWER, IDLE, LONGEST, RETRY, TAKE_OVER};
 pub use shelf::{
-    Erase, EraseError, Look, MIRROR_EVERY, NAME_LEN, Row, Shelf, ShelfError, Summary, Works,
-    WorksEvent, is_name, summarize,
+    EXCERPT_CHARS, Erase, EraseError, Glimpse, Look, MIRROR_EVERY, NAME_LEN, PLACE_CHARS, Row,
+    Seed, Shelf, ShelfError, Spot, Summary, Works, WorksEvent, glimpse, is_name, summarize,
 };
 pub use storage::{Event, Machine, Storage, StorageError};
 pub use text::{ExportOptions, Exported, SceneBreak, export, import};

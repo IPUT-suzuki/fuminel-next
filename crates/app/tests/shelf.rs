@@ -3,10 +3,11 @@
 use std::{cell::RefCell, collections::BTreeSet, mem, rc::Rc, time::Duration};
 
 use app::{
-    ANSWER, Access, Erase, EraseError, Event, Look, MIRROR_EVERY, Machine, Problem, Row, Shelf,
-    ShelfError, Storage, StorageError, TAKE_OVER, Work, Works, WorksEvent, is_name,
+    ANSWER, Access, EXCERPT_CHARS, Erase, EraseError, Event, Glimpse, Look, MIRROR_EVERY, Machine,
+    PLACE_CHARS, Problem, Row, Seed, Shelf, ShelfError, Spot, Storage, StorageError, TAKE_OVER,
+    Work, Works, WorksEvent, glimpse, is_name,
 };
-use model::{Content, Home, Kind, NodeId, Op, Order, Part, Place, WorkField};
+use model::{Content, Home, Kind, NodeId, Op, Order, ParaId, Part, Place, WorkField};
 use sync::{Pos, Replica, Save, Stored};
 
 #[derive(Default)]
@@ -155,6 +156,8 @@ impl Rig {
                 title,
                 count,
                 changed,
+                excerpt: None,
+                place: None,
             },
         );
     }
@@ -333,12 +336,12 @@ fn mirror_adds_the_work_after_its_first_save() {
         ms(0),
     );
     assert!(!work.is_saved());
-    assert!(!rig.shelf.mirror(&name, &work, false, false, ms(0), 7));
+    assert!(!rig.shelf.mirror(&name, &work, None, false, false, ms(0), 7));
     assert!(rig.rows().is_empty());
     assert_eq!(rig.saving(), 0);
 
     finish(&mut work);
-    assert!(rig.shelf.mirror(&name, &work, false, false, ms(0), 7));
+    assert!(rig.shelf.mirror(&name, &work, None, false, false, ms(0), 7));
     assert_eq!(rig.rows(), [(name.clone(), String::new(), Some(0))]);
     // 書ける本棚には、すぐ書いて保存する
     assert_eq!(rig.saving(), 1);
@@ -355,7 +358,10 @@ fn mirror_adds_the_work_after_its_first_save() {
 fn mirror_copies_title_count_and_times() {
     let mut rig = Rig::new();
     let work = saved_work("吾輩は猫である", "名前は まだ\n無い。");
-    assert!(rig.shelf.mirror("cat", &work, true, false, ms(0), 1234));
+    assert!(
+        rig.shelf
+            .mirror("cat", &work, None, true, false, ms(0), 1234)
+    );
     rig.finish();
     let rows = rig.shelf.rows();
     assert_eq!(
@@ -368,6 +374,10 @@ fn mirror_copies_title_count_and_times() {
             changed: 1234,
             opened: Some(1234),
             missing: false,
+            // 段落の区切りは入れず、そのままつなぐ
+            excerpt: Some("名前は まだ無い。".to_owned()),
+            place: Some(String::new()),
+            trashed_at: None,
         }]
     );
 }
@@ -376,18 +386,27 @@ fn mirror_copies_title_count_and_times() {
 fn mirror_writes_only_what_changed() {
     let mut rig = Rig::new();
     let mut work = saved_work("題", "あ");
-    assert!(rig.shelf.mirror("cat", &work, true, false, ms(0), 10));
+    assert!(rig.shelf.mirror("cat", &work, None, true, false, ms(0), 10));
     rig.finish();
     let size = rig.file.len();
 
     // 何も変わっていなければ、書かない
-    assert!(rig.shelf.mirror("cat", &work, false, false, ms(1000), 20));
-    assert!(rig.shelf.mirror("cat", &work, true, false, ms(1000), 20));
+    assert!(
+        rig.shelf
+            .mirror("cat", &work, None, false, false, ms(1000), 20)
+    );
+    assert!(
+        rig.shelf
+            .mirror("cat", &work, None, true, false, ms(1000), 20)
+    );
     assert_eq!(rig.saving(), 0);
 
     // 題名を変えたら、すぐ写す。時刻は書いたとき
     write(&mut work, Some("新しい題"), "", ms(2000));
-    assert!(rig.shelf.mirror("cat", &work, true, false, ms(2000), 30));
+    assert!(
+        rig.shelf
+            .mirror("cat", &work, None, true, false, ms(2000), 30)
+    );
     assert_eq!(rig.saving(), 1);
     rig.finish();
     assert!(rig.file.len() > size);
@@ -399,19 +418,22 @@ fn mirror_writes_only_what_changed() {
 fn mirror_after_five_minutes_while_writing_and_when_leaving() {
     let mut rig = Rig::new();
     let mut work = saved_work("題", "あ");
-    assert!(rig.shelf.mirror("cat", &work, true, false, ms(0), 10));
+    assert!(rig.shelf.mirror("cat", &work, None, true, false, ms(0), 10));
     rig.finish();
 
     write(&mut work, None, "いう", ms(1000));
     // 前に写してから5分たっていないうちは、写さない
     let before = MIRROR_EVERY - ms(1);
-    assert!(rig.shelf.mirror("cat", &work, true, false, before, 20));
+    assert!(
+        rig.shelf
+            .mirror("cat", &work, None, true, false, before, 20)
+    );
     assert_eq!(rig.saving(), 0);
     assert_eq!(rig.shelf.rows()[0].count, Some(1));
 
     assert!(
         rig.shelf
-            .mirror("cat", &work, true, false, MIRROR_EVERY, 30)
+            .mirror("cat", &work, None, true, false, MIRROR_EVERY, 30)
     );
     assert_eq!(rig.saving(), 1);
     rig.finish();
@@ -422,12 +444,12 @@ fn mirror_after_five_minutes_while_writing_and_when_leaving() {
     write(&mut work, None, "え", MIRROR_EVERY + ms(10));
     assert!(
         rig.shelf
-            .mirror("cat", &work, false, true, MIRROR_EVERY + ms(20), 40)
+            .mirror("cat", &work, None, false, true, MIRROR_EVERY + ms(20), 40)
     );
     assert_eq!(rig.saving(), 0);
     assert!(
         rig.shelf
-            .mirror("cat", &work, true, true, MIRROR_EVERY + ms(20), 40)
+            .mirror("cat", &work, None, true, true, MIRROR_EVERY + ms(20), 40)
     );
     rig.finish();
     let row = &rig.shelf.rows()[0];
@@ -438,8 +460,11 @@ fn mirror_after_five_minutes_while_writing_and_when_leaving() {
 fn mirror_needs_a_writable_saved_work() {
     let mut rig = Rig::new();
     let work = saved_work("題", "あ");
-    assert!(!rig.shelf.mirror("Bad Name", &work, true, false, ms(0), 1));
-    assert!(!rig.shelf.mirror("../x", &work, true, false, ms(0), 1));
+    assert!(
+        !rig.shelf
+            .mirror("Bad Name", &work, None, true, false, ms(0), 1)
+    );
+    assert!(!rig.shelf.mirror("../x", &work, None, true, false, ms(0), 1));
     // 読むだけの作品は、書いているタブが写す
     let mut reader = Work::new(Fake::default(), 1, ms(0));
     let file = {
@@ -456,7 +481,10 @@ fn mirror_needs_a_writable_saved_work() {
         },
         ms(0),
     );
-    assert!(!rig.shelf.mirror("cat", &reader, true, false, ms(0), 1));
+    assert!(
+        !rig.shelf
+            .mirror("cat", &reader, None, true, false, ms(0), 1)
+    );
     // 書いたものが残っていない作品も写さない
     let mut unsaved = saved_work("題", "あ");
     let home = unsaved.scene().unwrap();
@@ -464,7 +492,10 @@ fn mirror_needs_a_writable_saved_work() {
     let at = Pos { para, byte: 3 };
     unsaved.replace(home, at, at, "い", ms(0)).unwrap();
     assert!(!unsaved.is_saved());
-    assert!(!rig.shelf.mirror("cat", &unsaved, true, false, ms(0), 1));
+    assert!(
+        !rig.shelf
+            .mirror("cat", &unsaved, None, true, false, ms(0), 1)
+    );
     assert!(rig.rows().is_empty());
 }
 
@@ -477,15 +508,15 @@ fn rows_are_newest_first_and_trash_is_separate() {
         ("mid", "中", 20),
     ] {
         let work = saved_work(title, "字");
-        assert!(rig.shelf.mirror(name, &work, true, false, ms(0), at));
+        assert!(rig.shelf.mirror(name, &work, None, true, false, ms(0), at));
         rig.finish();
     }
     assert_eq!(Rig::names_of(&rig.shelf.rows()), ["new", "mid", "old"]);
     assert!(rig.shelf.trash_rows().is_empty());
 
-    rig.shelf.trash("mid", ms(1)).unwrap();
+    rig.shelf.trash("mid", ms(1), 0).unwrap();
     rig.finish();
-    rig.shelf.trash("new", ms(2)).unwrap();
+    rig.shelf.trash("new", ms(2), 0).unwrap();
     rig.finish();
     assert_eq!(Rig::names_of(&rig.shelf.rows()), ["old"]);
     // 入れた順の新しいものから
@@ -510,13 +541,13 @@ fn rows_are_newest_first_and_trash_is_separate() {
 fn trash_and_restore_check_the_state() {
     let mut rig = Rig::new();
     let work = saved_work("題", "字");
-    rig.shelf.mirror("cat", &work, true, false, ms(0), 1);
+    rig.shelf.mirror("cat", &work, None, true, false, ms(0), 1);
     rig.finish();
-    assert_eq!(rig.shelf.trash("dog", ms(0)), Err(ShelfError::Missing));
-    assert_eq!(rig.shelf.trash("DOG", ms(0)), Err(ShelfError::Name));
+    assert_eq!(rig.shelf.trash("dog", ms(0), 0), Err(ShelfError::Missing));
+    assert_eq!(rig.shelf.trash("DOG", ms(0), 0), Err(ShelfError::Name));
     assert_eq!(rig.shelf.restore("cat", ms(0)), Err(ShelfError::NotTrashed));
-    rig.shelf.trash("cat", ms(0)).unwrap();
-    assert_eq!(rig.shelf.trash("cat", ms(0)), Err(ShelfError::Trashed));
+    rig.shelf.trash("cat", ms(0), 0).unwrap();
+    assert_eq!(rig.shelf.trash("cat", ms(0), 0), Err(ShelfError::Trashed));
     assert_eq!(rig.shelf.erase("dog", ms(0)), Err(ShelfError::Missing));
 }
 
@@ -525,9 +556,9 @@ fn trash_does_not_touch_the_work() {
     // 本棚の操作は、作品の側に何も頼まない
     let mut rig = Rig::new();
     let work = saved_work("題", "字");
-    rig.shelf.mirror("cat", &work, true, false, ms(0), 1);
+    rig.shelf.mirror("cat", &work, None, true, false, ms(0), 1);
     rig.finish();
-    rig.shelf.trash("cat", ms(1)).unwrap();
+    rig.shelf.trash("cat", ms(1), 0).unwrap();
     rig.finish();
     rig.shelf.restore("cat", ms(2)).unwrap();
     rig.finish();
@@ -538,7 +569,7 @@ fn trash_does_not_touch_the_work() {
 fn opened_time_is_kept() {
     let mut rig = Rig::new();
     let work = saved_work("題", "字");
-    rig.shelf.mirror("cat", &work, true, false, ms(0), 5);
+    rig.shelf.mirror("cat", &work, None, true, false, ms(0), 5);
     rig.finish();
     rig.shelf.opened("cat", 99, ms(1));
     rig.finish();
@@ -554,8 +585,8 @@ fn the_same_name_is_mirrored_into_one_node() {
     let mut rig = Rig::new();
     let work = saved_work("題", "字");
     // 保存を待たずに、続けて写す
-    rig.shelf.mirror("cat", &work, true, true, ms(0), 1);
-    rig.shelf.mirror("cat", &work, true, true, ms(1), 2);
+    rig.shelf.mirror("cat", &work, None, true, true, ms(0), 1);
+    rig.shelf.mirror("cat", &work, None, true, true, ms(1), 2);
     rig.finish();
     let again = Rig::from(&rig.file, true);
     assert_eq!(again.rows().len(), 1);
@@ -568,7 +599,7 @@ fn changes_wait_in_the_queue_until_the_shelf_can_be_written() {
     let mut rig = Rig::start();
     let work = saved_work("題", "字");
     // 開く前
-    assert!(rig.shelf.mirror("cat", &work, true, false, ms(0), 1));
+    assert!(rig.shelf.mirror("cat", &work, None, true, false, ms(0), 1));
     assert_eq!(rig.taken(), 0);
     assert!(!rig.shelf.is_saved());
     // 一覧には、ためた変更も映す
@@ -598,7 +629,7 @@ fn changes_wait_in_the_queue_until_the_shelf_can_be_written() {
 fn a_change_made_in_a_read_only_tab_is_kept_when_the_right_does_not_move() {
     let mut rig = Rig::from(&crafted(&[]), false);
     let work = saved_work("題", "字");
-    assert!(rig.shelf.mirror("cat", &work, true, false, ms(0), 1));
+    assert!(rig.shelf.mirror("cat", &work, None, true, false, ms(0), 1));
     assert_eq!(rig.taken(), 1);
 
     // 移らないまま待つ
@@ -616,7 +647,10 @@ fn a_change_made_in_a_read_only_tab_is_kept_when_the_right_does_not_move() {
 
     // 次に用事ができたとき、頼み直す。前の分も一緒に書く
     let other = saved_work("別", "字字");
-    assert!(rig.shelf.mirror("bird", &other, true, false, secs(100), 2));
+    assert!(
+        rig.shelf
+            .mirror("bird", &other, None, true, false, secs(100), 2)
+    );
     assert_eq!(rig.taken(), 2);
     assert_eq!(rig.shelf.access(), Access::TakingOver);
     rig.opened(true, Some(&crafted(&[])));
@@ -630,7 +664,7 @@ fn a_change_made_in_a_read_only_tab_is_kept_when_the_right_does_not_move() {
 fn the_right_is_asked_again_after_a_refusal_only_when_there_is_something_to_write() {
     let mut rig = Rig::from(&crafted(&[]), false);
     let work = saved_work("題", "字");
-    assert!(rig.shelf.mirror("cat", &work, true, false, ms(0), 1));
+    assert!(rig.shelf.mirror("cat", &work, None, true, false, ms(0), 1));
     assert_eq!(rig.taken(), 1);
     rig.shelf
         .handle(Event::TakeOverFailed(StorageError::Refused), ms(5));
@@ -646,7 +680,7 @@ fn the_right_is_asked_again_after_a_refusal_only_when_there_is_something_to_writ
 fn the_right_is_handed_over_as_soon_as_everything_is_saved() {
     let mut rig = Rig::new();
     let work = saved_work("題", "字");
-    rig.shelf.mirror("cat", &work, true, false, ms(0), 1);
+    rig.shelf.mirror("cat", &work, None, true, false, ms(0), 1);
     // 保存の途中で頼まれたら、保存し終えてから渡す
     rig.shelf.handle(Event::Asked, ms(1));
     assert_eq!(rig.shelf.access(), Access::HandingOver);
@@ -656,7 +690,8 @@ fn the_right_is_handed_over_as_soon_as_everything_is_saved() {
     assert_eq!(rig.shelf.access(), Access::ReadOnly);
     // 渡したあとの用事は、頼み直す
     let other = saved_work("別", "字字");
-    rig.shelf.mirror("bird", &other, true, false, ms(2), 2);
+    rig.shelf
+        .mirror("bird", &other, None, true, false, ms(2), 2);
     assert_eq!(rig.taken(), 1);
 }
 
@@ -717,7 +752,7 @@ fn only_the_earlier_node_of_the_same_name_is_used() {
     assert_eq!(rows.iter().find(|r| r.name == "cat").unwrap().title, "早い");
     // 題名の更新も、使うほうに当てる
     let work = saved_work("更新", "字");
-    rig.shelf.mirror("cat", &work, true, false, ms(0), 5);
+    rig.shelf.mirror("cat", &work, None, true, false, ms(0), 5);
     rig.finish();
     let again = Rig::from(&rig.file, true).shelf.rows();
     assert_eq!(again.len(), 2);
@@ -726,7 +761,7 @@ fn only_the_earlier_node_of_the_same_name_is_used() {
         "更新"
     );
     // ゴミ箱に入れても、出さないほうは出てこない
-    rig.shelf.trash("cat", ms(1)).unwrap();
+    rig.shelf.trash("cat", ms(1), 0).unwrap();
     rig.finish();
     let again = Rig::from(&rig.file, true);
     assert_eq!(Rig::names_of(&again.shelf.rows()), ["dog"]);
@@ -761,6 +796,8 @@ fn works_missing_from_the_shelf_are_looked_at_and_added() {
             title: String::new(),
             count: None,
             changed: 1,
+            excerpt: None,
+            place: None,
         },
     );
     // 書いている間に足した分は、その保存のあとに続けて保存する
@@ -818,9 +855,9 @@ fn an_entry_without_a_folder_is_marked_and_never_removed() {
 fn a_work_in_the_trash_is_not_looked_at_again() {
     let mut rig = Rig::new();
     let work = saved_work("題", "字");
-    rig.shelf.mirror("cat", &work, true, false, ms(0), 1);
+    rig.shelf.mirror("cat", &work, None, true, false, ms(0), 1);
     rig.finish();
-    rig.shelf.trash("cat", ms(1)).unwrap();
+    rig.shelf.trash("cat", ms(1), 0).unwrap();
     rig.finish();
     rig.names(&["cat"]);
     assert!(rig.works.borrow().looked.is_empty());
@@ -832,7 +869,7 @@ fn a_looked_work_that_got_into_the_shelf_meanwhile_is_not_added_twice() {
     rig.names(&["cat"]);
     assert_eq!(rig.works.borrow().looked, ["cat"]);
     let work = saved_work("本物", "字");
-    rig.shelf.mirror("cat", &work, true, false, ms(0), 9);
+    rig.shelf.mirror("cat", &work, None, true, false, ms(0), 9);
     rig.finish();
     rig.found("cat", "読んだ", Some(1), 1);
     rig.finish();
@@ -848,9 +885,9 @@ fn with_trashed(names: &[&str]) -> Rig {
     for (index, name) in names.iter().enumerate() {
         let work = saved_work("題", "字");
         rig.shelf
-            .mirror(name, &work, true, false, ms(0), index as u64);
+            .mirror(name, &work, None, true, false, ms(0), index as u64);
         rig.finish();
-        rig.shelf.trash(name, ms(1)).unwrap();
+        rig.shelf.trash(name, ms(1), 0).unwrap();
         rig.finish();
     }
     rig.names(names);
@@ -861,7 +898,7 @@ fn with_trashed(names: &[&str]) -> Rig {
 fn only_a_trashed_work_can_be_erased() {
     let mut rig = Rig::new();
     let work = saved_work("題", "字");
-    rig.shelf.mirror("cat", &work, true, false, ms(0), 1);
+    rig.shelf.mirror("cat", &work, None, true, false, ms(0), 1);
     rig.finish();
     assert_eq!(rig.shelf.erase("cat", ms(1)), Err(ShelfError::NotTrashed));
     assert!(rig.works.borrow().erased.is_empty());
@@ -1046,10 +1083,10 @@ fn erasing_only_removes_the_asked_work() {
 fn trashing(name: &str) -> Rig {
     let mut rig = Rig::new();
     let work = saved_work("題", "字");
-    rig.shelf.mirror(name, &work, true, false, ms(0), 1);
+    rig.shelf.mirror(name, &work, None, true, false, ms(0), 1);
     rig.finish();
     rig.names(&[name]);
-    rig.shelf.trash(name, ms(1)).unwrap();
+    rig.shelf.trash(name, ms(1), 0).unwrap();
     assert_eq!(rig.saving(), 1);
     rig
 }
@@ -1080,7 +1117,7 @@ fn the_erase_waits_for_every_save_that_is_still_running() {
     // 保存している間に、さらに変更が入った。全部が残ってから頼む
     let mut rig = trashing("cat");
     let work = saved_work("新しい題", "字");
-    rig.shelf.mirror("dog", &work, true, false, ms(2), 2);
+    rig.shelf.mirror("dog", &work, None, true, false, ms(2), 2);
     rig.shelf.erase("cat", ms(3)).unwrap();
     let first = mem::take(&mut rig.calls.borrow_mut().saves);
     assert_eq!(first.len(), 1);
@@ -1527,7 +1564,7 @@ impl Sim {
             }
             (1, Some(name)) => {
                 self.log.push(format!("タブ{tab}で{name}をゴミ箱へ"));
-                let _ = self.tabs[tab].shelf.trash(&name, now);
+                let _ = self.tabs[tab].shelf.trash(&name, now, 0);
             }
             (2 | 3, Some(name)) => {
                 self.log.push(format!("タブ{tab}で{name}を消す"));
@@ -1540,7 +1577,7 @@ impl Sim {
                 self.known.push(name.clone());
                 let work = saved_work("題", "字");
                 let shelf = &mut self.tabs[tab].shelf;
-                shelf.mirror(&name, &work, true, false, now, self.now);
+                shelf.mirror(&name, &work, None, true, false, now, self.now);
             }
             (5 | 6, _) => self.ask(),
             (7, _) => self.grant(),
@@ -1719,7 +1756,7 @@ fn a_damaged_shelf_is_rebuilt_from_the_folders() {
     let mut rig = Rig::start();
     // ためた変更は、作り直したあとに当てる
     let work = saved_work("題", "字");
-    rig.shelf.mirror("cat", &work, true, false, ms(0), 1);
+    rig.shelf.mirror("cat", &work, None, true, false, ms(0), 1);
     assert!(!rig.shelf.damaged());
     let error = StorageError::Data(sync::Error::Malformed);
     rig.shelf.handle(Event::Stopped(error), ms(1));
@@ -1804,6 +1841,601 @@ fn a_stopped_shelf_does_not_queue_or_look() {
     rig.shelf.handle(Event::Stopped(StorageError::Full), ms(1));
     assert!(rig.works.borrow().looked.is_empty());
     let work = saved_work("題", "字");
-    assert!(!rig.shelf.mirror("cat", &work, true, false, ms(2), 1));
+    assert!(!rig.shelf.mirror("cat", &work, None, true, false, ms(2), 1));
     assert!(rig.shelf.rows().is_empty());
+}
+
+// --- 文の続きと場面の名前（#219） ---
+
+/// 書ける状態で開いた、空の作品。
+fn opened_work() -> Work<Fake> {
+    let mut work = Work::new(Fake::default(), 1, ms(0));
+    let opened = Event::Opened {
+        writable: true,
+        stored: None,
+        at: 0,
+    };
+    work.handle(opened, ms(0));
+    work
+}
+
+/// 場面1つの作品。段落ごとの文字を、場面の本文に足す。場面の題名は `scene`。
+fn scened(scene: &str, paras: &[&str]) -> (Work<Fake>, Home, Vec<ParaId>) {
+    let mut work = Work::new(Fake::default(), 1, ms(0));
+    let opened = Event::Opened {
+        writable: true,
+        stored: None,
+        at: 0,
+    };
+    work.handle(opened, ms(0));
+    let created = work.create(Kind::Scene, None, None, scene, ms(0)).unwrap();
+    let home = Home {
+        node: created.node,
+        part: Part::Body,
+    };
+    let ids = paras
+        .iter()
+        .map(|text| {
+            let content = Content::plain(*text);
+            work.append_paragraph(home, content, ms(0)).unwrap()
+        })
+        .collect();
+    (work, home, ids)
+}
+
+fn spot(home: Home, para: ParaId, byte: usize) -> Option<Spot> {
+    Some(Spot {
+        home,
+        pos: Pos { para, byte },
+    })
+}
+
+fn chars(c: char, n: usize) -> String {
+    c.to_string().repeat(n)
+}
+
+#[test]
+fn glimpse_takes_the_120_chars_before_the_spot_across_paragraphs() {
+    let (a, b, c) = (chars('あ', 100), chars('い', 100), chars('う', 100));
+    let (work, home, ids) = scened("", &[&a, &b, &c]);
+    // 3つ目の段落の、50字目の後ろまで。区切りは入れずにつなぐ
+    let at = spot(home, ids[2], "う".len() * 50);
+    let got = glimpse(work.view().unwrap(), at);
+    assert_eq!(
+        got.excerpt,
+        format!("{}{}", chars('い', 70), chars('う', 50))
+    );
+    assert_eq!(got.excerpt.chars().count(), EXCERPT_CHARS);
+    // 2つ目の段落の途中なら、3つ目は入らず、120字に満たないので前から全部
+    let at = spot(home, ids[1], "い".len() * 10);
+    let got = glimpse(work.view().unwrap(), at);
+    assert_eq!(
+        got.excerpt,
+        format!("{}{}", chars('あ', 100), chars('い', 10))
+    );
+}
+
+#[test]
+fn glimpse_takes_everything_when_it_is_short() {
+    let (work, home, ids) = scened("", &["夜が明けた。", "", "鳥が鳴く。"]);
+    let state = work.view().unwrap();
+    let got = glimpse(state, spot(home, ids[2], "鳥が鳴く。".len()));
+    assert_eq!(got.excerpt, "夜が明けた。鳥が鳴く。");
+    // spot が無ければ、場面の終わりまで
+    assert_eq!(glimpse(state, None).excerpt, "夜が明けた。鳥が鳴く。");
+}
+
+#[test]
+fn glimpse_ends_the_scene_when_the_spot_paragraph_is_gone() {
+    let (mut work, home, ids) = scened("", &["一つ目。", "二つ目。", "三つ目。"]);
+    let state = work.view().unwrap();
+    let version = state
+        .paragraph(ids[1])
+        .unwrap()
+        .main
+        .as_ref()
+        .unwrap()
+        .version;
+    let at = spot(home, ids[1], 3);
+    assert_eq!(glimpse(state, at).excerpt, "一つ目。二");
+    let op = Op::Remove {
+        para: ids[1],
+        from: version,
+    };
+    work.push(op, ms(0)).unwrap();
+    // 消えた段落を指していたら、場面の最後の段落の終わり
+    let got = glimpse(work.view().unwrap(), at);
+    assert_eq!(got.excerpt, "一つ目。三つ目。");
+}
+
+#[test]
+fn glimpse_stops_inside_the_paragraph_at_a_char_boundary() {
+    let (work, home, ids) = scened("", &["あいうえお"]);
+    let state = work.view().unwrap();
+    // 文字の途中のバイトは、その前の文字まで
+    assert_eq!(glimpse(state, spot(home, ids[0], 7)).excerpt, "あい");
+    // 長さを超えていたら、段落の終わり
+    assert_eq!(
+        glimpse(state, spot(home, ids[0], 1000)).excerpt,
+        "あいうえお"
+    );
+    assert_eq!(glimpse(state, spot(home, ids[0], 0)).excerpt, "");
+}
+
+#[test]
+fn glimpse_uses_the_first_scene_when_the_spot_scene_is_in_the_trash() {
+    let (mut work, home, _) = scened("先", &["先の場面。"]);
+    let second = work
+        .create(Kind::Scene, None, Some(home.node), "後", ms(0))
+        .unwrap();
+    let second = Home {
+        node: second.node,
+        part: Part::Body,
+    };
+    let para = work
+        .append_paragraph(second, Content::plain("後の場面。"), ms(0))
+        .unwrap();
+    let at = spot(second, para, "後の場面。".len());
+    let got = glimpse(work.view().unwrap(), at);
+    assert_eq!(
+        (got.excerpt.as_str(), got.place.as_str()),
+        ("後の場面。", "後")
+    );
+
+    work.trash(second.node, ms(0)).unwrap();
+    let got = glimpse(work.view().unwrap(), at);
+    assert_eq!(
+        (got.excerpt.as_str(), got.place.as_str()),
+        ("先の場面。", "先")
+    );
+
+    // 場面が上の節ごとゴミ箱にあるときも同じ
+    let chapter = work.create(Kind::Chapter, None, None, "章", ms(0)).unwrap();
+    let episode = work
+        .create(Kind::Episode, Some(chapter.node), None, "話", ms(0))
+        .unwrap();
+    let inner = Home {
+        node: episode.scene.unwrap(),
+        part: Part::Body,
+    };
+    let para = work
+        .append_paragraph(inner, Content::plain("章の中。"), ms(0))
+        .unwrap();
+    work.trash(chapter.node, ms(0)).unwrap();
+    let got = glimpse(work.view().unwrap(), spot(inner, para, 3));
+    assert_eq!(got.excerpt, "先の場面。");
+}
+
+#[test]
+fn glimpse_of_an_empty_work_is_empty() {
+    let mut work = Work::new(Fake::default(), 1, ms(0));
+    let opened = Event::Opened {
+        writable: true,
+        stored: None,
+        at: 0,
+    };
+    work.handle(opened, ms(0));
+    assert_eq!(glimpse(work.view().unwrap(), None), Glimpse::default());
+
+    // 場面だけがあって、文字が無い
+    let (work, home, _) = scened("", &[]);
+    let got = glimpse(
+        work.view().unwrap(),
+        spot(home, ParaId(model::OpId::default()), 0),
+    );
+    assert_eq!(got, Glimpse::default());
+}
+
+#[test]
+fn glimpse_trims_whitespace_including_ideographic_space() {
+    let (work, _, _) = scened("", &["　　あ", "い　\u{3000} "]);
+    assert_eq!(glimpse(work.view().unwrap(), None).excerpt, "あい");
+    // 空白だけなら空
+    let (work, _, _) = scened("", &["　 ", "　"]);
+    assert_eq!(glimpse(work.view().unwrap(), None).excerpt, "");
+    // 120字に入る空白は、数に入れてから落とす
+    let text = format!("う{}{}", chars('　', 10), chars('あ', 110));
+    let (work, _, _) = scened("", &[&text]);
+    assert_eq!(
+        glimpse(work.view().unwrap(), None).excerpt,
+        chars('あ', 110)
+    );
+}
+
+#[test]
+fn glimpse_place_is_the_scene_title_or_else_the_episode_title() {
+    // 場面が1つで題名も無い話は、話の題名
+    let mut work = Work::new(Fake::default(), 1, ms(0));
+    let opened = Event::Opened {
+        writable: true,
+        stored: None,
+        at: 0,
+    };
+    work.handle(opened, ms(0));
+    let episode = work
+        .create(Kind::Episode, None, None, "第一話", ms(0))
+        .unwrap();
+    assert_eq!(glimpse(work.view().unwrap(), None).place, "第一話");
+
+    // 場面を足して、題名を付ける。場面の題名が先
+    let second = work
+        .create(
+            Kind::Scene,
+            Some(episode.node),
+            episode.scene,
+            "雨の駅",
+            ms(0),
+        )
+        .unwrap();
+    // 初めの場面（題名が空）は話の題名
+    assert_eq!(glimpse(work.view().unwrap(), None).place, "第一話");
+    let home = Home {
+        node: second.node,
+        part: Part::Body,
+    };
+    let para = work
+        .append_paragraph(home, Content::plain("あ"), ms(0))
+        .unwrap();
+    let got = glimpse(work.view().unwrap(), spot(home, para, 3));
+    assert_eq!(got.place, "雨の駅");
+
+    // 話の題名も空なら空
+    work.push(
+        Op::Title {
+            node: episode.node,
+            title: String::new(),
+        },
+        ms(0),
+    )
+    .unwrap();
+    assert_eq!(glimpse(work.view().unwrap(), None).place, "");
+}
+
+#[test]
+fn glimpse_place_is_cut_at_40_chars() {
+    let title = chars('場', PLACE_CHARS + 5);
+    let (work, _, _) = scened(&title, &["あ"]);
+    let got = glimpse(work.view().unwrap(), None);
+    assert_eq!(got.place, chars('場', PLACE_CHARS));
+    let title = chars('場', PLACE_CHARS);
+    let (work, _, _) = scened(&title, &["あ"]);
+    assert_eq!(glimpse(work.view().unwrap(), None).place, title);
+}
+
+#[test]
+fn glimpse_leaves_out_ruby_and_emphasis() {
+    use model::{Mark, MarkKind};
+    let (mut work, home, ids) = scened("", &["漢字を書く"]);
+    let version = work
+        .view()
+        .unwrap()
+        .paragraph(ids[0])
+        .unwrap()
+        .main
+        .as_ref()
+        .unwrap()
+        .version;
+    let mark = Mark {
+        range: 0..6,
+        kind: MarkKind::Ruby("かんじ".to_owned()),
+    };
+    let change = model::Change::Mark(mark);
+    work.push(
+        Op::Edit {
+            para: ids[0],
+            from: version,
+            changes: vec![change],
+        },
+        ms(0),
+    )
+    .unwrap();
+    let got = glimpse(work.view().unwrap(), spot(home, ids[0], "漢字を書く".len()));
+    assert_eq!(got.excerpt, "漢字を書く");
+}
+
+// --- 本棚の記録に写す ---
+
+/// 話を1つ作り、場面に書いた作品。写す所は、2つ目の段落の2字目まで。
+fn episode_work(title: &str, paras: &[&str]) -> (Work<Fake>, Home, Vec<ParaId>) {
+    let mut work = opened_work();
+    work.push(Op::Work(WorkField::Title(title.to_owned())), ms(0))
+        .unwrap();
+    let created = work
+        .create(Kind::Episode, None, None, "第一話", ms(0))
+        .unwrap();
+    let home = Home {
+        node: created.scene.unwrap(),
+        part: Part::Body,
+    };
+    let ids = paras
+        .iter()
+        .map(|text| {
+            work.append_paragraph(home, Content::plain(*text), ms(0))
+                .unwrap()
+        })
+        .collect();
+    finish(&mut work);
+    (work, home, ids)
+}
+
+#[test]
+fn mirror_copies_the_excerpt_and_the_place() {
+    let mut rig = Rig::new();
+    let (work, home, ids) = episode_work("題", &["春のはじめ。", "風が吹いた。さらに続く。"]);
+    let at = spot(home, ids[1], "風が吹いた。".len());
+    assert!(rig.shelf.mirror("cat", &work, at, true, false, ms(0), 5));
+    rig.finish();
+    let row = &rig.shelf.rows()[0];
+    assert_eq!(row.excerpt.as_deref(), Some("春のはじめ。風が吹いた。"));
+    assert_eq!(row.place.as_deref(), Some("第一話"));
+
+    // 開き直しても残る
+    let again = Rig::from(&rig.file, true).shelf.rows();
+    assert_eq!(
+        again[0].excerpt.as_deref(),
+        Some("春のはじめ。風が吹いた。")
+    );
+    assert_eq!(again[0].place.as_deref(), Some("第一話"));
+}
+
+#[test]
+fn mirror_keeps_the_excerpt_when_only_the_title_changed() {
+    let mut rig = Rig::new();
+    let (mut work, home, ids) = episode_work("題", &["春のはじめ。", "風が吹いた。さらに続く。"]);
+    let at = spot(home, ids[1], "風が吹いた。".len());
+    rig.shelf.mirror("cat", &work, at, true, false, ms(0), 5);
+    rig.finish();
+    let before = rig.shelf.rows()[0].clone();
+
+    // 書かずに題名だけ変える。spot が無くても、初めの場面の抜粋で上書きしない
+    write(&mut work, Some("新しい題"), "", ms(10));
+    assert!(rig.shelf.mirror("cat", &work, None, false, true, ms(10), 6));
+    rig.finish();
+    let row = &rig.shelf.rows()[0];
+    assert_eq!(row.title, "新しい題");
+    assert_eq!(row.excerpt, before.excerpt);
+    assert_eq!(row.place, before.place);
+    assert_eq!(row.changed, before.changed);
+
+    // 書いたら作り直す
+    assert!(rig.shelf.mirror("cat", &work, None, true, true, ms(20), 7));
+    rig.finish();
+    let row = &rig.shelf.rows()[0];
+    assert_ne!(row.excerpt, before.excerpt);
+}
+
+#[test]
+fn mirror_writes_the_excerpt_into_a_section_that_has_none_even_without_writing() {
+    // 抜粋の欄が無い古い記録
+    let file = crafted(&[(Some(b"cat"), "題", Some(&number(2)), Some(&number(9)))]);
+    let mut rig = Rig::from(&file, true);
+    assert_eq!(rig.shelf.rows()[0].excerpt, None);
+    let (work, _, _) = episode_work("題", &["古い作品の文。"]);
+    // 題名も同じで、書いてもいない。それでも抜粋が無いので写す
+    assert!(
+        rig.shelf
+            .mirror("cat", &work, None, false, false, ms(1), 50)
+    );
+    assert_eq!(rig.saving(), 1);
+    rig.finish();
+    let row = &rig.shelf.rows()[0];
+    assert_eq!(row.excerpt.as_deref(), Some("古い作品の文。"));
+    assert_eq!(row.place.as_deref(), Some("第一話"));
+    // 書いていないので、時刻は動かない
+    assert_eq!(row.changed, 9);
+
+    // 写し終えたら、書かない限り何も書かない
+    assert!(
+        rig.shelf
+            .mirror("cat", &work, None, false, false, ms(2), 60)
+    );
+    assert!(rig.shelf.mirror("cat", &work, None, false, true, ms(3), 70));
+    assert_eq!(rig.saving(), 0);
+}
+
+#[test]
+fn mirror_writes_only_when_the_excerpt_differs() {
+    let mut rig = Rig::new();
+    let (work, home, ids) = episode_work("題", &["春のはじめ。"]);
+    let at = spot(home, ids[0], "春".len());
+    rig.shelf.mirror("cat", &work, at, true, true, ms(0), 5);
+    rig.finish();
+    let size = rig.file.len();
+    // 同じ抜粋なら、強制しても何も書かない
+    assert!(rig.shelf.mirror("cat", &work, at, true, true, ms(10), 5));
+    assert_eq!(rig.saving(), 0);
+    assert_eq!(rig.file.len(), size);
+}
+
+#[test]
+fn an_unreadable_excerpt_is_none_and_gets_mirrored_again() {
+    let mut replica = Replica::new(1, 0);
+    let place = Place {
+        parent: None,
+        order: Order::between(None, None, 1),
+    };
+    let kind = Kind::Item("work".to_owned());
+    let title = "題".to_owned();
+    let node = replica.push(Op::CreateNode { kind, place, title }).unwrap();
+    let node = NodeId(node);
+    for (key, value) in [
+        ("name", &b"cat"[..]),
+        ("excerpt", &[0xff, 0xfe][..]),
+        ("place", &[0xc3][..]),
+    ] {
+        let (key, value) = (key.to_owned(), Some(value.to_vec()));
+        replica.push(Op::Field { node, key, value }).unwrap();
+    }
+    let Some(Save::Rewrite { file, .. }) = replica.to_save() else {
+        panic!();
+    };
+    let mut rig = Rig::from(&file, true);
+    let row = &rig.shelf.rows()[0];
+    assert_eq!((row.excerpt.clone(), row.place.clone()), (None, None));
+    let (work, _, _) = episode_work("題", &["直った。"]);
+    assert!(rig.shelf.mirror("cat", &work, None, false, false, ms(1), 5));
+    rig.finish();
+    assert_eq!(rig.shelf.rows()[0].excerpt.as_deref(), Some("直った。"));
+}
+
+#[test]
+fn a_looked_work_brings_its_excerpt_into_the_shelf() {
+    let mut rig = Rig::new();
+    rig.names(&["old", "odd"]);
+    rig.looked(
+        "old",
+        Look::Found {
+            title: "題".to_owned(),
+            count: Some(3),
+            changed: 8,
+            excerpt: Some("文の続き".to_owned()),
+            place: Some("場面".to_owned()),
+        },
+    );
+    rig.finish();
+    let row = &rig.shelf.rows()[0];
+    assert_eq!(row.excerpt.as_deref(), Some("文の続き"));
+    assert_eq!(row.place.as_deref(), Some("場面"));
+    // 読めなかった抜粋は、無いまま
+    rig.found("odd", "別", Some(1), 1);
+    rig.finish();
+    let odd = rig.shelf.rows().into_iter().find(|row| row.name == "odd");
+    assert_eq!(odd.unwrap().excerpt, None);
+}
+
+#[test]
+fn trash_records_the_time_and_restore_clears_it() {
+    let mut rig = Rig::new();
+    let work = saved_work("題", "字");
+    rig.shelf.mirror("cat", &work, None, true, false, ms(0), 1);
+    rig.shelf.mirror("dog", &work, None, true, false, ms(0), 2);
+    rig.finish();
+    assert_eq!(rig.shelf.rows()[0].trashed_at, None);
+
+    rig.shelf.trash("cat", ms(1), 777).unwrap();
+    // 保存を待たずに、画面は入れた時刻を読める
+    assert_eq!(rig.shelf.trash_rows()[0].trashed_at, Some(777));
+    assert_eq!(rig.shelf.rows().len(), 1);
+    assert_eq!(rig.shelf.rows()[0].trashed_at, None);
+    rig.finish();
+    assert_eq!(rig.shelf.trash_rows()[0].trashed_at, Some(777));
+    let again = Rig::from(&rig.file, true).shelf;
+    assert_eq!(again.trash_rows()[0].trashed_at, Some(777));
+
+    // ゴミ箱に入れ直しても、入っている間は時刻を変えない
+    assert_eq!(rig.shelf.trash("cat", ms(2), 999), Err(ShelfError::Trashed));
+    assert_eq!(rig.shelf.trash_rows()[0].trashed_at, Some(777));
+
+    rig.shelf.restore("cat", ms(3)).unwrap();
+    assert!(rig.shelf.trash_rows().is_empty());
+    assert!(rig.shelf.rows().iter().all(|row| row.trashed_at.is_none()));
+    rig.finish();
+    let again = Rig::from(&rig.file, true).shelf;
+    assert!(again.rows().iter().all(|row| row.trashed_at.is_none()));
+
+    // もう1度入れると、新しい時刻
+    rig.shelf.trash("cat", ms(4), 1234).unwrap();
+    rig.finish();
+    assert_eq!(rig.shelf.trash_rows()[0].trashed_at, Some(1234));
+}
+
+#[test]
+fn a_trashed_section_without_a_time_has_none() {
+    let mut rig = Rig::new();
+    let work = saved_work("題", "字");
+    rig.shelf.mirror("cat", &work, None, true, false, ms(0), 1);
+    rig.finish();
+    rig.shelf.trash("cat", ms(1), 5).unwrap();
+    rig.finish();
+    // 時刻の欄が読めない値のとき
+    let mut replica = Replica::new(1, 0);
+    let place = Place {
+        parent: None,
+        order: Order::between(None, None, 1),
+    };
+    let kind = Kind::Item("work".to_owned());
+    let node = NodeId(
+        replica
+            .push(Op::CreateNode {
+                kind,
+                place,
+                title: "古い".to_owned(),
+            })
+            .unwrap(),
+    );
+    for (key, value) in [("name", &b"old"[..]), ("trashed_at", &[1, 2][..])] {
+        let (key, value) = (key.to_owned(), Some(value.to_vec()));
+        replica.push(Op::Field { node, key, value }).unwrap();
+    }
+    replica.push(Op::Trash { node }).unwrap();
+    let Some(Save::Rewrite { file, .. }) = replica.to_save() else {
+        panic!();
+    };
+    let rig = Rig::from(&file, true);
+    let rows = rig.shelf.trash_rows();
+    assert_eq!((rows.len(), rows[0].trashed_at), (1, None));
+}
+
+#[test]
+fn is_erasing_is_true_from_the_request_until_the_answer() {
+    let mut rig = trashing("cat");
+    assert!(!rig.shelf.is_erasing("cat"));
+    rig.shelf.erase("cat", ms(2)).unwrap();
+    assert!(rig.shelf.is_erasing("cat"));
+    assert!(!rig.shelf.is_erasing("dog"));
+    rig.finish();
+    assert!(rig.shelf.is_erasing("cat"));
+    rig.shelf.handle_works(erased("cat", Ok(())), ms(4));
+    assert!(!rig.shelf.is_erasing("cat"));
+    rig.finish();
+}
+
+#[test]
+fn seed_puts_works_without_folders_into_the_shelf() {
+    let mut rig = Rig::new();
+    rig.names(&[]);
+    let seeds = vec![
+        Seed {
+            name: "seed0".to_owned(),
+            title: "海辺の町".to_owned(),
+            count: 84210,
+            changed: 20,
+            excerpt: "改札を抜けると。".to_owned(),
+            place: "待合室".to_owned(),
+        },
+        Seed {
+            name: "seed1".to_owned(),
+            title: "星の庭".to_owned(),
+            count: 540,
+            changed: 10,
+            excerpt: String::new(),
+            place: String::new(),
+        },
+    ];
+    rig.shelf.seed(seeds, ms(0));
+    rig.finish();
+    let rows = rig.shelf.rows();
+    assert_eq!(Rig::names_of(&rows), ["seed0", "seed1"]);
+    assert_eq!(rows[0].count, Some(84210));
+    assert_eq!(rows[0].excerpt.as_deref(), Some("改札を抜けると。"));
+    assert_eq!(rows[0].place.as_deref(), Some("待合室"));
+    // 空の作品の抜粋は、「無い」ではなく「空」
+    assert_eq!(rows[1].excerpt.as_deref(), Some(""));
+    // フォルダは作らない
+    assert!(rows.iter().all(|row| row.missing));
+    // 同じ名前を入れ直しても、増えない
+    rig.shelf.seed(
+        vec![Seed {
+            name: "seed0".to_owned(),
+            title: "別".to_owned(),
+            count: 1,
+            changed: 1,
+            excerpt: String::new(),
+            place: String::new(),
+        }],
+        ms(1),
+    );
+    rig.finish();
+    assert_eq!(rig.shelf.rows().len(), 2);
+    assert_eq!(rig.shelf.rows()[0].title, "海辺の町");
 }

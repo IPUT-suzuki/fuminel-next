@@ -23,7 +23,7 @@ use std::{
     time::Duration,
 };
 
-use model::{DeviceId, Kind, NodeId, Op, OpId, Order, Place, State};
+use model::{DeviceId, Home, Kind, NodeId, Op, OpId, Order, Part, Place, Pos, State};
 use sync::Replica;
 
 use crate::{Access, Counts, Event, Machine, Problem, Storage, StorageError, Work, WriteError};
@@ -41,6 +41,17 @@ const NAME: &str = "name";
 const COUNT: &str = "count";
 const CHANGED: &str = "changed";
 const OPENED: &str = "opened";
+/// 文の続き（UTF-8）。作品を開かずに、開いた本に出すための写し。
+const EXCERPT: &str = "excerpt";
+/// 文の続きがある場面の名前（UTF-8）。
+const PLACE: &str = "place";
+/// ゴミ箱に入れた時刻（1970年からのマイクロ秒）。
+const TRASHED_AT: &str = "trashed_at";
+
+/// 文の続きの字数（`char` の数）の上限。
+pub const EXCERPT_CHARS: usize = 120;
+/// 場面の名前の字数（`char` の数）の上限。
+pub const PLACE_CHARS: usize = 40;
 
 /// 作品の名前として使えるか。英小文字と数字だけの64字まで。パスに使うので、ほかは受けない。
 pub fn is_name(name: &str) -> bool {
@@ -75,6 +86,103 @@ fn total(state: &State, counts: &mut Counts) -> usize {
     top.map(|(id, _)| counts.characters(*id)).sum()
 }
 
+/// 最後に書いた所。文の続きは、ここまでの文から作る。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Spot {
+    pub home: Home,
+    pub pos: Pos,
+}
+
+/// 開いた本に出す、作品の「文の続き」と、その場面の名前。
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Glimpse {
+    /// 書いた所の終わりまでの文。[`EXCERPT_CHARS`] 字まで。ルビの読みや傍点は入れない
+    pub excerpt: String,
+    /// その場面の名前。[`PLACE_CHARS`] 字まで
+    pub place: String,
+}
+
+/// ゴミ箱に無い場面のうち、並びがいちばん前のもの。
+///
+/// [`Work::scene`] と同じ決まりだが、上の節がゴミ箱にある場面も除く。
+fn first_scene(state: &State) -> Option<NodeId> {
+    let scenes = state.nodes.iter();
+    let scenes = scenes.filter(|(id, node)| node.kind == Kind::Scene && !state.is_trashed(**id));
+    scenes
+        .min_by_key(|(id, node)| (&node.order, **id))
+        .map(|(id, _)| *id)
+}
+
+/// 開いた本に出す文の続きと場面の名前を作る。`spot` は最後に書いた所で、無ければ初めの場面。
+///
+/// 場面は、`spot` の場面がゴミ箱に無ければそれ、無ければ初めの場面。場面が無ければ両方空。
+/// 文は、書いた所（その段落がもう無ければ場面の終わり）から前へ、段落をまたいで区切りなしにつなぎ、
+/// 最後の [`EXCERPT_CHARS`] 字から前後の空白を落とす。
+/// 場面の名前は、場面の題名。空なら話の題名（場面が1つで題名も無い話は、題名のある話の名前になる）。
+pub fn glimpse(state: &State, spot: Option<Spot>) -> Glimpse {
+    let scene = spot
+        .map(|spot| spot.home.node)
+        .filter(|node| {
+            let found = state.nodes.get(node);
+            found.is_some_and(|found| found.kind == Kind::Scene) && !state.is_trashed(*node)
+        })
+        .or_else(|| first_scene(state));
+    let Some(scene) = scene else {
+        return Glimpse::default();
+    };
+    let home = Home {
+        node: scene,
+        part: Part::Body,
+    };
+    let body = state.body(home);
+    // 終わりの位置。書いた所の段落がもう無ければ、場面の最後の段落の終わり
+    let end = spot
+        .and_then(|spot| {
+            body.iter()
+                .position(|para| para.id == spot.pos.para)
+                .zip(Some(spot.pos.byte))
+        })
+        .or_else(|| Some((body.len().checked_sub(1)?, usize::MAX)));
+    let mut tail: Vec<char> = Vec::new();
+    if let Some((last, byte)) = end {
+        for (at, para) in body[..=last].iter().enumerate().rev() {
+            let Some(main) = &para.main else {
+                continue;
+            };
+            let text = main.content.text.as_str();
+            let text = if at == last {
+                let mut cut = byte.min(text.len());
+                while !text.is_char_boundary(cut) {
+                    cut -= 1;
+                }
+                &text[..cut]
+            } else {
+                text
+            };
+            let room = EXCERPT_CHARS - tail.len();
+            tail.extend(text.chars().rev().take(room));
+            if tail.len() >= EXCERPT_CHARS {
+                break;
+            }
+        }
+    }
+    tail.reverse();
+    let excerpt: String = tail.into_iter().collect();
+    let excerpt = excerpt.trim().to_owned();
+    let node = &state.nodes[&scene];
+    let episode = node.parent.and_then(|parent| state.nodes.get(&parent));
+    let episode = episode.filter(|parent| parent.kind == Kind::Episode);
+    let title = if node.title.is_empty() {
+        episode.map_or("", |episode| episode.title.as_str())
+    } else {
+        node.title.as_str()
+    };
+    Glimpse {
+        excerpt,
+        place: title.chars().take(PLACE_CHARS).collect(),
+    }
+}
+
 // --- 窓口 ---
 
 /// 端末にある作品のフォルダへの頼み。どれもすぐに戻り、結果は [`WorksEvent`] で返す。
@@ -102,6 +210,10 @@ pub enum Look {
         count: Option<usize>,
         /// 最後に書いた時刻（1970年からのマイクロ秒）。ファイルの更新時刻から取る
         changed: u64,
+        /// 文の続き。読めなければ `None`
+        excerpt: Option<String>,
+        /// 文の続きがある場面の名前。読めなければ `None`
+        place: Option<String>,
     },
 }
 
@@ -168,6 +280,12 @@ pub struct Row {
     pub opened: Option<u64>,
     /// 本棚にあるが、端末にフォルダが無い。本棚からは消さない
     pub missing: bool,
+    /// 文の続き。本棚の記録にまだ無い（古い記録）か、読めない値なら `None`。空の作品は `Some("")`
+    pub excerpt: Option<String>,
+    /// 文の続きがある場面の名前。まだ無いか、読めない値なら `None`
+    pub place: Option<String>,
+    /// ゴミ箱に入れた時刻（1970年からのマイクロ秒）。ゴミ箱に無いか、残っていないか、読めない値なら `None`
+    pub trashed_at: Option<u64>,
 }
 
 /// 入れた順。記録の番号（端末ごとの通し番号）で決める。
@@ -185,6 +303,8 @@ struct Entry {
     changed: u64,
     /// 作るときだけ使う
     opened: Option<u64>,
+    excerpt: Option<String>,
+    place: Option<String>,
 }
 
 #[derive(Clone, Debug)]
@@ -193,11 +313,18 @@ struct Item {
     nodes: Vec<NodeId>,
     entry: Entry,
     trashed: Option<When>,
+    /// ゴミ箱にあるときだけ持つ
+    trashed_at: Option<u64>,
 }
 
 fn number(fields: &BTreeMap<String, Vec<u8>>, key: &str) -> Option<u64> {
     let bytes = fields.get(key)?;
     Some(u64::from_le_bytes(bytes.as_slice().try_into().ok()?))
+}
+
+fn text(fields: &BTreeMap<String, Vec<u8>>, key: &str) -> Option<String> {
+    let bytes = fields.get(key)?;
+    std::str::from_utf8(bytes).ok().map(str::to_owned)
 }
 
 /// 本棚の節を、名前ごとに読む。同じ名前の節が2つあれば、`placed` の早いほうだけを使う。
@@ -226,11 +353,15 @@ fn items(state: &State) -> BTreeMap<String, Item> {
             count: number(&node.fields, COUNT).and_then(|count| usize::try_from(count).ok()),
             changed: number(&node.fields, CHANGED).unwrap_or(0),
             opened: number(&node.fields, OPENED),
+            excerpt: text(&node.fields, EXCERPT),
+            place: text(&node.fields, PLACE),
         };
+        let trashed = node.trashed.map(when);
         let item = Item {
             nodes: nodes.into_iter().map(|(_, id)| id).collect(),
             entry,
-            trashed: node.trashed.map(when),
+            trashed_at: number(&node.fields, TRASHED_AT).filter(|_| trashed.is_some()),
+            trashed,
         };
         items.insert(name, item);
     }
@@ -247,7 +378,8 @@ enum Change {
     /// あれば題名・字数・時刻を直し、無ければ足す
     Mirror(Entry),
     Opened(String, u64),
-    Trash(String),
+    /// 名前と、入れた時刻（1970年からのマイクロ秒）
+    Trash(String, u64),
     Restore(String),
     /// 節を消す。同じ名前の節は全部
     Forget(String),
@@ -261,6 +393,7 @@ fn overlay(items: &mut BTreeMap<String, Item>, change: &Change) {
                 nodes: Vec::new(),
                 entry: entry.clone(),
                 trashed: None,
+                trashed_at: None,
             });
         }
         Change::Mirror(entry) => {
@@ -268,25 +401,29 @@ fn overlay(items: &mut BTreeMap<String, Item>, change: &Change) {
                 nodes: Vec::new(),
                 entry: entry.clone(),
                 trashed: None,
+                trashed_at: None,
             });
             item.entry.title.clone_from(&entry.title);
             item.entry.count = entry.count;
             item.entry.changed = entry.changed;
+            item.entry.excerpt.clone_from(&entry.excerpt);
+            item.entry.place.clone_from(&entry.place);
         }
         Change::Opened(name, at) => {
             if let Some(item) = items.get_mut(name) {
                 item.entry.opened = Some(*at);
             }
         }
-        Change::Trash(name) => {
-            if let Some(item) = items.get_mut(name) {
-                item.trashed
-                    .get_or_insert((u32::MAX, u32::MAX, DeviceId::MAX));
+        Change::Trash(name, at) => {
+            if let Some(item) = items.get_mut(name).filter(|item| item.trashed.is_none()) {
+                item.trashed = Some((u32::MAX, u32::MAX, DeviceId::MAX));
+                item.trashed_at = Some(*at);
             }
         }
         Change::Restore(name) => {
             if let Some(item) = items.get_mut(name) {
                 item.trashed = None;
+                item.trashed_at = None;
             }
         }
         Change::Forget(name) => {
@@ -320,6 +457,20 @@ fn set(
     push(replica, Op::Field { node, key, value }).map(|_| ())
 }
 
+fn set_text(
+    replica: &mut Replica,
+    node: NodeId,
+    key: &str,
+    value: Option<&str>,
+) -> Result<(), WriteError> {
+    set(
+        replica,
+        node,
+        key,
+        value.map(|value| value.as_bytes().to_vec()),
+    )
+}
+
 fn create(replica: &mut Replica, device: DeviceId, entry: &Entry) -> Result<NodeId, WriteError> {
     let last = replica.view().nodes.values();
     let last = last.filter(|node| node.parent.is_none());
@@ -343,6 +494,8 @@ fn create(replica: &mut Replica, device: DeviceId, entry: &Entry) -> Result<Node
     )?;
     set(replica, node, CHANGED, bytes(entry.changed))?;
     set(replica, node, OPENED, entry.opened.and_then(bytes))?;
+    set_text(replica, node, EXCERPT, entry.excerpt.as_deref())?;
+    set_text(replica, node, PLACE, entry.place.as_deref())?;
     Ok(node)
 }
 
@@ -373,6 +526,8 @@ fn apply(replica: &mut Replica, device: DeviceId, changes: &[Change]) -> Result<
                         entry.count.and_then(|n| bytes(n as u64)),
                     )?;
                     set(replica, node, CHANGED, bytes(entry.changed))?;
+                    set_text(replica, node, EXCERPT, entry.excerpt.as_deref())?;
+                    set_text(replica, node, PLACE, entry.place.as_deref())?;
                 }
             },
             Change::Opened(name, at) => {
@@ -380,8 +535,10 @@ fn apply(replica: &mut Replica, device: DeviceId, changes: &[Change]) -> Result<
                     set(replica, item.nodes[0], OPENED, bytes(*at))?;
                 }
             }
-            Change::Trash(name) => {
+            Change::Trash(name, at) => {
                 if let Some(item) = items.get(name).filter(|item| item.trashed.is_none()) {
+                    // 時刻を先に書く。ゴミ箱に入ったときには、時刻が付いている
+                    set(replica, item.nodes[0], TRASHED_AT, bytes(*at))?;
                     push(
                         replica,
                         Op::Trash {
@@ -392,6 +549,7 @@ fn apply(replica: &mut Replica, device: DeviceId, changes: &[Change]) -> Result<
             }
             Change::Restore(name) => {
                 if let Some(item) = items.get(name).filter(|item| item.trashed.is_some()) {
+                    set(replica, item.nodes[0], TRASHED_AT, None)?;
                     let op = Op::Restore {
                         node: item.nodes[0],
                         place: None,
@@ -423,6 +581,18 @@ struct Erasing {
     name: String,
     /// フォルダを消すよう頼んだ
     sent: bool,
+}
+
+/// [`Shelf::seed`] で入れる作品1つ分。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Seed {
+    pub name: String,
+    pub title: String,
+    pub count: usize,
+    /// 最後に書いた時刻（1970年からのマイクロ秒）
+    pub changed: u64,
+    pub excerpt: String,
+    pub place: String,
 }
 
 /// 作品の一覧。窓口から届いた出来事を [`Machine::handle`]（本棚の記録）と [`Self::handle_works`]
@@ -514,6 +684,9 @@ impl<S: Storage, W: Works> Shelf<S, W> {
             changed: item.entry.changed,
             opened: item.entry.opened,
             missing: missing.is_some_and(|names| !names.contains(&item.entry.name)),
+            excerpt: item.entry.excerpt.clone(),
+            place: item.entry.place.clone(),
+            trashed_at: item.trashed_at,
         }
     }
 
@@ -538,6 +711,11 @@ impl<S: Storage, W: Works> Shelf<S, W> {
                 .then_with(|| a.1.entry.name.cmp(&b.1.entry.name))
         });
         shown.into_iter().map(|(_, item)| self.row(item)).collect()
+    }
+
+    /// 完全に消すよう頼み終えているか。戻せない。画面が「戻す」を押せなくするのに使う。
+    pub fn is_erasing(&self, name: &str) -> bool {
+        self.erasing.iter().any(|erasing| erasing.name == name)
     }
 
     /// [`Self::erase`] の結果を受け取る。
@@ -565,10 +743,17 @@ impl<S: Storage, W: Works> Shelf<S, W> {
     /// と、本棚に戻るときと、題名を変えたとき。題名が違うか、本棚に無ければすぐ写す。書き続けている間は、
     /// 前に写してから [`MIRROR_EVERY`] 以上たっていれば写す。`wrote` は、利用者がこの作品を書き換えたか。
     /// `force` で、時間が足りなくても写す。`at` は、1970年からのマイクロ秒。
+    ///
+    /// 文の続きと場面の名前は、`spot`（最後に書いた所）から作る（[`glimpse`]）。作り直すのは、利用者が
+    /// 書いたときと、本棚の節にまだ文の続きが無いときだけ。書かずに題名だけ変えたときは、前に写した
+    /// 文の続きを、初めの場面の文の続きで上書きしないよう残す。節に文の続きが無ければ、書かずに開い
+    /// ただけでも写す。
+    #[allow(clippy::too_many_arguments)]
     pub fn mirror<T: Storage>(
         &mut self,
         name: &str,
         work: &Work<T>,
+        spot: Option<Spot>,
         wrote: bool,
         force: bool,
         now: Duration,
@@ -584,12 +769,20 @@ impl<S: Storage, W: Works> Shelf<S, W> {
         let known = self.items().remove(name).map(|item| item.entry);
         let since = self.mirrored.get(name).map(|at| now.saturating_sub(*at));
         let time = wrote && (force || since.is_none_or(|since| since >= MIRROR_EVERY));
+        let glimpsed = known.as_ref().is_some_and(|known| known.excerpt.is_some());
         let due = known
             .as_ref()
-            .is_none_or(|known| known.title != state.work.title || time);
+            .is_none_or(|known| known.title != state.work.title || time || !glimpsed);
         if !due {
             return true;
         }
+        let (excerpt, place) = match &known {
+            Some(known) if glimpsed && !wrote => (known.excerpt.clone(), known.place.clone()),
+            _ => {
+                let glimpse = glimpse(state, spot);
+                (Some(glimpse.excerpt), Some(glimpse.place))
+            }
+        };
         let entry = Entry {
             name: name.to_owned(),
             title: state.work.title.clone(),
@@ -599,6 +792,8 @@ impl<S: Storage, W: Works> Shelf<S, W> {
                 _ => at,
             },
             opened: Some(at),
+            excerpt,
+            place,
         };
         self.mirrored.insert(name.to_owned(), now);
         if let Some(names) = &mut self.names {
@@ -620,9 +815,10 @@ impl<S: Storage, W: Works> Shelf<S, W> {
     }
 
     /// ゴミ箱に入れる。本棚の節だけを変え、作品のファイルには触らない。
-    pub fn trash(&mut self, name: &str, now: Duration) -> Result<(), ShelfError> {
+    /// `at` は入れた時刻（1970年からのマイクロ秒）。
+    pub fn trash(&mut self, name: &str, now: Duration, at: u64) -> Result<(), ShelfError> {
         self.check(name, Some(false))?;
-        self.queue.push(Change::Trash(name.to_owned()));
+        self.queue.push(Change::Trash(name.to_owned(), at));
         self.wanted = true;
         self.step(now);
         Ok(())
@@ -676,6 +872,27 @@ impl<S: Storage, W: Works> Shelf<S, W> {
         }
     }
 
+    /// 作品のフォルダが無い作品を、本棚に足す。試験と写真のためのもので、製品の画面は呼ばない。
+    ///
+    /// フォルダは作らないので、足した作品は [`Row::missing`] が真になる（本棚は `missing` を見ずに並べる）。
+    /// 開くと、空の作品として開く。本棚に同じ名前があれば足さない。
+    pub fn seed(&mut self, rows: Vec<Seed>, now: Duration) {
+        for row in rows {
+            let entry = Entry {
+                name: row.name,
+                title: row.title,
+                count: Some(row.count),
+                changed: row.changed,
+                opened: None,
+                excerpt: Some(row.excerpt),
+                place: Some(row.place),
+            };
+            self.queue.push(Change::Add(entry));
+        }
+        self.wanted = true;
+        self.step(now);
+    }
+
     /// 作品のフォルダの名前を聞き直し、本棚に無いものを足す。
     pub fn reconcile(&mut self, now: Duration) {
         self.names = None;
@@ -725,6 +942,8 @@ impl<S: Storage, W: Works> Shelf<S, W> {
                         title,
                         count,
                         changed,
+                        excerpt,
+                        place,
                     }) = look
                 {
                     let entry = Entry {
@@ -733,6 +952,8 @@ impl<S: Storage, W: Works> Shelf<S, W> {
                         count,
                         changed,
                         opened: None,
+                        excerpt,
+                        place,
                     };
                     self.queue.push(Change::Add(entry));
                     self.wanted = true;

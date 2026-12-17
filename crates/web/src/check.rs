@@ -1,6 +1,7 @@
 //! 自動の試験と計測のための口。`www/main.js` は、アドレスに `?check` があるときだけ、これを外から呼べるようにする。
 
-use js_sys::{JSON, Object, Reflect};
+use app::Seed;
+use js_sys::{Array, JSON, Object, Reflect};
 use tategaki::{Metrics, Typesetter, parse};
 use wasm_bindgen::prelude::*;
 use web_time::Instant;
@@ -41,6 +42,42 @@ pub fn layout_times(source: &str, vertical: bool, count: usize) -> Vec<f64> {
         start.elapsed().as_secs_f64() * 1000.
     };
     (0..count).map(measure).collect()
+}
+
+/// 本棚に、作品のフォルダが無い作品を足す。試験と写真のため。
+///
+/// `rows` は `{ title, count, changed, excerpt, place }` の配列（`changed` は1970年からのマイクロ秒）。
+/// 名前は `seed0`・`seed1`…で、前に足した分の続きから付ける。本棚を開けていなければ何もしない。
+#[wasm_bindgen]
+pub fn seed_shelf(rows: JsValue) {
+    let get = |row: &JsValue, key: &str| Reflect::get(row, &key.into()).unwrap_or(JsValue::NULL);
+    let text = |row: &JsValue, key: &str| get(row, key).as_string().unwrap_or_default();
+    let number = |row: &JsValue, key: &str| get(row, key).as_f64().unwrap_or(0.).max(0.);
+    with_desk(|desk, _| {
+        let Some(session) = desk.library().session() else {
+            return;
+        };
+        // 前に足した分と名前が重ならないよう、いちばん大きい番号の次から付ける
+        let used = session.read(|shelf| {
+            let rows = shelf.rows().into_iter().chain(shelf.trash_rows());
+            let numbers =
+                rows.filter_map(|row| row.name.strip_prefix("seed")?.parse::<usize>().ok());
+            numbers.map(|n| n + 1).max().unwrap_or(0)
+        });
+        let seeds = Array::from(&rows)
+            .iter()
+            .enumerate()
+            .map(|(at, row)| Seed {
+                name: format!("seed{}", used + at),
+                title: text(&row, "title"),
+                count: number(&row, "count") as usize,
+                changed: number(&row, "changed") as u64,
+                excerpt: text(&row, "excerpt"),
+                place: text(&row, "place"),
+            })
+            .collect();
+        session.update(|shelf, now| shelf.seed(seeds, now));
+    });
 }
 
 /// わざと内部のエラーで止める。
