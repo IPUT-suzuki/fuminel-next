@@ -759,6 +759,13 @@ impl State {
             }),
             None => None,
         };
+        // 選んだ人の画面には本文として出ているので、このあとに、これを元にした変更が届く。
+        // 本文に入らないときも忘れないよう、ここまで覚えておく
+        if let Some(kept) = &kept
+            && self.current(para, kept.version).is_none()
+        {
+            self.remember(para, kept.version, kept.content.clone(), at);
+        }
         let Some(home) = self.home(para) else {
             return Some(());
         };
