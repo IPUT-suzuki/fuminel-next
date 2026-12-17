@@ -485,11 +485,24 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
     await check(`指だけ・スマホ・${direction}：短い文の同じ所を続けて押しても、出てきた「切り取り」を押したことにならない`, async ({ open }) => {
       // 帯が出る →「すべて選択」→「切り取り」が、どれも押している指の下に来る（#209）
       const { screen } = await begin(open, { vertical, text: '' })
-      let text = ''
+      // 長押しで選んで帯が出た直後も、同じ所の押しは受けない
+      let text = 'はじめの犬。'
+      await screen.commit(text)
+      for (const [x, y] of [[202, 136], [60, 110], [300, 110], [350, 200]]) {
+        await hold(screen, [x, y], 700)
+        await screen.until((now) => now.toolCount > 0)
+        for (let i = 0; i < 3; i++) await tap(screen, x, y)
+        await wait(600)
+        assert.equal(await screen.text(), text, `(${x}, ${y}) の長押しのあとすぐ押したら、文が変わった`)
+      }
+      await screen.press('Control+End')
+      let turn = 0
       for (const [x, y] of [[202, 136], [60, 110], [300, 110], [350, 200]]) {
         for (const gap of [0, 150]) {
-          await screen.commit('吾輩は猫。')
-          text += '吾輩は猫。'
+          // 同じ文を続けて入れると、入らないことがある（#203）
+          const line = `${++turn}番目の猫。`
+          await screen.commit(line)
+          text += line
           await wait(500) // 前の連打と、続けて押したと数えさせない
           assert.equal(await screen.text(), text)
           for (let i = 0; i < 9; i++) {

@@ -49,18 +49,32 @@ pub(crate) enum Copied {
 #[derive(Default)]
 pub(crate) struct Swap {
     since: Option<Instant>,
+    /// 印を付けてから、新しい帯がまだ画面に出ていない
+    unseen: bool,
     /// 断るのを、この近くの押しに限る。無ければ、どこの押しも断る
     place: Option<Point<Pixels>>,
 }
 
 impl Swap {
     fn mark_at(&mut self, now: Instant) {
-        (self.since, self.place) = (Some(now), None);
+        *self = Self {
+            since: Some(now),
+            unseen: true,
+            place: None,
+        };
     }
 
     /// `place` を押した。続けて同じ所を押しても、そこに出たボタンの押しにしない。
     pub fn mark_near(&mut self, now: Instant, place: Point<Pixels>) {
-        (self.since, self.place) = (Some(now), Some(place));
+        self.mark_at(now);
+        self.place = Some(place);
+    }
+
+    /// 新しい帯が画面に出た。ここから数え直す。重い端末では、描く間に時間が過ぎてしまうため。
+    fn seen_at(&mut self, now: Instant) {
+        if std::mem::take(&mut self.unseen) && self.since.is_some() {
+            self.since = Some(now);
+        }
     }
 
     /// 押しを受けてよいか。受けないときは、そこから数え直す（連打が止まるまで受けない）。
@@ -68,7 +82,9 @@ impl Swap {
         let near = |place| (at - place).magnitude() <= f64::from(SAME_PLACE);
         let near = self.place.is_none_or(near);
         match self.since {
-            Some(since) if near && now.saturating_duration_since(since) < SETTLE => {
+            Some(since)
+                if near && (self.unseen || now.saturating_duration_since(since) < SETTLE) =>
+            {
                 self.since = Some(now);
                 false
             }
@@ -577,6 +593,10 @@ impl EditorView {
         self.probe.tools = Some(area.origin + at);
         self.tools.buttons = bar.centers(stacked, height, area.origin + at);
         self.tools.size = Some(size);
+        if self.tools.swap.unseen {
+            // 次のコマが始まるのは、この帯が画面に出たあと
+            cx.on_next_frame(window, |view, _, _| view.tools.swap.seen_at(Instant::now()));
+        }
         Some(
             ui::tools(cx)
                 .absolute()
@@ -633,6 +653,7 @@ mod tests {
         // 入れ替わっていなければ、いつでも受ける
         assert!(swap.accepts_at(at(0), here));
         swap.mark_at(at(0));
+        swap.seen_at(at(0));
         assert!(!swap.accepts_at(at(120), here));
         // 連打は、止まるまで受けない（0.06秒おきに10回）
         for turn in 1..=10 {
@@ -650,7 +671,22 @@ mod tests {
         swap.mark_at(start);
         assert!(!swap.accepts_at(start + Duration::from_millis(399), here));
         swap.mark_at(start);
+        swap.seen_at(start);
         assert!(swap.accepts_at(start + Duration::from_millis(400), here));
+    }
+
+    #[test]
+    fn the_wait_starts_when_the_new_bar_is_on_screen() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let (mut swap, here) = (Swap::default(), Point::default());
+        swap.mark_near(start, here);
+        // 描くのに1秒かかっても、出る前の押しと、出た直後の押しは受けない
+        assert!(!swap.accepts_at(at(900), here));
+        swap.seen_at(at(1000));
+        assert!(!swap.accepts_at(at(1100), here));
+        swap.seen_at(at(1200));
+        assert!(swap.accepts_at(at(1500), here));
     }
 
     #[test]
@@ -665,6 +701,7 @@ mod tests {
         // 離れたボタンは、すぐ押しても効く
         assert!(swap.accepts_at(at(350), pressed + point(px(0.), px(40.))));
         swap.mark_near(start, pressed);
+        swap.seen_at(start);
         assert!(swap.accepts_at(at(400), pressed));
     }
 
