@@ -16,7 +16,11 @@ const LONG = `${SAMPLE}\n`.repeat(5)
 
 /** `from` から `to` へ、指を動かしながら離す。離すときの指は、止まっていない。 */
 const fling = async (screen, [x, y], [tx, ty], steps = 8) => {
-  const touch = touching(screen)
+  // 混んだ機械では、送るのが遅れて、指の動きの間が開く。出来事の時刻を、10ミリ秒おきに決めて渡し、混み具合に任せない
+  const began = Date.now() / 1000
+  const touch = (type, ...points) =>
+    screen.cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y]) => ({ x, y })), timestamp: began + (index++ * 10) / 1000 })
+  let index = 0
   await touch('touchStart', [x, y])
   for (let i = 1; i <= steps; i++) {
     await wait(10)

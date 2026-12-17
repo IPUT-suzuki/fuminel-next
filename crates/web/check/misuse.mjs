@@ -5,6 +5,7 @@
 // 1つ試すたびに、そのあとふつうに1行書けて、保存されることを見る。
 import assert from 'node:assert/strict'
 import { setTimeout as wait } from 'node:timers/promises'
+import { slack } from '../../../scripts/browser/suite.mjs'
 import { fakeKeyboard, faulty, keyboard, killable, tell } from './browser.mjs'
 
 export const SAMPLE = `　吾輩は猫である。名前はまだ無い。
@@ -61,7 +62,10 @@ export const hand = (screen, env) => {
      */
     mash: async ([x, y], count) => {
       for (let i = 0; i < count; i++) {
-        await (env.phone ? Promise.all([touch('touchStart', [x, y]), touch('touchEnd')]) : mouse.click(x, y))
+        const sent = env.phone ? Promise.all([touch('touchStart', [x, y]), touch('touchEnd')]) : mouse.click(x, y)
+        // 押した先が開き直しで入れ替わる最中は、ブラウザが押しの返事を返さないことがある。押しは届いたものとして、次へ進む
+        sent.catch(() => {})
+        await Promise.race([sent, wait(2000 * slack)])
         await wait(60)
       }
     },

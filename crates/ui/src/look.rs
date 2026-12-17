@@ -32,7 +32,7 @@ impl Kind {
     ];
 
     /// 初めて開いた端末の見た目。
-    pub const DEFAULT: Kind = Kind::Cursor;
+    pub const DEFAULT: Kind = Kind::Margin;
 
     pub fn name(self) -> &'static str {
         match self {

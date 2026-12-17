@@ -84,9 +84,9 @@ const lookFonts = JSON.parse('LOOK_FONTS')
 const chosenLook = () => {
   try {
     const stored = localStorage.getItem('fuminel-look')
-    return stored in lookFonts ? stored : 'cursor'
+    return stored in lookFonts ? stored : 'margin'
   } catch {
-    return 'cursor'
+    return 'margin'
   }
 }
 // ?record のときだけ、画面を作る前から出来事を書き留める。取り出す画面では書き留めない

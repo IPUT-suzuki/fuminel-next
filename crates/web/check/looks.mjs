@@ -132,10 +132,10 @@ export const checkLooks = async ({ check, server }) => {
     const garbage = 'accent=zzzzzz,corner=???,motion=,size=large,rail=nothing,,=,x=y'
     const { page, errors } = await openParts(context, ['nonsense', 'light', garbage])
     await ready(page, server)
-    assert.equal((await state(page)).split(' ')[0], 'cursor', '壊れた見た目の名前が、はじめの見た目にならない')
+    assert.equal((await state(page)).split(' ')[0], 'margin', '壊れた見た目の名前が、はじめの見た目にならない')
     await page.close()
     const screen = await Screen.open(context, server.url, `(${stored})(${JSON.stringify(['nonsense', 'dark', garbage])})`)
-    assert.equal(await screen.page.evaluate(() => document.documentElement.dataset.look), 'cursor')
+    assert.equal(await screen.page.evaluate(() => document.documentElement.dataset.look), 'margin')
     assert.deepEqual([...errors, ...screen.errors], [])
   }, PC)
   // スマホ幅の帯：題名のボタンは、保存の札が長い間も、7字ぶんの幅と、指で押せる幅がある
