@@ -293,3 +293,6 @@ export const launchKept = async (path) => {
 }
 
 export const quit = end
+
+/** 調べもの用：今の session。 */
+export const current = () => session

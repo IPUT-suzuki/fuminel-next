@@ -79,7 +79,8 @@ export const saved = (page) => page.waitForFunction(() => window.app.state()[1])
 
 export const state = async (page) => {
   const [access, saved, problem] = await states(page)
-  return { access, saved, problem }
+  // WebDriver は、配列の中の undefined を null にして返す
+  return { access, saved, problem: problem ?? undefined }
 }
 
 export const text = (page) => page.evaluate(() => window.app.text())
