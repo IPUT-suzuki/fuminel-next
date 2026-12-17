@@ -27,6 +27,7 @@ const noQuota = '対象外：容量の上限を決める手段が無い。容量
 const noScale = '対象外：拡大率を変える手段が無い'
 const noOutside = '対象外：WebDriver は、マウスを窓の外へ動かせない（範囲の外の座標はエラーになる）'
 const macCtrlClick = '対象外：Mac では、OS が Ctrl を押しながらのクリックを右クリックにする。Windows のふるまいは Chromium で見る'
+const slowClose = '対象外：WebDriver の窓を閉じる命令は、ページが無くなるまで1秒ほどかかり（診断の記録：渡す処理が先に済む）、「すぐ閉じる」を作れない。渡す途中で相手が閉じる確かめは、書き込みを遅らせた「相手がすぐ閉じる」の試験で見る'
 const noSpeed = '対象外：CI の機械は一定でない。速さは手元で測る（決まりのとおり）'
 
 /**
@@ -46,6 +47,7 @@ const noSpeed = '対象外：CI の機械は一定でない。速さは手元で
  * - `speed`：速さの上限を見る（`checkSpeed`・`alone`）
  * - `outside`：マウスを窓の外へ動かす
  * - `plainCtrlClick`：Ctrl を押しながらのクリックが、OS の右クリックにならない（Windows・Linux のまね）
+ * - `fastClose`：窓を閉じる命令が、ページを（ほぼ）すぐに無くす
  */
 export const OUT = {
   cdp: { safari: noCdp, iphone: noCdp, ipad: noCdp },
@@ -79,6 +81,7 @@ export const OUT = {
   speed: { android: noSpeed, safari: noSpeed, iphone: noSpeed, ipad: noSpeed },
   outside: { safari: noOutside, iphone: noOutside, ipad: noOutside },
   plainCtrlClick: { safari: macCtrlClick, iphone: macCtrlClick, ipad: macCtrlClick },
+  fastClose: { safari: slowClose, iphone: slowClose, ipad: slowClose },
 }
 
 /** 環境 `name` が、機能 `need` を持つか。 */
