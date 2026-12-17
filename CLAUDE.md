@@ -6,22 +6,23 @@
 
 ## コマンド
 
+手元では変えた所だけを回し、全部は CI に任せる（`.claude/rules/tests.md`）。
+
 | 目的 | コマンド |
 |---|---|
-| まとめて確かめる（ふだんは CI に任せ、手元では変えた crate だけ） | `./scripts/check.sh` |
-| ブラウザの試験を、組み立てからまとめて回す（ふだんは CI に任せる） | `./scripts/browser/run.sh web platform-web` |
-| 鍵や `.env` を push の前に止める（clone ごとに1度） | `git config core.hooksPath scripts/hooks` |
-| 中核の試験 | `cargo test -p tategaki` |
 | 整形 | `cargo fmt` |
-| 組版の時間 | `cargo run --release -p tategaki --example time` |
-| Web 版を作る | `./crates/web/build.sh`（`dist/` に出る） |
-| 画面をブラウザで確かめる | `cd crates/web/check && pnpm install && pnpm run check`（先に `build.sh`。写真は `pnpm run photo <フォルダ>`、時間は `pnpm run bench`） |
-| 暗号と同期の速さを測る（Chromium の Worker） | `./spikes/crypto-bench/build.sh && cd spikes/crypto-bench && pnpm install && pnpm run bench`（`wasm-opt` は `node wasm-opt.mjs`） |
-| 画面をでたらめに操作し続ける（短い回は CI。長い回は手元で） | `cd crates/web/check && node random.mjs <操作の数> [種]`（先に `build.sh`。落ちたら `--shrink <並びのファイル>`、流し直しは `--replay`） |
-| 1つの操作を、パソコンとスマホ、縦書きと横書きで動かす | `node .claude/skills/verify/drive.mjs <台本> <写真のフォルダ>`（先に `build.sh`。書き方は `verify` skill） |
-| 保存をブラウザで確かめる | `cd crates/platform-web/check && ./build.sh && pnpm install && pnpm run check`（強制終了は `pnpm run kill 100`、時間は `pnpm run time`） |
+| 変えた crate の試験 | `cargo test -p <crate>`（1つだけなら `cargo test -p <crate> <試験の名前>`） |
+| Web 版を作る（手元） | `PROFILE=fast ./crates/web/build.sh`（`dist/` に出る。release は配信と速さの測定だけ） |
+| 画面の試験を1つ回す | `cd crates/web/check && node check.mjs <試験の名前の一部>`（先に `build.sh`。初回は `pnpm install`。押す動きは `SLOW=4` でも） |
+| 保存の試験を1つ回す | `cd crates/platform-web/check && ./build.sh && node check.mjs <試験の名前の一部>`（強制終了は `pnpm run kill 100`） |
+| 1つの操作を4通り（パソコン・スマホ × 縦・横）で動かす | `node .claude/skills/verify/drive.mjs <台本> <写真のフォルダ>`（書き方は `verify` skill） |
+| 画面をでたらめに操作する | `cd crates/web/check && node random.mjs <操作の数> [種]`（落ちたら `--shrink <並びのファイル>`、流し直しは `--replay`） |
+| 組版の時間・画面の速さ | `cargo run --release -p tategaki --example time`・`cd crates/web/check && pnpm run bench`（ほかの仕事が無いとき） |
+| 暗号と同期の速さ | `./spikes/crypto-bench/build.sh && cd spikes/crypto-bench && pnpm install && pnpm run bench` |
+| CI と同じものをまとめて（ふだんは使わない） | `./scripts/check.sh`・`./scripts/browser/run.sh web platform-web` |
+| 鍵や `.env` を push の前に止める（clone ごとに1度） | `git config core.hooksPath scripts/hooks` |
 
-要るもの：Rust（版は `rust-toolchain.toml`）、`wasm-bindgen-cli`（`Cargo.lock` の `wasm-bindgen` と同じ版）。
+要るもの：Rust（版は `rust-toolchain.toml`）、`wasm-bindgen-cli`（`Cargo.lock` の `wasm-bindgen` と同じ版）。`CARGO_TARGET_DIR` を scratch に作らない（毎回一から組むことになる）。
 
 ## 構成
 
@@ -42,11 +43,21 @@
 | `Dockerfile`・`deploy/` | dev のページの組み立てと配信。手順は `docs/operations.md` |
 | `assets/fonts/` | 同梱するフォントとライセンス |
 
+## 開発の流れ
+
+進め方の土台は `dev-workflow` skill。Fuminel では次のとおりにする（#282）。
+
+1. 進行役（dev のチャット）が issue を書く。画面を変えるなら、操作と端末の表（`.claude/rules/tests.md`）も書く。PR は1つにつき表の数行ぶんに収め、大きければ子の issue に分ける
+2. worker（sonnet）が実装する。手元では変えた crate と、変えた領域の試験だけを名前で回す
+3. 手元の分が通ったら、worker はすぐ push し、進行役が draft の PR を出す。worker は CI をバックグラウンドで待ち、その間に `verify` skill で動かして写真を撮る
+4. CI が落ちたら、落ちた試験だけを手元で回して直す。揺れた試験は回し直さない（`.claude/rules/tests.md` の「どこで回すか」）
+5. 進行役は差分・写真・CI の結果を見て、dev へ入れる。main へはオーナーの了解のあとで入れる
+
 ## このプロジェクトだけの決まり
 
 - 1つのリポジトリにまとめ、部品は crate で分ける。リポジトリを分けるのは、外部のライブラリを直した写しだけ（理由は #1）
 - 直した写しは `IPUT-suzuki/fuminel-gpui` と `IPUT-suzuki/fuminel-jlreq`。どちらも作業は `fuminel` ブランチで行い、ここからは commit を固定して参照する。本家の変更を取り込みやすいよう、直すのは要る所だけにする
 - 中核の crate から gpui を使わない
-- 画面・入力・送り・組版・保存を変えたら、commit の前に `verify` skill で動かして確かめる。試験の作り方は `.claude/rules/tests.md`（#160）
+- 画面・入力・送り・組版・保存を変えたら、PR を dev に入れる前に `verify` skill で動かして確かめる。試験の作り方と回し方は `.claude/rules/tests.md`
 - 読み上げ（アクセシビリティ）への対応は、今回の再構築では考えない（2026-12-15 オーナー決定）
 - 弱点や不具合が見つかったら、その場で直さないものも issue に起票する（2026-12-15 オーナー決定）
