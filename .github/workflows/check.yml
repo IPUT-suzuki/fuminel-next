@@ -117,6 +117,7 @@ jobs:
       matrix:
         # 台数は、試験の数から scripts/changed.mjs が決める
         shard: ${{ fromJSON(needs.changes.outputs.shards) }}
+        turn: [1, 2, 3, 4, 5]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -127,7 +128,7 @@ jobs:
       - run: |
           tar -xf built.tar
           npm install --global pnpm@12.26.0
-          ./scripts/browser/run.sh --test --shard=${{ matrix.shard }}/${{ strategy.job-total }} ${{ needs.changes.outputs.browser }}
+          ./scripts/browser/run.sh --test --shard=${{ matrix.shard }}/7 ${{ needs.changes.outputs.browser }}
 
   # 必須の試験は、この check だけ。要らない仕事は飛ばしてよいが、落ちたものや止めたものがあれば通さない
   check:
