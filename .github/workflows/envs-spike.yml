@@ -39,9 +39,10 @@ jobs:
           path: built.tar
           retention-days: 3
 
+  # 試験に使う OS と Safari は、最新か安定版にする（オーナー、2026-12-17）。macOS は GitHub の最新の安定版の像
   safari:
     needs: build
-    runs-on: macos-15
+    runs-on: macos-latest
     timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -72,7 +73,7 @@ jobs:
 
   android:
     needs: build
-    runs-on: ubuntu-24.04
+    runs-on: ubuntu-latest
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -92,9 +93,19 @@ jobs:
           echo 'KERNEL=="kvm", GROUP="kvm", MODE="0666", OPTIONS+="static_node=kvm"' | sudo tee /etc/udev/rules.d/99-kvm4all.rules
           sudo udevadm control --reload-rules
           sudo udevadm trigger --name-match=kvm
+      # Android の版は固定せず、google_apis の x86_64 の像がある中で、いちばん新しい安定版（数字だけの API レベル）を選ぶ。
+      # プレビュー（名前の版）と拡張の版（-ext）は選ばない
+      - name: いちばん新しい安定版の Android を選ぶ
+        id: android
+        run: |
+          sdkmanager=$(ls "$ANDROID_HOME"/cmdline-tools/*/bin/sdkmanager | sort -V | tail -1)
+          api=$("$sdkmanager" --list 2>/dev/null | grep -oE 'system-images;android-[0-9]+;google_apis;x86_64' | sed -E 's/.*android-([0-9]+);.*/\1/' | sort -n | tail -1)
+          [ -n "$api" ] || { echo "像が見つからない" >&2; exit 1; }
+          echo "API レベル $api を使う"
+          echo "api=$api" >> "$GITHUB_OUTPUT"
       - uses: ReactiveCircus/android-emulator-runner@a421e43855164a8197daf9d8d40fe71c6996bb0d # v2.38.0
         with:
-          api-level: 35
+          api-level: ${{ steps.android.outputs.api }}
           target: google_apis
           arch: x86_64
           profile: pixel_7
