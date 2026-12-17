@@ -199,13 +199,22 @@ try {
         })
       }, true)
     }
-    const data = new DataTransfer()
-    data.setData('text/plain', '吾輩は猫である。名前はまだ無い。\n'.repeat(60))
-    // Safari は ClipboardEvent を作るときの clipboardData を捨てるので、作ったあとに持たせる
-    const paste = new ClipboardEvent('paste', { bubbles: true, cancelable: true })
-    if (!paste.clipboardData) Object.defineProperty(paste, 'clipboardData', { value: data })
-    document.querySelector('textarea').dispatchEvent(paste)
   })
+  // 貼り付ける。起動してすぐの Safari では、貼り付けが空振りすることがあるので、本文が入るまで繰り返す
+  for (let i = 1; ; i++) {
+    await driver.execute(() => {
+      const data = new DataTransfer()
+      data.setData('text/plain', '吾輩は猫である。名前はまだ無い。\n'.repeat(60))
+      // Safari は ClipboardEvent を作るときの clipboardData を捨てるので、作ったあとに持たせる
+      const paste = new ClipboardEvent('paste', { bubbles: true, cancelable: true })
+      if (!paste.clipboardData) Object.defineProperty(paste, 'clipboardData', { value: data })
+      document.querySelector('textarea').dispatchEvent(paste)
+    })
+    await wait(1000)
+    if ((await driver.execute(() => window.fuminel.text() ?? '')).length > 0) break
+    if (i >= 10) throw new Error('貼り付けても本文が入らない')
+    console.log(`貼り付けが入らない（${i}回目）。もう一度`)
+  }
   await wait(500)
 
   // 指の操作は、Safari の外から XCTest で送る。ページには本物の指の出来事として届く
