@@ -7,6 +7,8 @@
 //       キーは IOHID のキーボードの出来事（USB のキーボードと同じ形）で送るので、画面のキーボードを通らない。
 // iphone：画面のキーボードだけの iPhone。押して出す、閉じる、また押す、を3回くり返し、出したままなぞって打つ。
 //
+// SHIM=1 で、直し方の試し（なぞった指が離れたらフォーカスを戻す）をページに入れて動かす。
+//
 // 試作のため、結果を表と JSON に書き出すだけで、字が入らなくても落とさない。道具が動かないとき（端末が無い、
 // 外付けのキーボードとして扱われない）だけ、終わりの値を 1 にする。
 import { execFileSync } from 'node:child_process'
@@ -23,6 +25,8 @@ if (!['ipad', 'iphone'].includes(mode) || !out) {
   process.exit(2)
 }
 await mkdir(out, { recursive: true })
+const shim = process.env.SHIM === '1'
+const label = `${mode}${shim ? '-shim' : ''}`
 
 // 組んだ dist を配る。localhost なので、https でなくても OPFS と暗号が使える
 const dist = process.env.CHECK_DIST ?? fileURLToPath(new URL('../../../../dist', import.meta.url))
@@ -111,7 +115,7 @@ const record = async (step, extra = {}) => {
   const keyboard = await driver.isKeyboardShown()
   const row = { step, ...now, keyboard, ...extra }
   rows.push(row)
-  await driver.saveScreenshot(join(out, `${String(rows.length).padStart(2, '0')}-${mode}.png`))
+  await driver.saveScreenshot(join(out, `${String(rows.length).padStart(2, '0')}-${label}.png`))
   console.log(JSON.stringify({ ...row, events: row.events.map((e) => `${e.type}:${e.key ?? e.pointer ?? e.target}`) }))
   return row
 }
@@ -126,7 +130,7 @@ try {
     if (i > 600) throw new Error('ページが読み終わらない')
     await wait(100)
   }
-  await driver.execute(() => {
+  await driver.execute((shim) => {
     window.simEvents = []
     for (const type of ['keydown', 'beforeinput', 'focusin', 'focusout', 'pointerdown', 'pointerup', 'pointercancel']) {
       document.addEventListener(type, (event) => {
@@ -140,10 +144,25 @@ try {
         })
       }, true)
     }
+    // SHIM=1：直し方の試し。なぞった・長押しした指が離れたとき、押す前に入力欄にあったフォーカスを、
+    // 画面のキーボードを出さない形（inputmode="none"）で戻す。gpui の pointerup より後に動く
+    if (shim) {
+      let had = false
+      document.addEventListener('pointerdown', (event) => {
+        if (event.pointerType === 'touch') had = document.activeElement?.tagName === 'TEXTAREA'
+      }, true)
+      window.addEventListener('pointerup', (event) => {
+        const mirror = document.querySelector('textarea')
+        if (event.pointerType !== 'touch' || !had || document.activeElement === mirror) return
+        mirror.setAttribute('inputmode', 'none')
+        mirror.focus()
+        window.simEvents.push({ type: 'shim-refocus', target: 'TEXTAREA' })
+      })
+    }
     const data = new DataTransfer()
     data.setData('text/plain', '吾輩は猫である。名前はまだ無い。\n'.repeat(60))
     document.querySelector('textarea').dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
-  })
+  }, shim)
   await wait(500)
 
   // 指の操作は、Safari の外から XCTest で送る。ページには本物の指の出来事として届く
@@ -221,6 +240,7 @@ try {
     const summary = {
       device: device.name,
       ios: device.platformVersion,
+      shim,
       hardwareKeyboard: hardware,
       focusedByTap: focused.active,
       typedAfterTap: typed(first, 'ab'),
@@ -253,10 +273,24 @@ try {
     const dragged = await record('キーボードを出したままなぞった')
     await soft('xy')
     const afterDrag = await record('なぞったあと打った（xy）')
+    // 閉じたあとになぞっても、画面のキーボードが出てこない。そのあと押せば出る（#144）
+    await driver.hideKeyboard().catch((error) => console.error(`閉じられない：${error.message}`))
+    await wait(700)
+    await record('キーボードを閉じた')
+    await drag()
+    const closedDrag = await record('閉じたままなぞった')
+    await tap()
+    const reopened = await record('なぞったあと押した')
+    await soft('z')
+    const afterReopen = await record('押したあと打った（z）')
     const summary = {
       device: device.name,
       ios: device.platformVersion,
+      shim,
       rounds,
+      keyboardAfterClosedDrag: closedDrag.keyboard,
+      keyboardAfterTapAgain: reopened.keyboard,
+      typedAfterTapAgain: typed(afterReopen, 'z'),
       keyboardAfterDrag: dragged.keyboard,
       typedAfterDrag: typed(afterDrag, 'xy'),
     }
@@ -266,11 +300,11 @@ try {
 } catch (error) {
   console.error(error)
   failed = true
-  await driver.saveScreenshot(join(out, `failed-${mode}.png`)).catch(() => {})
+  await driver.saveScreenshot(join(out, `failed-${label}.png`)).catch(() => {})
 } finally {
-  await writeFile(join(out, `${mode}.json`), JSON.stringify(rows, null, 2))
+  await writeFile(join(out, `${label}.json`), JSON.stringify(rows, null, 2))
   if (process.env.GITHUB_STEP_SUMMARY) {
-    const lines = [`### ${mode}（${device.name}・iOS ${device.platformVersion}）`, '', '| 手順 | 本文の末尾 | 入力先 | 画面のキーボード | 見えている高さ | 出来事 |', '|---|---|---|---|---|---|']
+    const lines = [`### ${label}（${device.name}・iOS ${device.platformVersion}）`, '', '| 手順 | 本文の末尾 | 入力先 | 画面のキーボード | 見えている高さ | 出来事 |', '|---|---|---|---|---|---|']
     for (const row of rows.filter((row) => row.step)) {
       const events = row.events.map((e) => `${e.type}:${e.key ?? e.pointer ?? e.target}`).join(' ')
       lines.push(`| ${row.step} | ${JSON.stringify(row.text.slice(-12))} | ${row.active} | ${row.keyboard ? '出ている' : '出ていない'} | ${row.viewport}/${row.inner} | ${events} |`)

@@ -42,10 +42,15 @@ jobs:
     needs: web
     runs-on: macos-15
     timeout-minutes: 45
+    env:
+      # pnpm で入れた Appium は、置き場所をこのフォルダにすると npm でドライバーを入れられない
+      APPIUM_HOME: ${{ github.workspace }}/../appium-home
     strategy:
       fail-fast: false
       matrix:
         device: [ipad, iphone]
+        # 1：直し方の試し（keyboard.mjs の SHIM）を入れて動かす
+        shim: ['0', '1']
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -73,11 +78,13 @@ jobs:
           exit 1
       - name: 指とキーボードの操作を送る
         working-directory: crates/web/check/sim
+        env:
+          SHIM: ${{ matrix.shim }}
         run: node keyboard.mjs ${{ matrix.device }} "$RUNNER_TEMP/sim"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: sim-${{ matrix.device }}
+          name: sim-${{ matrix.device }}-${{ matrix.shim }}
           path: |
             ${{ runner.temp }}/sim
             ${{ runner.temp }}/appium.log
