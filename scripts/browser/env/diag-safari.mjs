@@ -292,6 +292,38 @@ try {
     say('別の窓のタイマーと、同期の書き口の放し方', `失敗：${error.message}`)
   }
 
+  // --- ページを止める3つの方法：止めている間に、別の窓から、止めたページの印の古さを見る ---
+  try {
+    const start = await driver.session('GET', '/window')
+    const { handle: target } = await driver.session('POST', '/window/new', { type: 'window' })
+    const freezers = {
+      setTimeout: 'setTimeout(() => { const end = Date.now() + 3000; while (Date.now() < end); }, 0); return 1',
+      MessageChannel:
+        'const { port1, port2 } = new MessageChannel(); port1.onmessage = () => { const end = Date.now() + 3000; while (Date.now() < end); }; port2.postMessage(0); return 1',
+      '返したあとに止める':
+        'const done = arguments[arguments.length - 1]; done(1); const end = Date.now() + 3000; while (Date.now() < end);',
+    }
+    for (const [name, code] of Object.entries(freezers)) {
+      await driver.session('POST', '/window', { handle: target })
+      await driver.session('POST', '/url', { url: `${url}?freeze-${encodeURIComponent(name)}` })
+      await run('setInterval(() => localStorage.setItem("diag-beat", String(Date.now())), 20); return 1')
+      await wait(300)
+      await driver.session('POST', '/window', { handle: target })
+      if (name === '返したあとに止める') await driver.session('POST', '/execute/async', { script: code, args: [] })
+      else await run(code)
+      await driver.session('POST', '/window', { handle: start })
+      await wait(1200)
+      const age = await run('return Date.now() - Number(localStorage.getItem("diag-beat"))')
+      say(`止める方法「${name}」で、1.2秒後の印の古さ（ミリ秒。1000前後以上なら止まっている）`, String(age))
+      await wait(2500)
+    }
+    await driver.session('POST', '/window', { handle: target })
+    await driver.session('DELETE', '/window')
+    await driver.session('POST', '/window', { handle: start })
+  } catch (error) {
+    say('ページを止める方法', `失敗：${error.message}`)
+  }
+
   // --- Web Locks：別の窓が持つ鍵を、止まっている間・窓を閉じたあとも持ち続けるか ---
   try {
     await driver.session('POST', '/timeouts', { script: 30_000 })

@@ -2,6 +2,7 @@
 // 使い方：../build.sh && pnpm install && pnpm run check [試験の名前の一部]
 import assert from 'node:assert/strict'
 import * as suite from '../../../scripts/browser/suite.mjs'
+import { env as environment } from '../../../scripts/browser/env/index.mjs'
 import { borrow, channel, fakeKeyboard, faulty, healthy, keyboard, killable, launchScaled, Screen, serve, tell, TITLE_AT } from './browser.mjs'
 import { checkFingerTools } from './finger-tools.mjs'
 import { inked as inkOf } from './picture.mjs'
@@ -965,10 +966,26 @@ for (const [name, init] of [['縦書き'], ['横書き', horizontal]]) {
   })
 }
 
-await check('編集を頼んだタブがすぐ閉じても、その間に打った文字を捨てない', async ({ open }) => {
+// 書き込みを遅らせて、編集を渡す途中を長くする。`fail` なら書けなかったことにするので、渡すのを断る
+const slow = `${channel}
+  let slow = { time: 0 }
+  channel.onmessage = (event) => (slow = event.data)
+  const { write } = FileSystemSyncAccessHandle.prototype
+  FileSystemSyncAccessHandle.prototype.write = function (...rest) {
+    const end = Date.now() + slow.time
+    while (Date.now() < end);
+    if (slow.fail) throw new DOMException('試験', 'QuotaExceededError')
+    return write.apply(this, rest)
+  }`
+await check('編集を頼んだタブがすぐ閉じても、その間に打った文字を捨てない', async ({ open, context }) => {
+  // WebDriver の環境は、窓を閉じる命令が通って、ページが無くなるまでに1秒ほどかかり、その前に渡す処理が済んでしまう。
+  // 済むと、相手が書く権利を持ち、前のタブは読むだけになって、その間の字は（正しく）入らない。渡す処理を長くして、閉じるほうが先になるようにする
+  const widen = environment.name !== 'chromium'
+  if (widen) await faulty(context, slow)
   const first = await open()
   await sample(first)
   await first.saved()
+  if (widen) await tell(first, { time: 2500 })
   let text = SAMPLE
   const modes = new Set()
   for (let round = 0; round < 4; round++) {
@@ -994,17 +1011,6 @@ await check('編集を頼んだタブがすぐ閉じても、その間に打っ�
   return `途中の状態：${[...modes].join('、')}`
 })
 
-// 書き込みを遅らせて、編集を渡す途中を長くする。`fail` なら書けなかったことにするので、渡すのを断る
-const slow = `${channel}
-  let slow = { time: 0 }
-  channel.onmessage = (event) => (slow = event.data)
-  const { write } = FileSystemSyncAccessHandle.prototype
-  FileSystemSyncAccessHandle.prototype.write = function (...rest) {
-    const end = Date.now() + slow.time
-    while (Date.now() < end);
-    if (slow.fail) throw new DOMException('試験', 'QuotaExceededError')
-    return write.apply(this, rest)
-  }`
 const TAKE = [820, 72]
 
 /** 渡す途中から、どうやって書けるように戻るか。 */
