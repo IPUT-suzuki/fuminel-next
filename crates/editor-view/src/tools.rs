@@ -356,7 +356,10 @@ impl EditorView {
     }
 
     /// 本文に描いたカーソルの四角。見えていなければ `None`。
-    fn caret_box(&mut self, page: &crate::geometry::Page) -> Option<gpui::Bounds<Pixels>> {
+    pub(crate) fn caret_box(
+        &mut self,
+        page: &crate::geometry::Page,
+    ) -> Option<gpui::Bounds<Pixels>> {
         let index = self.editor.document().locate(self.editor.head()).0;
         let visible = self.visible();
         let start = visible.iter().find(|(shown, _)| *shown == index)?.1;
