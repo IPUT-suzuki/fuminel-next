@@ -46,8 +46,6 @@ const check = (name, run, options, start = borrow, alone = false) =>
   }, { alone })
 /** 速さの上限を見る試験。ほかの試験と同時に動かさない（suite.mjs）。 */
 const checkSpeed = (name, run, options) => check(name, run, options, borrow, true)
-/** パソコンの広い窓で、作品の左に出る帯の幅。 */
-const RAIL = 72
 const wait = (time) => new Promise((done) => setTimeout(done, time))
 
 /** 「開き直す」を押すと、確認を挟まずに読み直されるのを見る。 */
@@ -1715,7 +1713,7 @@ for (const [name, init] of [['縦書き'], ['横書き', horizontal]]) {
     const { mouse } = screen.page
     const bar = async () => {
       const now = await screen.probe()
-      return init ? { ...now, along: now.barY - 48, whole: 640 - 48 } : { ...now, along: 900 - now.barX, whole: 900 - RAIL }
+      return init ? { ...now, along: now.barY - 48, whole: 640 - 48 } : { ...now, along: 900 - now.barX, whole: 900 - now.railW }
     }
     const go = (along) => (init ? mouse.move(892, 48 + along) : mouse.move(900 - along, 632))
     // 見えている所のはじめの行を押し、そこが全体のどこかを返す
@@ -1762,7 +1760,7 @@ for (const [name, init] of [['縦書き'], ['横書き', horizontal]]) {
     const last = await bar()
     assert.ok(Math.abs(last.along - (whole - start.along)) < 1, '末尾なのに、バーが端に無い')
     assert.ok((await shown()) > 0.99)
-    await (init ? mouse.click(700, 640 - 36 - 18) : mouse.click(RAIL + 48 + 18, 600))
+    await (init ? mouse.click(700, 640 - 36 - 18) : mouse.click((await screen.probe()).railW + 48 + 18, 600))
     const end = await screen.probe()
     assert.equal(end.head, end.length, '末尾の行が、面のおわりに無い')
 

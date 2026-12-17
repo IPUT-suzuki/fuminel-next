@@ -8,8 +8,8 @@ use std::{cell::Cell, rc::Rc};
 use fonts::Fonts;
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, Pixels, Render, StatefulInteractiveElement as _,
-    Styled as _, Subscription, Window, canvas, div, prelude::FluentBuilder as _, px,
+    IntoElement, ParentElement as _, Pixels, Render, StatefulInteractiveElement as _, Styled as _,
+    Subscription, Window, canvas, div, prelude::FluentBuilder as _, px,
 };
 use js_sys::Function;
 use wasm_bindgen::JsValue;
@@ -401,7 +401,7 @@ impl Desk {
             .w_full()
             .relative()
             // 押しても、本文から焦点を取らない。保存を待つ間も、打った字を受けられる
-            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .capture_any_mouse_down(|_, window, _| window.prevent_default())
             .when(!here, |this| {
                 this.on_click(cx.listener(|desk, _, window, cx| desk.go(None, true, window, cx)))
             })
@@ -409,7 +409,7 @@ impl Desk {
             .child(
                 canvas(move |at, _, _| bounds.set(at), |_, (), _, _| {})
                     .absolute()
-                    .size_full(),
+                    .inset_0(),
             )
             .into_any_element();
         let width = self.rail_width.clone();

@@ -411,7 +411,8 @@ export const checkPlaces = async ({ check, server }) => {
       await screen.saved()
       await toShelf(screen)
       const now = await screen.until((now) => now.place === 'shelf' && now.usable === false)
-      assert.deepEqual(now.rows, [])
+      // 記録は開けないが、フォルダ名の一覧は届くことがある。出るなら、開いた作品だけ
+      assert.ok(now.rows.every((row) => row.name === 'work'), `知らない作品が並んだ：${JSON.stringify(now.rows)}`)
       // 本棚から出ずに、ページを読み直すと、同じ作品に戻れる
       const again = await direct(context)
       assert.equal(await again.text(), '記録が無くても書く')
