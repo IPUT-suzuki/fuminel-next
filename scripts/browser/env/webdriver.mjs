@@ -72,6 +72,18 @@ export function untag(value) {
   return out
 }
 
+/** ページが貯めた出来事を取り出す。移り変わりは、前のページが sessionStorage に残したものも含める。 */
+const DRAIN = `
+  const out = window.__events ? window.__events.splice(0) : []
+  try {
+    const list = JSON.parse(sessionStorage.getItem('__check_nav') || '[]')
+    if (list.length) {
+      sessionStorage.removeItem('__check_nav')
+      for (const url of list) out.push(['nav', url])
+    }
+  } catch (error) {}
+  return out`
+
 /** ページの中で動く台本の頭。値の印付けを入れる。 */
 const PRELUDE = `${tag}\n${untag}\n`
 
@@ -216,30 +228,50 @@ class Page {
     for (const resolve of this.waiting[name]?.splice(0) ?? []) resolve(args[0])
   }
 
-  /** 出来事が起きるまで待つ。`close` は、このページを閉じたとき。 */
+  /** 出来事が起きるまで待つ。`close` は、このページを閉じたとき。ページから来る出来事（`download`）は、待つ間に受け取りに行く。 */
   waitForEvent(name, { timeout = 30_000 } = {}) {
     if (name === 'crash') return new Promise(() => {})
     return new Promise((resolve, reject) => {
-      const timer = setTimeout(() => reject(new Error(`${name} の出来事が ${timeout}ms 来ない`)), timeout)
-      ;(this.waiting[name] ??= []).push((value) => {
+      let poll
+      const done = (value) => {
+        clearInterval(poll)
         clearTimeout(timer)
         resolve(value)
-      })
+      }
+      const timer = setTimeout(() => {
+        clearInterval(poll)
+        reject(new Error(`${name} の出来事が ${timeout}ms 来ない`))
+      }, timeout)
+      ;(this.waiting[name] ??= []).push(done)
+      if (name === 'download') poll = setInterval(() => this.act(() => this.drain()).catch(() => {}), 100)
     })
   }
 
-  /** ページが貯めた出来事（エラー・コンソール・移動）を受け取って知らせる。 */
+  /** ページが貯めた出来事（エラー・コンソール・移動・書き出し）を受け取って知らせる。 */
   async drain() {
     if (this.closed || this.draining) return
     this.draining = true
     try {
-      const events = await this.driver.session('POST', '/execute/sync', { script: 'return (window.__events ? window.__events.splice(0) : [])', args: [] })
+      const events = await this.driver.session('POST', '/execute/sync', { script: DRAIN, args: [] })
       for (const [kind, ...rest] of events ?? []) {
         if (kind === 'pageerror') this.emit('pageerror', rest[0])
         else if (kind === 'console') this.emit('console', { type: () => rest[0], text: () => rest[1] })
         else if (kind === 'nav') {
           this.last = rest[0]
           this.emit('framenavigated', this.frame)
+        } else if (kind === 'download') {
+          const [name, base64] = rest
+          this.emit('download', {
+            suggestedFilename: () => name,
+            path: async () => {
+              const { mkdtemp, writeFile } = await import('node:fs/promises')
+              const { tmpdir } = await import('node:os')
+              const { join } = await import('node:path')
+              const file = join(await mkdtemp(join(tmpdir(), 'fuminel-download-')), name.replaceAll('/', '_') || 'download')
+              await writeFile(file, Buffer.from(base64, 'base64'))
+              return file
+            },
+          })
         }
       }
     } catch (error) {
@@ -328,7 +360,7 @@ class Page {
       const f = ${source}
       Promise.resolve()
         .then(() => f(input))
-        .then((value) => done({ ok: tag(value) }), (error) => done({ fail: String((error && error.stack) || error) }))`,
+        .then((value) => done({ ok: tag(value) }), (error) => done({ fail: String(error && error.name ? error.name + ': ' + error.message + '\\n' + (error.stack || '') : error) }))`,
         arg,
       ).finally(() => this.drain()),
     )
@@ -358,7 +390,7 @@ class Page {
           await new Promise((resolve) => setTimeout(resolve, 16))
         }
       }
-      poll().then((result) => done({ ok: tag(result) }), (error) => done({ fail: String((error && error.stack) || error) }))`,
+      poll().then((result) => done({ ok: tag(result) }), (error) => done({ fail: String(error && error.name ? error.name + ': ' + error.message + '\\n' + (error.stack || '') : error) }))`,
           { arg, slice },
         ).finally(() => this.drain()),
       )
@@ -473,13 +505,16 @@ class Page {
       // 窓が1つも無くなると session が終わる。空のタブを1つ残してから閉じる
       const handles = await this.driver.session('GET', '/window/handles')
       if (handles.length === 1) {
-        const { handle } = await this.driver.session('POST', '/window/new', { type: 'tab' })
+        const { handle } = await this.driver.session('POST', '/window/new', { type: 'window' })
         this.context.unused = handle
       }
       this.closed = true
-      await this.driver.session('DELETE', '/window')
+      // 閉じたあとは「今の窓」が無くなり、次の操作（新しい窓を開くなど）が「no such window」になる。残った窓へ移しておく
+      const remaining = await this.driver.session('DELETE', '/window')
       this.context.pages_ = this.context.pages_.filter((page) => page !== this)
-      this.context.current = undefined
+      const next = remaining?.[0] ?? this.context.unused
+      if (next) await this.driver.session('POST', '/window', { handle: next })
+      this.context.current = next
     })
     this.emit('close', this)
   }
@@ -556,7 +591,7 @@ class Context {
       let handle = this.unused
       this.unused = undefined
       if (!handle) {
-        ;({ handle } = await this.driver.session('POST', '/window/new', { type: 'tab' }))
+        ;({ handle } = await this.driver.session('POST', '/window/new', { type: 'window' }))
         await this.driver.session('POST', '/window', { handle })
         this.current = handle
       }
@@ -584,7 +619,7 @@ class Context {
         page.closed = true
         page.emit('close', page)
       }
-      const { handle } = await this.driver.session('POST', '/window/new', { type: 'tab' })
+      const { handle } = await this.driver.session('POST', '/window/new', { type: 'window' })
       for (const old of await this.driver.session('GET', '/window/handles')) {
         if (old === handle) continue
         await this.driver.session('POST', '/window', { handle: old })

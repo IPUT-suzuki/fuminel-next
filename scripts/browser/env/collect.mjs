@@ -25,17 +25,54 @@ function collect() {
   }
 
   // --- ページの移り変わり（`framenavigated`） ---
-  events.push(['nav', location.href])
+  // 前のページが知らせる前に次のページへ移ることがあるので、sessionStorage に貯めて、次のページが読めるようにする
+  const nav = (url) => {
+    try {
+      const list = JSON.parse(sessionStorage.getItem('__check_nav') || '[]')
+      list.push(url)
+      sessionStorage.setItem('__check_nav', JSON.stringify(list))
+    } catch {
+      events.push(['nav', url])
+    }
+  }
+  nav(location.href)
   for (const name of ['pushState', 'replaceState']) {
     const call = history[name].bind(history)
     history[name] = (...args) => {
       const result = call(...args)
-      events.push(['nav', location.href])
+      nav(location.href)
       return result
     }
   }
-  addEventListener('popstate', () => events.push(['nav', location.href]))
-  addEventListener('hashchange', () => events.push(['nav', location.href]))
+  addEventListener('popstate', () => nav(location.href))
+  addEventListener('hashchange', () => nav(location.href))
+
+  // --- 書き出し（`download`） ---
+  // `<a download>` を押すと、Safari は保存してよいかを尋ねる。ファイルは作らず、名前と中身だけを知らせる。
+  const blobs = new Map()
+  const create = URL.createObjectURL.bind(URL)
+  URL.createObjectURL = (object) => {
+    const url = create(object)
+    blobs.set(url, object)
+    return url
+  }
+  addEventListener(
+    'click',
+    (event) => {
+      const link = event.target instanceof Element ? event.target.closest('a[download]') : null
+      const blob = link && blobs.get(link.href)
+      if (!blob) return
+      event.preventDefault()
+      const name = link.download
+      blob.arrayBuffer().then((buffer) => {
+        const bytes = new Uint8Array(buffer)
+        let binary = ''
+        for (let at = 0; at < bytes.length; at += 0x8000) binary += String.fromCharCode(...bytes.subarray(at, at + 0x8000))
+        events.push(['download', name, btoa(binary)])
+      })
+    },
+    true,
+  )
 
   // --- 試験用のクリップボード ---
   // Safari のクリップボードは、人の操作の中でしか読み書きできない。WebDriver から送ったものがそう扱われるとは限らないので、
@@ -63,33 +100,33 @@ function collect() {
   Object.defineProperty(navigator, 'clipboard', { value: clipboard, configurable: true })
 
   // --- safaridriver の道具の不具合を直す ---
-  // Shift を押したまま矢印やそのほかの特別なキーを送ると、`keydown` の `key` が古い Mac の字（下矢印なら `\u001f`）になって届く。
-  // 本物のキーボードでは起きない。`keyCode` は正しいので、道具の側の誤りとして `key` と `code` を直す（#248）。
+  // Shift を押したまま矢印や Home・End・PageUp・PageDown・F10 を送ると、`keydown` の `key` が古い Mac の字（下矢印なら `\u001f`、
+  // PageDown は `Unidentified`）になって届く。本物のキーボードでは起きない。`code` と `keyCode` は正しい（#248 の調べで確認）ので、
+  // 道具の側の誤りとして、ページが読む前に `key` を直す。
   const KEY_CODES = {
-    8: ['Backspace', 'Backspace'],
-    9: ['Tab', 'Tab'],
-    13: ['Enter', 'Enter'],
-    27: ['Escape', 'Escape'],
-    33: ['PageUp', 'PageUp'],
-    34: ['PageDown', 'PageDown'],
-    35: ['End', 'End'],
-    36: ['Home', 'Home'],
-    37: ['ArrowLeft', 'ArrowLeft'],
-    38: ['ArrowUp', 'ArrowUp'],
-    39: ['ArrowRight', 'ArrowRight'],
-    40: ['ArrowDown', 'ArrowDown'],
-    46: ['Delete', 'Delete'],
+    8: 'Backspace',
+    9: 'Tab',
+    13: 'Enter',
+    27: 'Escape',
+    33: 'PageUp',
+    34: 'PageDown',
+    35: 'End',
+    36: 'Home',
+    37: 'ArrowLeft',
+    38: 'ArrowUp',
+    39: 'ArrowRight',
+    40: 'ArrowDown',
+    46: 'Delete',
+    121: 'F10',
   }
   const fix = (event) => {
     const { key } = event
-    if (typeof key !== 'string' || key.length !== 1) return
-    const code = key.charCodeAt(0)
-    if (code >= 0x20 && code !== 0x7f && !(code >= 0xf700 && code <= 0xf8ff)) return
-    const found = KEY_CODES[event.keyCode]
-    if (!found) return
-    Object.defineProperty(event, 'key', { value: found[0], configurable: true })
-    if (!event.code) Object.defineProperty(event, 'code', { value: found[1], configurable: true })
-    events.push(['keyfix', found[0]])
+    if (typeof key !== 'string') return
+    const broken = key === 'Unidentified' || (key.length === 1 && (key.charCodeAt(0) < 0x20 || key.charCodeAt(0) === 0x7f || (key.charCodeAt(0) >= 0xf700 && key.charCodeAt(0) <= 0xf8ff)))
+    const name = KEY_CODES[event.keyCode]
+    if (!broken || !name) return
+    Object.defineProperty(event, 'key', { value: name, configurable: true })
+    events.push(['keyfix', name])
   }
   for (const type of ['keydown', 'keyup', 'keypress']) addEventListener(type, fix, true)
 }

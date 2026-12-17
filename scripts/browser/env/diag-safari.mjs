@@ -7,7 +7,9 @@
 // - 窓の大きさの下限、マウスを窓の外へ動かせるか、ホイール
 // - 本物の日本語入力を出せるか（System Events で字を打つ）
 import { execFileSync, spawn } from 'node:child_process'
-import { appendFileSync } from 'node:fs'
+import { appendFileSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
 import { createServer } from 'node:http'
 import { createServer as net } from 'node:net'
 import { Driver } from './driver.mjs'
@@ -20,7 +22,7 @@ const say = (title, value) => {
 }
 const sh = (command, args) => {
   try {
-    return execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 20_000 }).trim()
+    return execFileSync(command, args, { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: 120_000 }).trim()
   } catch (error) {
     return `失敗：${String(error.stderr || error.message).trim().split('\n')[0]}`
   }
@@ -72,7 +74,7 @@ try {
   // --- キー ---
   const K = { Shift: '\uE008', Control: '\uE009', Meta: '\uE03D', Down: '\uE015', Up: '\uE013', Left: '\uE012', Right: '\uE014', Home: '\uE011', End: '\uE010', PageUp: '\uE00E', PageDown: '\uE00F', F10: '\uE03A', Backspace: '\uE003', Enter: '\uE007', Tab: '\uE004', a: 'a', x: 'x', z: 'z' }
   const combos = [
-    ['ArrowDown'], ['Shift', 'Down'], ['Shift', 'Up'], ['Shift', 'Left'], ['Shift', 'Right'], ['Shift', 'Home'], ['Shift', 'End'],
+    ['Down'], ['Shift', 'Down'], ['Shift', 'Up'], ['Shift', 'Left'], ['Shift', 'Right'], ['Shift', 'Home'], ['Shift', 'End'],
     ['Shift', 'PageUp'], ['Shift', 'PageDown'], ['Control', 'Home'], ['Control', 'Shift', 'Home'], ['Control', 'Shift', 'End'],
     ['Control', 'a'], ['Meta', 'a'], ['Shift', 'F10'], ['Shift', 'Enter'], ['Shift', 'Backspace'], ['Shift', 'Tab'],
   ]
@@ -137,8 +139,50 @@ try {
   }
 
   // --- 本物の日本語入力 ---
-  say('入力ソース', sh('defaults', ['read', 'com.apple.HIToolbox', 'AppleEnabledInputSources']).replace(/\s+/g, ' ').slice(0, 300))
-  say('System Events で字を打つ', sh('osascript', ['-e', 'tell application "System Events" to keystroke "a"']) || '打てた')
+  // 入力ソース（日本語のローマ字入力）を有効にして選び、System Events で字を打ち、ページが受ける出来事の順を記録する。
+  say('入力ソース（初め）', sh('defaults', ['read', 'com.apple.HIToolbox', 'AppleEnabledInputSources']).replace(/\s+/g, ' ').slice(0, 300))
+  const swift = join(mkdtempSync(join(tmpdir(), 'fuminel-ime-')), 'source.swift')
+  writeFileSync(
+    swift,
+    `import Carbon
+import Foundation
+func prop(_ s: TISInputSource, _ k: CFString) -> String {
+  guard let p = TISGetInputSourceProperty(s, k) else { return "" }
+  return Unmanaged<CFString>.fromOpaque(p).takeUnretainedValue() as String
+}
+let all = TISCreateInputSourceList(nil, true).takeRetainedValue() as! [TISInputSource]
+var names: [String] = []
+for s in all { let id = prop(s, kTISPropertyInputSourceID); if id.contains("Kotoeri") || id.contains("Japanese") { names.append(id) } }
+print("日本語の入力ソース：" + names.joined(separator: ", "))
+let want = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : ""
+for s in all where !want.isEmpty && prop(s, kTISPropertyInputSourceID) == want {
+  print("有効にする：\\(TISEnableInputSource(s))、選ぶ：\\(TISSelectInputSource(s))")
+}
+print("今の入力ソース：" + prop(TISCopyCurrentKeyboardInputSource().takeRetainedValue(), kTISPropertyInputSourceID))
+`,
+  )
+  say('入力ソースの一覧', sh('swift', [swift]))
+  say('日本語（ローマ字）を選ぶ', sh('swift', [swift, 'com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese']))
+  await run(`
+    const field = document.getElementById('t')
+    field.value = ''
+    window.log = []
+    for (const type of ['keydown', 'compositionstart', 'compositionupdate', 'compositionend', 'beforeinput', 'input']) {
+      field.addEventListener(type, (e) => window.log.push([type, e.key ?? e.inputType ?? '', e.keyCode ?? '', e.data ?? '', e.isComposing, field.value].join(' ')), true)
+    }
+    field.focus()
+  `)
+  sh('osascript', ['-e', 'tell application "Safari" to activate'])
+  await wait(1500)
+  say('System Events で字を打つ（nihon）', sh('osascript', ['-e', 'tell application "System Events" to keystroke "nihon"']) || '打てた')
+  await wait(500)
+  sh('osascript', ['-e', 'tell application "System Events" to key code 49'])
+  await wait(500)
+  sh('osascript', ['-e', 'tell application "System Events" to key code 36'])
+  await wait(700)
+  const log = await run('return window.log')
+  say('IME の記録（本物のキーボード入力）', log.length ? log.join(' ／ ') : '何も届かなかった')
+  say('IME のあとの欄', await run('return document.getElementById("t").value'))
 } finally {
   await driver?.end()
   child.kill()
