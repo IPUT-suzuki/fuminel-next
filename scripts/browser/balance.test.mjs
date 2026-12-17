@@ -98,5 +98,6 @@ test('CI の記録から表を作る', () => {
   ].join('\n')
   const table = parseLog(log)
   assert.deepEqual(table, { chromium: { '横書き：a': 8.8, '指の試験': 0 }, safari: { '横書き：a': 12.5 } })
-  assert.deepEqual(merge([table, { chromium: { '横書き：a': 9 } }]).chromium['横書き：a'], 9)
+  assert.equal(merge([table, { chromium: { '横書き：a': 9.2, '指の試験': 0 } }]).chromium['横書き：a'], 9)
+  assert.equal(merge([table]).chromium['指の試験'], 0)
 })

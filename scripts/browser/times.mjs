@@ -1,7 +1,7 @@
 // CI の記録から、試験ごとの時間の表（times.json）を作り直す（#304）。
 // 使い方：gh run view <run の id> --log > run.log && node scripts/browser/times.mjs run.log [さらに記録…]
 //   全部の試験が動いた回（定期の回、main への PR、領域が all の PR）を使う。結果は scripts/browser/times.json に上書きする。
-//   記録を複数渡すと、試験ごとに、見つかった中のいちばん新しい（あとに渡した）値を使う。
+//   記録を複数渡すと、試験ごとの時間は平均にする（1回の測りは、CI の機械の速さでぶれるため。2〜3回分を渡すとよい）。
 // 記録の行：「<仕事の名前>\t…\t<時刻> 成功　<試験の名前>（<N>秒）」。仕事が `browser (…)` なら chromium、`safari (…)` なら safari。
 //   対象外は 0 秒として残す（その環境では動かないので、平均にも数えない）。
 import { readFileSync, writeFileSync } from 'node:fs'
@@ -22,10 +22,26 @@ export const parseLog = (text) => {
   return out
 }
 
+/** 記録ごとの表を、試験ごとの平均にする。対象外（0 秒）は、動いた回があればその平均、無ければ 0。 */
 export const merge = (tables) => {
-  const out = {}
-  for (const table of tables) for (const [env, names] of Object.entries(table)) Object.assign((out[env] ??= {}), names)
-  return out
+  const sums = {}
+  for (const table of tables) {
+    for (const [env, names] of Object.entries(table)) {
+      for (const [name, time] of Object.entries(names)) {
+        const entry = ((sums[env] ??= {})[name] ??= { total: 0, count: 0 })
+        if (time > 0) {
+          entry.total += time
+          entry.count++
+        }
+      }
+    }
+  }
+  return Object.fromEntries(
+    Object.entries(sums).map(([env, names]) => [
+      env,
+      Object.fromEntries(Object.entries(names).map(([name, { total, count }]) => [name, count ? Math.round((total / count) * 10) / 10 : 0])),
+    ]),
+  )
 }
 
 /** 名前の順に並べ、差分が読めるようにする。 */
