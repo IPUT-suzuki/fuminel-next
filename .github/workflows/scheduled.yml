@@ -66,6 +66,8 @@ jobs:
     timeout-minutes: 30
     env:
       CARGO_INCREMENTAL: 0
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: 'true'
       CARGO_PROFILE_DEV_DEBUG: 0
       # 試験そのものの時間のほうが長いので、少し最適化する
       CARGO_PROFILE_DEV_OPT_LEVEL: 1
@@ -86,8 +88,11 @@ jobs:
       - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
         with:
           tool: nextest@0.9.154
+      # 組んだ crate は sccache（GitHub のキャッシュ）に置く。rust-cache は取り寄せた crate だけ（#305）
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: ./scripts/check.sh
 
@@ -98,6 +103,8 @@ jobs:
     timeout-minutes: 20
     env:
       CARGO_INCREMENTAL: 0
+      RUSTC_WRAPPER: sccache
+      SCCACHE_GHA_ENABLED: 'true'
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -110,8 +117,11 @@ jobs:
           FUMINEL_JLREQ_DEPLOY_KEY: ${{ secrets.FUMINEL_JLREQ_DEPLOY_KEY }}
         run: ./scripts/private-deps.sh
       - run: rustup toolchain install
+      # 組んだ crate は sccache（GitHub のキャッシュ）に置く。rust-cache は取り寄せた crate だけ（#305）
+      - uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
+          cache-targets: false
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: ./scripts/browser/run.sh --build ${{ needs.changes.outputs.browser }}
       - name: 組んだものをまとめる
