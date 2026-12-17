@@ -624,3 +624,80 @@ fn flow_follows_the_works_setting() {
     assert_eq!(Flow::of(false), Flow::Vertical);
     assert_eq!(Flow::of(true), Flow::Horizontal);
 }
+
+const LONG_TEXT: &str = "改札を抜けると、雨はもう上がっていた。待合室の長椅子には、誰かの傘が一本だけ残されている。「まだ来ないね」時計の針は、約束の時刻を少しだけ過ぎていた。駅前の時計台は、いつもより少し遅れている。誰もいない広場に、水たまりだけが光っていた。";
+
+#[test]
+fn an_open_book_excerpt_keeps_the_end_and_stays_inside_the_book() {
+    ui::set_body_font(core());
+    for kind in Kind::ALL {
+        for (narrow, width) in [(false, 336.), (true, 362.)] {
+            let title = ui::open_title(kind, narrow, "海辺の町");
+            let height = dims(kind, narrow).height;
+            for horizontal in [false, true] {
+                let fitted = ui::open_excerpt(kind, narrow, width, &title, LONG_TEXT, horizontal);
+                let name = format!("{} {} {}", kind.name(), narrow, horizontal);
+                assert!(fitted.lines() > 0, "{name}：何も出ない");
+                assert!(
+                    LONG_TEXT.ends_with(fitted.text()) && fitted.text().ends_with('。'),
+                    "{name}：終わりが残っていない：{}",
+                    fitted.text()
+                );
+                assert!(fitted.width() <= width, "{name}：幅 {}", fitted.width());
+                assert!(
+                    fitted.height() <= height,
+                    "{name}：高さ {}",
+                    fitted.height()
+                );
+                assert_eq!(
+                    fitted.flow(),
+                    if horizontal {
+                        Flow::Horizontal
+                    } else {
+                        Flow::Vertical
+                    }
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn a_short_excerpt_is_shown_whole() {
+    ui::set_body_font(core());
+    let title = ui::open_title(Kind::Margin, false, "星の庭");
+    let fitted = ui::open_excerpt(Kind::Margin, false, 336., &title, "一行目です。", false);
+    assert_eq!(fitted.text(), "一行目です。");
+    // 空の文は、何も出さない
+    let none = ui::open_excerpt(Kind::Margin, false, 336., &title, "", false);
+    assert_eq!(none.lines(), 0);
+}
+
+#[test]
+fn an_open_book_title_takes_at_most_three_lines_and_ends_with_an_ellipsis() {
+    ui::set_body_font(core());
+    let long: String =
+        "遠い港の古い灯台で毎晩あかりをともし続けた見張り番と一匹の猫と海から届いた手紙のはなし"
+            .chars()
+            .take(50)
+            .collect();
+    for kind in Kind::ALL {
+        for narrow in [false, true] {
+            let fitted = ui::open_title(kind, narrow, &long);
+            assert!(
+                fitted.lines() <= 3,
+                "{} {narrow}：{}行",
+                kind.name(),
+                fitted.lines()
+            );
+            assert!(fitted.text().ends_with('…'), "{} {narrow}", kind.name());
+            let height = dims(kind, narrow).height;
+            assert!(
+                fitted.height() < height,
+                "{} {narrow}：題名が本より高い",
+                kind.name()
+            );
+        }
+    }
+    assert_eq!(ui::open_title(Kind::Margin, false, "").text(), UNTITLED);
+}
