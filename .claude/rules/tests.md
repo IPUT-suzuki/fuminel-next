@@ -63,7 +63,7 @@ issue の設計に、変える操作ごとの行と4列（パソコン・縦書�
 - 通し（`THROUGH`）は、どの領域でも回る短い試験で、書く・変換・保存・設定・本棚から開く・保存して開き直す、の骨を見る。回る試験が0件になりそうなときも、全部に倒す
 - 今の領域と数は `node scripts/browser/areas.mjs`、ある領域で回る試験の名前は `node scripts/browser/areas.mjs 入力 組版` で見る
 - `scripts/changed.mjs` が `areas`（領域）・`other_areas`（Safari などが回す領域）・台数を決める。試験は、`CHECK_AREAS`（空白で区切った領域。無い・`all` なら全部）に合うものだけ動かす。名前を引数に渡して動かすときは、領域で絞らない
-- Safari・シミュレーター・エミュレーターが PR で回すのは、入力・保存・組版のうち、変えた領域だけ。変えていなければ回さない。全部の回（定期・main への PR）は、領域に関わらず全部
+- Safari・シミュレーター・エミュレーターが PR で回すのは、入力・保存・組版のうち、変えた領域の試験と通しの試験だけ（`changed.mjs` の `other_areas` を `CHECK_AREAS` に渡す）。3領域のどれも変えていなければ回さない。全部の回（定期の回 `scheduled.yml`、main への PR の `--all`）は、`areas`・`other_areas` とも `all` で、領域に関わらず全部
 - 試験を足したら、`node scripts/browser/areas.mjs` の「領域の無い試験」に出ないようにする（出たままでも通るが、PR のたびに回って遅くなる）
 
 ## どこで回すか
