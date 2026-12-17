@@ -135,6 +135,8 @@ VM の利用者全体の設定で、worktree の間で組んだ crate を使い�
 - 新しい worktree の最初の組み立て（目安）：`cargo test -p tategaki --no-run` 12秒 → 7秒、`PROFILE=fast ./crates/web/build.sh` は、sccache を入れる前が 91秒、入れて 73秒（#285。どちらも fast が既定になる前の数字）。fast が既定になったあとの今日の測定（#295）は、`basedirs` なし 51秒（外れ59）、あり 43秒（外れ17）
 - #295 の測定（dev の fast、新しい worktree の最初の組み立て、外れ数）：`basedirs` なし 51秒・外れ59、あり 43秒・外れ17。残る17は自分の crate と gpui 系で、当たらない。試した別の方法：`--remap-path-prefix=$PWD=/w`（`RUSTFLAGS`）は引数が worktree ごとに違うので、全部が外れる（96秒・外れ288）。固定のパスへの置き換えは worktree 名を含むので同じ。そのため入れていない。`RUSTFLAGS` を変えると全部組み直しになり、ほかの設定とも混ざる
 - incremental は変えない。dev の incremental は自分の crate（パスの依存）だけで、パスが worktree ごとに違うので、sccache の当たりにならない。外の crate は incremental ではなく、`CARGO_INCREMENTAL=0` でも時間は同じだった（#285 の測定で、7秒・73秒に対して 6秒・72秒。73秒は fast が既定になる前の数字）。2回目以降の組み直しは incremental のほうが速いので、そのままにする
+- mold は入れない（#300）。rustc 1.100 は x86_64 Linux で既定が lld で、`~/.cargo/config.toml` に mold（`-fuse-ld=mold`）を足すと、dev の組み立てが `cargo test -p tategaki --no-run` で 4.4秒 → 5.1秒、`-p app` で 2.9秒 → 3.1秒、小さな変更の組み直しで 4.0秒 → 4.8秒と、かえって遅かった（mold 3.0.0、3回の中央値）。試したいときは mold を `~/.local` に入れて `[target.x86_64-unknown-linux-gnu]` の `rustflags` に `"-C", "link-arg=-fuse-ld=mold", "-C", "link-arg=-B<mold の bin>"` を足し、戻すときはその2行を消す。リポジトリの `.cargo/config.toml` には入れない
+- `[profile.dev]` の `debug = "line-tables-only"`（`Cargo.toml`）：`-p tategaki` 3.5秒（以前 4.4秒）、`-p app` 2.6秒（2.9秒）、組み直し 3.2秒（4.0秒）。panic の場所は出る。変数の中身をデバッガで見たいときだけ `CARGO_PROFILE_DEV_DEBUG=2` で戻す
 
 ## 入口
 
