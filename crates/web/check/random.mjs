@@ -580,6 +580,19 @@ export const session = async ({ context, url, device }) => {
     }
   }
 
+  /** 払った勢いが止まるまで待つ。描く回数が増えなくなったら、止まったとみなす。 */
+  const rested = async () => {
+    const until = Date.now() + 30000 * slack
+    let { paints } = await env.screen.probe()
+    for (;;) {
+      await pause(120)
+      const now = (await env.screen.probe()).paints
+      if (now === paints) return
+      found(Date.now() < until, '描き続ける', '勢いが止まらず、描き続けている')
+      paints = now
+    }
+  }
+
   /** 数十回に1度の確かめ。ふつうに書け、保存でき、開き直すと戻り、操作をやめると描くのが止まる。 */
   const checkAll = async (step) => {
     const { screen } = env
@@ -587,6 +600,8 @@ export const session = async ({ context, url, device }) => {
       // メニューや題名の欄を閉じ、変換を止める
       if ((await screen.probe()).titleField !== null && (await screen.probe()).titleField !== undefined) await screen.press('Escape')
       await screen.compose('')
+      // 動いている本文を押すと、止めるだけでカーソルは動かない。止まってから押す
+      await rested()
       await tap([env.size.width / 2, env.size.height - 60])
       await screen.settle()
       env.menu = false
