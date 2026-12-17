@@ -1,12 +1,16 @@
 // 試験で使うサーバーとブラウザ、画面の操作。
 import { createReadStream } from 'node:fs'
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
+import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
-import { tmpdir } from 'node:os'
 import { extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { chromium } from 'playwright'
-import { slack } from '../../../scripts/browser/suite.mjs'
+import * as playwright from 'playwright'
+import { backend } from '../../../scripts/browser/env/index.mjs'
+import { describe, slack } from '../../../scripts/browser/suite.mjs'
+
+/** 環境（`CHECK_ENV`）ごとの動かし方。起動、変換、文字、指。 */
+const env = await backend(playwright)
+describe({ ブラウザ: env.version() })
 
 // CHECK_DIST を渡すと、別のフォルダを配る（直す前の版と比べるとき）
 const dist = process.env.CHECK_DIST ?? fileURLToPath(new URL('../../../dist', import.meta.url))
@@ -28,6 +32,28 @@ const [, booted] = caddy.match(/@boot Cache-Control "(.+)"/)
 const inVersion = /^v\/[0-9a-f]{16}\//
 
 /**
+ * 開く前に入れる台本。`Screen.open` が登録し、`?init=<番号>` を付けて開く。配る側が `index.html` の頭に
+ * `<script src="/__check/boot.js">` を差し込み、これが番号を `window.name`（タブごとに残り、再読み込みでも消えない）に控え、
+ * アドレスから `init` を取り除いてから、`/__check/init-<番号>.js` を読む。ページから見えるアドレスは、試験が頼んだままになる。
+ * Playwright の `addInitScript` を使わないので、WebDriver の環境（Safari など）も同じ道を通る。CSP（`script-src 'self'`）のままで動く。
+ */
+const inits = new Map()
+const register = (init) => {
+  inits.set(inits.size + 1, typeof init === 'function' ? `(${init})()` : String(init))
+  return inits.size
+}
+const INIT = /^__check\/init-(\d+)\.js$/
+const BOOT = `(() => {
+  const id = /[?&]init=(\\d+)/.exec(location.search)
+  if (id) {
+    window.name = 'check-init:' + id[1]
+    history.replaceState(history.state, '', location.pathname + location.search.replace(/&init=\\d+/, '') + location.hash)
+  }
+  const kept = /^check-init:(\\d+)$/.exec(window.name)
+  if (kept) document.write('<script src="/__check/init-' + kept[1] + '.js"><\\/script>')
+})()`
+
+/**
  * `asked` に、頼まれたファイルの名前が順に入る。版のフォルダ（v/<番号>/）の中のものは、フォルダを除いた名前で入る。
  * フォルダも含めた名前は `raw` に入る。`root` を替えると、以後はそちらのフォルダを配る（版の入れ替えのまね）。
  * `answer(name)` が返すもので、応答を変える：'hold'（`held` に入れて待たせる。送るか切るかは試験が決める）、
@@ -38,6 +64,16 @@ export const serve = async () => {
   const server = createServer((request, response) => {
     const { pathname, searchParams } = new URL(request.url, 'http://localhost')
     const name = pathname === '/' ? 'index.html' : pathname.slice(1)
+    // 試験の道具の頼み。配るものの記録には入れない
+    const script = name.match(INIT)
+    if (name === '__check/boot.js') {
+      response.writeHead(200, { 'content-type': 'text/javascript', 'cache-control': 'no-store' })
+      return response.end(BOOT)
+    }
+    if (script) {
+      response.writeHead(200, { 'content-type': 'text/javascript', 'cache-control': 'no-store' })
+      return response.end(inits.get(Number(script[1])) ?? '')
+    }
     state.raw.push(name)
     state.asked.push(name.replace(inVersion, ''))
     const headers = {
@@ -54,7 +90,15 @@ export const serve = async () => {
         .on('error', () => response.writeHead(404).end())
         .pipe(response)
     const answer = state.answer(name)
-    if (answer === 'hold') state.held.push({ send, cut: () => response.destroy() })
+    if (name === 'index.html' && answer === undefined) {
+      // 台本を読む道具を頭に差し込んで返す
+      readFile(join(state.root, name), 'utf8').then(
+        (html) => {
+          response.writeHead(200, headers).end(html.replace(/<head>/, '<head><script src="/__check/boot.js"></script>'))
+        },
+        () => response.writeHead(404).end(),
+      )
+    } else if (answer === 'hold') state.held.push({ send, cut: () => response.destroy() })
     else if (typeof answer === 'number') response.writeHead(answer).end()
     else if (typeof answer === 'string') response.writeHead(200, headers).end(answer)
     else send()
@@ -78,79 +122,9 @@ export const serve = async () => {
  */
 export const TITLE_AT = [100, 24]
 
-const OPTIONS = { viewport: { width: 900, height: 640 }, permissions: ['clipboard-read', 'clipboard-write'] }
-const ARGS = [
-  '--use-angle=swiftshader',
-  '--enable-unsafe-swiftshader',
-  '--disable-features=WebGPU',
-  // https でも localhost でもないアドレス。名前を手元のサーバーに向けるだけで、外へは開かない
-  '--host-resolver-rules=MAP insecure.test 127.0.0.1',
-]
-
-let shared
-/**
- * 1つのブラウザの中の、何も保存していない場所。閉じると、保存したものも消える。
- *
- * ブラウザを起動し直さないので、`launch` の半分の時間で済む。
- */
-export const borrow = async (options) => {
-  if (!shared?.isConnected()) shared = await chromium.launch({ channel: 'chromium', args: ARGS })
-  const context = await shared.newContext({ ...OPTIONS, ...options })
-  return { context, close: () => context.close() }
-}
-
-/** 保存したものがディスクに残るブラウザ。閉じて開き直せる。 */
-export const launch = async ({ args = [], ...options } = {}) => {
-  const path = await mkdtemp(join(process.env.PROFILE_DIR ?? tmpdir(), 'fuminel-web-'))
-  const start = () =>
-    chromium.launchPersistentContext(path, { channel: 'chromium', ...OPTIONS, ...options, args: [...ARGS, ...args] })
-  let context = await start()
-  /** ブラウザを閉じて、同じ端末で開き直す。 */
-  const restart = async () => {
-    await context.close()
-    return (context = await start())
-  }
-  const close = async () => {
-    await context.close()
-    await rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
-  }
-  return { context, restart, close }
-}
-
-/**
- * 画面の拡大率を決めて開くブラウザ。
- *
- * Playwright の `deviceScaleFactor` は拡大率を装うだけで、canvas の実寸が変わらず、本物と違う崩れ方をする（#47）。
- * 途中で変えるには、ブラウザの拡大・縮小を使う。ページからは変えられないので、試験のときだけ拡張機能を入れる。
- */
-export const launchScaled = async (scale) => {
-  const extension = await mkdtemp(join(tmpdir(), 'fuminel-zoom-'))
-  const manifest = { manifest_version: 3, name: 'zoom', version: '1', background: { service_worker: 'zoom.js' } }
-  await writeFile(join(extension, 'manifest.json'), JSON.stringify(manifest))
-  await writeFile(join(extension, 'zoom.js'), '')
-  const { context, close } = await launch({
-    viewport: null,
-    args: [
-      `--force-device-scale-factor=${scale}`,
-      '--window-size=900,700',
-      `--disable-extensions-except=${extension}`,
-      `--load-extension=${extension}`,
-    ],
-  })
-  const worker = context.serviceWorkers()[0] ?? (await context.waitForEvent('serviceworker'))
-  const zoom = (rate) =>
-    worker.evaluate(async (rate) => {
-      for (const { id } of await chrome.tabs.query({})) await chrome.tabs.setZoom(id, rate)
-    }, rate)
-  return {
-    context,
-    zoom,
-    close: async () => {
-      await close()
-      await rm(extension, { recursive: true, force: true })
-    },
-  }
-}
+export const borrow = (options) => env.borrow(options)
+export const launch = (options) => env.launch(options)
+export const launchScaled = (scale) => env.launchScaled(scale)
 
 /**
  * 画面1つ。`url` に `?check` を付けて開く。
@@ -160,33 +134,23 @@ export const launchScaled = async (scale) => {
  */
 export class Screen {
   static async open(context, url, init, query = '') {
-    const page = await context.newPage()
-    if (init) await page.addInitScript(init)
-    const screen = new Screen(page)
-    page.on('pageerror', (error) => screen.errors.push(String(error)))
-    page.on('console', (message) => {
-      if (message.type() === 'error') screen.errors.push(message.text())
-    })
-    screen.cdp = await context.newCDPSession(page)
-    // `SLOW=6` で、6分の1の速さの端末をまねる。速い機械では出ない、描き直しの遅れを手元で見る
-    if (process.env.SLOW) await screen.cdp.send('Emulation.setCPUThrottlingRate', { rate: Number(process.env.SLOW) })
-    await page.goto(`${url}/?check${query.includes('work=') ? query : `${query}&work=work`}`)
-    await screen.ready()
-    return screen
+    return Screen.#start(context, url, init, `?check${query.includes('work=') ? query : `${query}&work=work`}`)
   }
 
   /** 作品を指さずに開く。本棚から始まる。 */
   static async openShelf(context, url, init, query = '') {
+    return Screen.#start(context, url, init, `?check${query}`)
+  }
+
+  static async #start(context, url, init, query) {
     const page = await context.newPage()
-    if (init) await page.addInitScript(init)
     const screen = new Screen(page)
     page.on('pageerror', (error) => screen.errors.push(String(error)))
     page.on('console', (message) => {
       if (message.type() === 'error') screen.errors.push(message.text())
     })
-    screen.cdp = await context.newCDPSession(page)
-    if (process.env.SLOW) await screen.cdp.send('Emulation.setCPUThrottlingRate', { rate: Number(process.env.SLOW) })
-    await page.goto(`${url}/?check${query}`)
+    await env.attach(screen, context)
+    await page.goto(`${url}/${init ? `${query}&init=${register(init)}` : query}`)
     await screen.ready()
     return screen
   }
@@ -240,17 +204,22 @@ export class Screen {
     return this.until((now) => now.saved)
   }
 
+  /** 変換の途中の文字を入れる。環境によって、ブラウザの変換のまねか、ページの中で出来事を作るかが変わる。 */
   compose(text) {
-    return this.cdp.send('Input.imeSetComposition', {
-      text,
-      selectionStart: text.length,
-      selectionEnd: text.length,
-    })
+    return env.compose(this, text)
   }
 
   /** 変換を確定する。変換中でなければ、そのまま打つ。 */
   commit(text) {
-    return this.cdp.send('Input.insertText', { text })
+    return env.commit(this, text)
+  }
+
+  /**
+   * 指の出来事を1つ送る。`type` は `touchStart`・`touchMove`・`touchEnd`・`touchCancel`、
+   * `points` は `[x, y]` か、指の番号を付けた `{ id, x, y }` の並び。`timestamp`（秒）で出来事の時刻を決められる。
+   */
+  touch(type, points = [], options) {
+    return env.touch(this, type, points, options)
   }
 
   /** ブラウザの貼り付けと同じ出来事を送る。長い文を、クリップボードを通さずに入れる。 */

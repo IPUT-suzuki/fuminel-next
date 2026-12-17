@@ -5,11 +5,15 @@
 // 速さを測る試験（`alone`）は、ほかの試験に機械を取られると遅く出るので、ほかが終わってから1件ずつ動かす。
 // --shard を渡すと、上から数えて自分の番の試験だけを動かす。全部の台を合わせると、どの試験もちょうど1度動く。
 import { fork } from 'node:child_process'
-import { summarize } from './suite.mjs'
+import { SINGLE, env } from './env/index.mjs'
+import { report, summarize } from './suite.mjs'
 
 const args = process.argv.slice(2)
 const [, shard, shards] = (args[0]?.startsWith('--shard=') ? args.shift() : '--shard=1/1').match(/^--shard=(\d+)\/(\d+)$/).map(Number)
-const [count, ...files] = args
+const [wanted, ...files] = args
+// Safari とシミュレーターは、1台で同時に1つの session しか持てない
+const count = SINGLE.includes(env.name) ? 1 : Number(wanted)
+const facts = {}
 const began = Date.now()
 /** 見た試験と、それが全体の何番目か。どのプロセスも上から順に見るので、番号はどの台でも同じになる。 */
 const seen = new Map(files.map((file) => [file, new Set()]))
@@ -22,7 +26,8 @@ const run = (file, alone = false) =>
   new Promise((done) => {
     let running
     const child = fork(file)
-    child.on('message', ({ claim, alone: speed, result }) => {
+    child.on('message', ({ claim, alone: speed, result, facts: found }) => {
+      if (found) Object.assign(facts, found)
       if (result) {
         results.push({ file, ...result })
         running = undefined
@@ -47,7 +52,7 @@ const run = (file, alone = false) =>
   })
 
 await Promise.all(
-  Array.from({ length: Number(count) }, async () => {
+  Array.from({ length: count }, async () => {
     for (const file of files) await run(file)
   }),
 )
@@ -65,6 +70,7 @@ for (const file of files) {
 }
 console.log(`\n${'='.repeat(40)}`)
 summarize(results)
+report(results, facts, `${shard}/${shards}`)
 const took = Math.round((Date.now() - began) / 1000)
 console.log(`${took}秒`)
 const slowest = results.filter(({ time }) => time).sort((a, b) => b.time - a.time).slice(0, 5)

@@ -55,6 +55,9 @@ issue の設計に、変える操作ごとの行と、次の4列の表を書く�
 | Android のエミュレーター（Chrome） | Linux |
 
 - Chromium だけの機能（CDP の変換のまねなど）に頼る試験は、ほかの環境で同じことを確かめる方法を添えるか、`対象外：<理由>` と書く
+- 環境は `CHECK_ENV`（`chromium`・`android`・`safari`・`iphone`・`ipad`。付けなければ `chromium`）で選ぶ。環境ごとの動かし方（起動、変換、文字、指）は `scripts/browser/env/` にあり、試験の本文は `Screen`（`compose`・`commit`・`touch`）だけを使う。`Screen.open` に渡す開く前の台本は、試験のサーバーが `index.html` に差し込む（`addInitScript` を使わない）。Safari とシミュレーターは同時に1つの session しか持てないので、同時に動かす数が1になる
+- Chromium だけの機能に頼る試験は、`check` の `needs` に、要る機能の名前を書く（`scripts/browser/env/index.mjs` の `OUT` にある `cdp`・`touch`・`phone`・`clearCache`・`trace`・`crash`・`quota`・`scale`・`shiftKeys`・`speed`・`throttle`）。環境が持たなければ、黙って飛ばさず、`対象外：<理由>` の結果になり、要約に数が出る。理由の文は `OUT` に1か所だけ書く。スマホの画面のまね、拡大率、速さの上限は、渡した値から自動で決まる
+- 結果の要約（仕事の要約 `$GITHUB_STEP_SUMMARY`）には、環境、ランナーの像、OS、ブラウザの版と、成功・失敗・対象外の数が出る
 - 試験やシミュレーターで決めきれないこと（実機でしか出ない入力や速さ）は、オーナー確認待ちの issue で実機の確認を頼む。オーナーの手元にあるのは iPhone と古い Android で、Mac と iPad は無い
 
 ### 環境の版

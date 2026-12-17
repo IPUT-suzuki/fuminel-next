@@ -110,7 +110,8 @@ jobs:
   browser:
     needs: [changes, web]
     if: github.event_name == 'pull_request' && needs.changes.outputs.browser != ''
-    runs-on: ubuntu-24.04
+    # 試験の環境は最新の版で回す（.claude/rules/tests.md の「環境の版」）。使った版は、仕事の要約に出る
+    runs-on: ubuntu-latest
     timeout-minutes: 20
     strategy:
       fail-fast: false
@@ -127,6 +128,7 @@ jobs:
       - run: |
           tar -xf built.tar
           npm install --global pnpm@12.26.0
+          # CHECK_ENV を付けないので、Chromium（パソコンとスマホのまね）で回す
           ./scripts/browser/run.sh --test --shard=${{ matrix.shard }}/${{ strategy.job-total }} ${{ needs.changes.outputs.browser }}
 
   # 必須の試験は、この check だけ。要らない仕事は飛ばしてよいが、落ちたものや止めたものがあれば通さない

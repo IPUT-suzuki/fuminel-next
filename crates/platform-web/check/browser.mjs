@@ -6,6 +6,8 @@ import { tmpdir } from 'node:os'
 import { extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import * as playwright from 'playwright'
+import { backend, env } from '../../../scripts/browser/env/index.mjs'
+import { describe } from '../../../scripts/browser/suite.mjs'
 
 const target = process.env.CARGO_TARGET_DIR ?? fileURLToPath(new URL('../../../target', import.meta.url))
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm' }
@@ -36,6 +38,8 @@ export const profile = async () => {
 
 /** BROWSER に firefox か webkit を渡すと、Chromium の代わりに使う。 */
 export const engine = process.env.BROWSER ?? 'chromium'
+// 使った版を、要約に書く
+describe({ ブラウザ: engine === 'chromium' ? (await backend(playwright, env.name)).version() : engine })
 
 export const launch = (path, args = []) =>
   playwright[engine].launchPersistentContext(path, engine === 'chromium' ? { channel: 'chromium', args } : {})

@@ -38,16 +38,21 @@ const args = ['--host-resolver-rules=MAP insecure.test 127.0.0.1']
 let context = await launch(place.path, args)
 
 let works = 0
-const check = (name, run) =>
-  suite.check(name, async () => {
-    try {
-      return await run(`w${works++}`)
-    } finally {
-      // 始めの空のページは残す。Firefox は、窓が1つも無くなると終わる
-      for (const page of context.pages().slice(1)) await page.close()
-    }
-  })
-const chromium = (name, run) => engine === 'chromium' && check(name, run)
+/** `needs` は、環境が持たなければ対象外にする機能（scripts/browser/env/index.mjs の `OUT`）。 */
+const check = (name, run, needs = []) =>
+  suite.check(
+    name,
+    async () => {
+      try {
+        return await run(`w${works++}`)
+      } finally {
+        // 始めの空のページは残す。Firefox は、窓が1つも無くなると終わる
+        for (const page of context.pages().slice(1)) await page.close()
+      }
+    },
+    { needs },
+  )
+const chromium = (name, run, needs) => engine === 'chromium' && check(name, run, needs)
 
 await check('打つのをやめて0.5秒で保存し、閉じて開き直しても残る', async (work) => {
   const page = await open(context, url, { work })
@@ -347,7 +352,7 @@ await chromium('画面の処理が何度も落ちても、開き直せて、保�
     await page.close()
   }
   return `${least}語`
-})
+}, ['crash'])
 
 await check('書き込みが何度も途中で失敗しても、保存済みと知らせた文は残る', async (work) => {
   let least = 0
@@ -395,7 +400,7 @@ await chromium('容量が足りなければ知らせ、空いたら保存する'
   await page.reload()
   await ready(page)
   assert.ok((await text(page)) === `空きがあるとき。${large}`)
-})
+}, ['quota'])
 
 await chromium('保存の機能が無いページでは、開けないと知らせる', async (work) => {
   const page = await open(context, `http://insecure.test:${port}`, { work })
@@ -497,20 +502,24 @@ await check('壊れたファイルは、上書きせずに知らせる', async (
 // --- 本棚：端末にある作品の一覧 ---
 
 /** 試験ごとに、空のプロフィールで開き直す。ほかの試験が作った作品が、一覧に混ざらないように。 */
-const alone = (name, run, only = false) =>
+const alone = (name, run, only = false, needs = []) =>
   only && engine !== 'chromium'
     ? undefined
-    : suite.check(name, async () => {
-        const own = await profile()
-        const ctx = await launch(own.path, args)
-        try {
-          return await run(ctx, `w${works++}`)
-        } finally {
-          await ctx.close().catch(() => {})
-          await own.remove()
-        }
-      })
-const chromiumAlone = (name, run) => alone(name, run, true)
+    : suite.check(
+        name,
+        async () => {
+          const own = await profile()
+          const ctx = await launch(own.path, args)
+          try {
+            return await run(ctx, `w${works++}`)
+          } finally {
+            await ctx.close().catch(() => {})
+            await own.remove()
+          }
+        },
+        { needs },
+      )
+const chromiumAlone = (name, run, needs) => alone(name, run, true, needs)
 
 /** どのタブも閉じてから、置き場を直接さわるためのページ。 */
 const bare = async (ctx) => {
@@ -837,7 +846,7 @@ await chromiumAlone('消す途中で強制終了しても、作品は新しく�
   assert.equal(await outcome(again, 'wx'), 'Done')
   assert.equal(await files(again, 'wx'), null)
   await untilRows(again, (rows) => rows.length === 0, { trash: true })
-})
+}, ['crash'])
 
 await chromiumAlone('節だけが残ってフォルダが無くても、もう一度消して節を消せる', async (ctx) => {
   const page = await trashed(ctx, 'wx')
