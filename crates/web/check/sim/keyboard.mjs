@@ -163,10 +163,11 @@ try {
   await driver.execute('mobile: deepLink', { url, bundleId: 'com.apple.mobilesafari' })
   await web()
   for (let i = 0; ; i++) {
-    // 入力欄と、大きさの決まった canvas ができるまで待つ（早すぎると canvas が 1x1 で入力欄がまだ無い）
+    // 入力欄と、大きさの決まった canvas ができ、作品が開く（本文を読める）まで待つ（早すぎると canvas が 1x1 で入力欄がまだ無い。
+    // 作品が開く前は、本文が null で、貼り付けも押しも本文に届かない）
     const ready = () =>
       !!window.fuminel && !document.getElementById('loading') && !!document.querySelector('textarea') &&
-      [...document.querySelectorAll('canvas')].some((canvas) => canvas.width > 1)
+      [...document.querySelectorAll('canvas')].some((canvas) => canvas.width > 1) && window.fuminel.text() != null
     if (await driver.execute(ready)) break
     // 起動して初めの Safari は遅いので、2分まで待つ
     if (i > 1200) throw new Error('ページが読み終わらない')
