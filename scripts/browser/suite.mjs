@@ -158,6 +158,8 @@ export const check = async (name, run, { alone = false, needs = [], known } = {}
   if (process.argv[2] && !name.includes(process.argv[2])) return
   // PR では、変えた領域の試験と通しの試験だけを回す（CHECK_AREAS。scripts/browser/areas.mjs）。名前の引数で選んだときは、領域で絞らない
   if (!process.argv[2] && !selected(name)) return
+  // 台に分ける前の、名前の一覧づくり（parallel.mjs）。試験は動かさない
+  if (process.env.CHECK_LIST) return process.send?.({ listed: name })
   if (!(await claim(name, alone))) return
   const began = Date.now()
   const result = { name, ok: true }

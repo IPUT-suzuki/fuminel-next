@@ -65,6 +65,7 @@ issue の設計に、変える操作ごとの行と4列（パソコン・縦書�
 - `scripts/changed.mjs` が `areas`（領域）・`other_areas`（Safari などが回す領域）・台数を決める。試験は、`CHECK_AREAS`（空白で区切った領域。無い・`all` なら全部）に合うものだけ動かす。名前を引数に渡して動かすときは、領域で絞らない
 - Safari・シミュレーター・エミュレーターが PR で回すのは、入力・保存・組版のうち、変えた領域の試験と通しの試験だけ（`changed.mjs` の `other_areas` を `CHECK_AREAS` に渡す）。3領域のどれも変えていなければ回さない。全部の回（定期の回 `scheduled.yml`、main への PR の `--all`）は、`areas`・`other_areas` とも `all` で、領域に関わらず全部
 - 試験を足したら、`node scripts/browser/areas.mjs` の「領域の無い試験」に出ないようにする（出たままでも通るが、PR のたびに回って遅くなる）
+- 台への分け方（#304）：`parallel.mjs` が、動かす前に試験の名前を集め、`scripts/browser/times.json`（環境ごとの「名前→秒」）の時間が長い順に、いちばん空いている台へ渡す。表に無い試験は平均の時間。表が古くても全部の試験は1度ずつ回る（偏るだけ）。台の数（`changed.mjs` の `TARGET_SECONDS`）も、選ばれた試験の時間の合計から決める。表の作り直し（全部の試験が動いた回の記録から）：`gh run view <run の id> --log > run.log && node scripts/browser/times.mjs run.log`
 
 ## どこで回すか
 
