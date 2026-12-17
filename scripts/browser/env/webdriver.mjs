@@ -156,6 +156,8 @@ class Page {
               },
             ],
           })
+          // 続けて回すと、前の回の状態が残って、2回目からは動かない（診断：diag-safari.mjs）。回すたびに放す
+          await this.driver.session('DELETE', '/actions')
           await this.drain()
         }),
     }

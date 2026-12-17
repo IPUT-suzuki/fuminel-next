@@ -286,10 +286,12 @@ await check('前のタブが答えなければ、奪わずに知らせ、前の�
   await type(writer, '前')
   const reader = await open(context, url, { work })
   const stuck = await freeze(writer, 12_000)
+  const age = () => reader.evaluate(() => Date.now() - Number(localStorage.getItem('beat')))
   await takeOver(reader)
+  // 止まっていれば、印は古くなる。止まっていなければ、止める処理が効いていない
+  const early = await age()
   await until(reader, 'read-only').catch(async (error) => {
-    const age = await reader.evaluate(() => Date.now() - Number(localStorage.getItem('beat')))
-    throw new Error(`${error.message}：${JSON.stringify(await state(reader))}、前のタブの印の古さ ${age}ms`)
+    throw new Error(`${error.message}：${JSON.stringify(await state(reader))}、前のタブの印の古さ 頼んだ直後 ${early}ms`)
   })
   assert.equal((await state(reader)).problem, 'TakeOver(NoAnswer)')
   await stuck.end

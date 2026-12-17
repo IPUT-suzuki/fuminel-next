@@ -241,7 +241,11 @@ export const checkRescue = async ({ check, server }) => {
       await screen.ready()
       assert.equal(await screen.text(), `${BODY}${WORD}続き`)
       assert.equal((await screen.probe()).title, '霧笛')
-    }, env.options)
+    }, {
+      ...env.options,
+      // 同じタブで別のページへ移ると、Safari は前のページを残し、前のページの書く権利が放されず、読むだけで開く（#281）
+      known: { safari: { issue: '#281', like: /打った字が本文に入っていない[^\n]*"mode":"ReadOnly"/ } },
+    })
   }
 
   await check('止まったとき：ファイル名は、使えない字を _ にし、40字で切り、題名が空なら「無題の作品」にする', async ({ open }) => {

@@ -226,6 +226,14 @@ try {
     await wait(500)
     seen.push(await run('return scrollY'))
     say('ホイールを600ずつ4回回したあとの scrollY（回すたび、最後は0.5秒後）', seen.join(' '))
+    await run('window.scrollTo(0, 0); return 1')
+    const released = []
+    for (let i = 0; i < 4; i++) {
+      await wheel(600)
+      await driver.session('DELETE', '/actions')
+      released.push(await run('return scrollY'))
+    }
+    say('同じことを、回すたびに操作を放して', released.join(' '))
   } catch (error) {
     say('ホイールを続けて回す', `失敗：${error.message.split('\n')[0]}`)
   }
