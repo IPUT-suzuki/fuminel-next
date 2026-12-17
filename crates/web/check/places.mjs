@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict'
 import { setTimeout as wait } from 'node:timers/promises'
 import { channel, fakeKeyboard, faulty, keyboard, Screen, tell } from './browser.mjs'
-import { direction, ENVS, hand } from './misuse.mjs'
+import { direction, ENVS, hand, ONCE } from './misuse.mjs'
 
 const LINE = 'ふつうの1行。'
 
@@ -28,13 +28,15 @@ const brokenShelf = `if (self.name.includes('shelf')) throw new Error('試験の
 
 export const checkPlaces = async ({ check, server }) => {
   const url = () => server.url
-  for (const env of ENVS) {
+  for (const env of ONCE) {
     const init = (extra = '') =>
       `${extra === 'keyboard' ? `(${fakeKeyboard})();` : ''}${direction(env)}`
     const shelf = (context, extra) => Screen.openShelf(context, url(), init(extra))
     const direct = (context, name = 'work', extra) =>
       Screen.open(context, url(), init(extra), `&work=${name}`)
     const at = (screen) => hand(screen, env)
+    // 保存・履歴・タブの扱いは、押す道具（指かマウスか）で変わらない。パソコンだけで見る（#287）。指の操作は、ほかの試験が見る
+    const desktopOnly = (name, run, options) => (env.phone ? undefined : check(name, run, options))
 
     // --- 場所と操作 ---
     const inShelf = (screen) => screen.until((now) => now.place === 'shelf' && now.usable && !now.pending)
@@ -169,7 +171,7 @@ export const checkPlaces = async ({ check, server }) => {
         assert.deepEqual(screen.errors, [])
       }, env.options)
 
-      await check(`行き来：${env.name}：ブラウザの「戻る」で本棚へ、「進む」で作品へ戻る`, async ({ context }) => {
+      await desktopOnly(`行き来：${env.name}：ブラウザの「戻る」で本棚へ、「進む」で作品へ戻る`, async ({ context }) => {
         const screen = await shelf(context)
         await mark(screen)
         const a = await fresh(screen, '戻る前の文')
@@ -289,7 +291,7 @@ export const checkPlaces = async ({ check, server }) => {
       assert.deepEqual(screen.errors, [])
     }, env.options)
 
-    await check(`行き来：${env.name}：保存が遅くても、済むまで待ってから本棚へ戻り、文が残る`, async ({ context }) => {
+    await desktopOnly(`行き来：${env.name}：保存が遅くても、済むまで待ってから本棚へ戻り、文が残る`, async ({ context }) => {
       await faulty(context, slow)
       const screen = await shelf(context)
       await fresh(screen, '遅い前の文')
@@ -309,7 +311,7 @@ export const checkPlaces = async ({ check, server }) => {
       assert.deepEqual(screen.errors, [])
     }, env.options)
 
-    await check(`行き来：${env.name}：保存を待つ間に「戻る」を押してすぐ「進む」を押すと、作品に残る`, async ({ context }) => {
+    await desktopOnly(`行き来：${env.name}：保存を待つ間に「戻る」を押してすぐ「進む」を押すと、作品に残る`, async ({ context }) => {
       await faulty(context, slow)
       const screen = await shelf(context)
       const a = await fresh(screen, '前の文')
@@ -330,7 +332,7 @@ export const checkPlaces = async ({ check, server }) => {
       assert.deepEqual(screen.errors, [])
     }, env.options)
 
-    await check(`行き来：${env.name}：保存できないときは、本棚へ戻らず作品に残って知らせ、直ったらまた押せる`, async ({ context }) => {
+    await desktopOnly(`行き来：${env.name}：保存できないときは、本棚へ戻らず作品に残って知らせ、直ったらまた押せる`, async ({ context }) => {
       await faulty(context, slow)
       const screen = await shelf(context)
       await fresh(screen, '前の文')
@@ -350,7 +352,7 @@ export const checkPlaces = async ({ check, server }) => {
       assert.equal(await screen.text(), '前の文保存できない文')
     }, env.options)
 
-    await check(`行き来：${env.name}：ブラウザの「戻る」でも、保存できないときは作品に残り、アドレスも作品に戻る`, async ({ context }) => {
+    await desktopOnly(`行き来：${env.name}：ブラウザの「戻る」でも、保存できないときは作品に残り、アドレスも作品に戻る`, async ({ context }) => {
       await faulty(context, slow)
       const screen = await shelf(context)
       const a = await fresh(screen, '前の文')
@@ -364,7 +366,7 @@ export const checkPlaces = async ({ check, server }) => {
       await screen.until((now) => now.saved)
     }, env.options)
 
-    await check(`行き来：${env.name}：開き直すと同じ場所に出る。使えない名前は本棚になる`, async ({ context }) => {
+    await desktopOnly(`行き来：${env.name}：開き直すと同じ場所に出る。使えない名前は本棚になる`, async ({ context }) => {
       const screen = await shelf(context)
       const a = await fresh(screen, '開き直す前の文')
       await screen.page.reload()
@@ -386,7 +388,7 @@ export const checkPlaces = async ({ check, server }) => {
       assert.deepEqual(screen.errors, [])
     }, env.options)
 
-    await check(`行き来：${env.name}：タブ1が作品を開いたまま、タブ2が本棚から同じ作品を開く。タブ1が本棚へ戻ると、タブ2で書ける`, async ({ context }) => {
+    await desktopOnly(`行き来：${env.name}：タブ1が作品を開いたまま、タブ2が本棚から同じ作品を開く。タブ1が本棚へ戻ると、タブ2で書ける`, async ({ context }) => {
       const first = await shelf(context)
       const a = await fresh(first, '先の文')
       const second = await shelf(context)
@@ -404,7 +406,7 @@ export const checkPlaces = async ({ check, server }) => {
       assert.deepEqual([...first.errors, ...second.errors], [])
     }, env.options)
 
-    await check(`行き来：${env.name}：本棚の記録を開けない端末でも、作品はアドレスから書け、本棚へは戻れる`, async ({ context }) => {
+    await desktopOnly(`行き来：${env.name}：本棚の記録を開けない端末でも、作品はアドレスから書け、本棚へは戻れる`, async ({ context }) => {
       await faulty(context, brokenShelf)
       const screen = await direct(context)
       await screen.commit('記録が無くても書く')
@@ -419,7 +421,7 @@ export const checkPlaces = async ({ check, server }) => {
       assert.deepEqual(screen.errors.filter((e) => !e.includes('試験のために')), [])
     }, env.options)
 
-    await check(`行き来：${env.name}：開けない作品は、窓から本棚へ戻れる。ほかの作品は開ける`, async ({ context }) => {
+    await desktopOnly(`行き来：${env.name}：開けない作品は、窓から本棚へ戻れる。ほかの作品は開ける`, async ({ context }) => {
       const good = await direct(context, 'good')
       await good.commit('開ける作品')
       await good.saved()
@@ -451,7 +453,7 @@ export const checkPlaces = async ({ check, server }) => {
       assert.equal(await screen.text(), '開ける作品')
     }, env.options)
 
-    await check(`行き来：${env.name}：作品を直接開いて書いたあと、本棚に出て、開き直せる（前の版の work も出る）`, async ({ context }) => {
+    await desktopOnly(`行き来：${env.name}：作品を直接開いて書いたあと、本棚に出て、開き直せる（前の版の work も出る）`, async ({ context }) => {
       const old = await direct(context, 'work')
       await old.commit('前の版で書いた文')
       await old.saved()

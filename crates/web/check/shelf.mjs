@@ -12,10 +12,11 @@
 import assert from 'node:assert/strict'
 import { setTimeout as wait } from 'node:timers/promises'
 import { fakeKeyboard, keyboard, Screen } from './browser.mjs'
-import { direction, ENVS, hand, touching } from './misuse.mjs'
+import { direction, hand, ONCE, touching } from './misuse.mjs'
 import { books, edges } from './shelf-books.mjs'
 
-const LOOKS = ['machine', 'morph', 'cursor', 'margin', 'dot']
+// 見た目の違いは寸法の計算（`ui` の単体試験が5つとも見る）。画面では、背の欄を最も削る機材と、削らない余白の両端だけを見る
+const LOOKS = ['machine', 'margin']
 /** 送らずに題名が見える本の数。パソコンは1000×640、スマホは390×720 で、40冊のとき。 */
 const VISIBLE = { phone: 10, desktop: 16 }
 
@@ -36,7 +37,7 @@ const inside = (inner, outer) =>
 
 export const checkShelf = async ({ check, server }) => {
   const url = () => server.url
-  for (const env of ENVS) {
+  for (const env of ONCE) {
     // 本棚の画面の大きさは、パソコン 1000×640、スマホ 390×720
     const options = env.phone ? env.options : { viewport: { width: 1000, height: 640 } }
     const at = (screen) => hand(screen, env)
@@ -116,14 +117,7 @@ export const checkShelf = async ({ check, server }) => {
       assert.deepEqual(screen.errors, [])
     }, options)
 
-    await check(`本棚：${env.name}：7冊では探す欄が出ず、8冊で出る`, async ({ context }) => {
-      const screen = await shelfOf(context)
-      const seven = await fill(screen, books().slice(0, 7))
-      assert.equal(seven.searchX, undefined)
-      const eight = await fill(screen, books().slice(7, 8), 8).then(() => screen.until((now) => now.searchX !== undefined))
-      assert.equal(eight.books.length, 8)
-      assert.deepEqual(screen.errors, [])
-    }, options)
+    // 7冊までは探す欄を出さず8冊から出す境は、`ui::MANY` の単体試験で見る（上の「4冊は探す欄なし、12冊は探す欄あり」が画面の結果）
 
     // --- 端の題名と字数 ---
     await check(`本棚：${env.name}：50字の題名・空の題名・0字・100万字の背が、背の幅に収まり、隣と重ならない`, async ({ context }) => {
@@ -286,7 +280,7 @@ export const checkShelf = async ({ check, server }) => {
     }, options)
 
     // --- 並べ替え（12冊） ---
-    await check(`本棚：${env.name}：並べ替えで、題名の順・字数の多い順に並び、最近書いた順に戻すと開いた本が戻る`, async ({ context }) => {
+    await check(`本棚：${env.name}：並べ替えで題名の順に並び、最近書いた順に戻すと開いた本が戻る`, async ({ context }) => {
       const screen = await shelfOf(context)
       const rows = books().slice(0, 12)
       await fill(screen, rows)
@@ -300,10 +294,7 @@ export const checkShelf = async ({ check, server }) => {
         await at(screen).tap(item.x, item.y)
         return screen.until((now) => now.sort === name && now.sortMenu.length === 0 && now.books.every((book) => book.box || true))
       }
-      const byCount = await choose('字数の多い順')
-      const counts = byCount.rows.map((row) => row.count)
-      assert.deepEqual(counts, [...counts].sort((a, b) => b - a), '字数の多い順になっていない')
-      assert.equal(byCount.books[0].kind, 'spine', '並べ替えているときは、開いた本にならない')
+      // 字数の順・同じものの並びは `ui` の単体試験。画面は、押した結果が使われることを日本語の並び（Intl.Collator）で見る
       const byTitle = await choose('題名の順')
       const titles = byTitle.rows.map((row) => row.title)
       assert.deepEqual(titles, [...titles].sort((a, b) => a.localeCompare(b, 'ja')), '題名の順になっていない')

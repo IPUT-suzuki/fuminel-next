@@ -191,7 +191,8 @@ export const checkRescue = async ({ check, server }) => {
       return `全${count}字、${expected.length}字をコピー`
     }, env.options)
 
-    for (const [title, name] of [['霧笛/の夜', '霧笛_の夜.txt'], ['', '無題の作品.txt']]) {
+    // ファイルの中身は、押す道具で変わらない。パソコンだけ（#287）
+    for (const [title, name] of env.phone ? [] : [['霧笛/の夜', '霧笛_の夜.txt'], ['', '無題の作品.txt']]) {
       await check(`止まったとき：「ファイルに書き出す」で、${title ? '題名に / があっても' : '題名が空でも'}、UTF-8（BOM なし）のファイルが取れる・${env.name}`, async ({ open }) => {
         const { screen, expected, count } = await reach({ open, env, title })
         await take(screen, env)
