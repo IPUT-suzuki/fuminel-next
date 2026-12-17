@@ -134,6 +134,26 @@ VM の利用者全体の設定で、worktree の間で組んだ crate を使い�
 - 当たりは `sccache --show-stats`（`--zero-stats` で数え直し）。止めるときは `RUSTC_WRAPPER= cargo ...`
 - 新しい worktree の最初の組み立て（目安）：`cargo test -p tategaki --no-run` 12秒 → 7秒、`PROFILE=fast ./crates/web/build.sh` は、sccache を入れる前が 91秒、入れて 73秒（#285。どちらも fast が既定になる前の数字）。fast が既定になったあとの今日の測定（#295）は、`basedirs` なし 51秒（外れ59）、あり 43秒（外れ17）
 - #295 の測定（dev の fast、新しい worktree の最初の組み立て、外れ数）：`basedirs` なし 51秒・外れ59、あり 43秒・外れ17。残る17は自分の crate と gpui 系で、当たらない。試した別の方法：`--remap-path-prefix=$PWD=/w`（`RUSTFLAGS`）は引数が worktree ごとに違うので、全部が外れる（96秒・外れ288）。固定のパスへの置き換えは worktree 名を含むので同じ。そのため入れていない。`RUSTFLAGS` を変えると全部組み直しになり、ほかの設定とも混ざる
+- 外れ17の理由（#309）：build script の出力（`OUT_DIR`）を `include!` する crate（`rustversion` など）の proc-macro を、sccache は保存しない（`crate-type (proc-macro)`）。worktree ごとに組み直され、ソースの名前に `<worktree>/target/...` の絶対パスが入るので、`.so` が worktree ごとに変わる（`cmp` で `.rustc` の中の16バイトだけが違った）。その `.so` は、使う crate の鍵に中身が入るので、使う crate（`inventory`、gpui 系、自分の crate まで）が連なって外れる。残る3つ（`proc_macro2`・`thiserror`・`anyhow`）は、build script が呼ぶ「試し組み」（`--emit=dep-info,metadata`）で、毎回外れるが一瞬
+- 直し方：`~/.local/lib/rustc-remap/rustc`（下のシェルスクリプト）を作り、`~/.cargo/config.toml` の `[build]` に `rustc = "/home/aidev/.local/lib/rustc-remap/rustc"`。`--out-dir` の `<根>/target/` から worktree の根を求め、`--remap-path-prefix=<根>=/w` を足して本物の rustc を動かす。sccache の前（`rustc-wrapper` の側）に足すと、引数が鍵に入って全部外れる（#295 と同じ）。sccache が呼ぶ rustc の側に足すので、鍵に入らない。名前は `rustc` でなければならない（`rustc-remap` だと clippy-driver が rustc と見なさず、`cargo clippy` が「multiple input filenames」で動かない）。`-vV` や `--print` は `--out-dir` が無いのでそのまま通る。副作用：VM で組む成果物のデバッグ情報とパニックの場所に、worktree の絶対パスの代わりに `/w/...` が入る。CI と配信の組み立ては変わらない
+- 測定（#309、dev、新しい worktree の最初の `PROFILE=fast ./crates/web/build.sh`）：前 43秒・外れ17（再現して、同じ17を確かめた）、後 27秒・外れ3（もう1つの worktree は 22秒・外れ6）。確かめた：`cargo clippy -p app --all-targets -- -D warnings`、`cargo test -p model`、`cargo fmt --check`
+- スクリプトの中身：
+
+  ```sh
+  #!/bin/sh
+  rustc=$HOME/.cargo/bin/rustc
+  prev=; root=
+  for a in "$@"; do
+    if [ "$prev" = "--out-dir" ]; then
+      case "$a" in */target/*) root=${a%%/target/*} ;; esac
+    fi
+    prev=$a
+  done
+  if [ -n "$root" ]; then exec "$rustc" "--remap-path-prefix=$root=/w" "$@"; fi
+  exec "$rustc" "$@"
+  ```
+
+- 外すとき：`~/.cargo/config.toml` の `rustc = ...` の1行を消す。試すときは、VM 全体の設定に入れず、環境変数 `CARGO_BUILD_RUSTC` をそのコマンドだけに付ける
 - incremental は変えない。dev の incremental は自分の crate（パスの依存）だけで、パスが worktree ごとに違うので、sccache の当たりにならない。外の crate は incremental ではなく、`CARGO_INCREMENTAL=0` でも時間は同じだった（#285 の測定で、7秒・73秒に対して 6秒・72秒。73秒は fast が既定になる前の数字）。2回目以降の組み直しは incremental のほうが速いので、そのままにする
 
 ## 入口
