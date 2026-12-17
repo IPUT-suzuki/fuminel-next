@@ -394,6 +394,13 @@ export const session = async ({ context, url, device }) => {
     await env.screen.saved()
   }
 
+  /** 変換の途中なら、確定する。確定したら true。 */
+  const settleComposition = async () => {
+    if (!(await env.screen.probe()).marked) return false
+    await env.screen.commit(env.left)
+    return true
+  }
+
   /** 操作を流す。返すものは、本文が変わるかもしれないか。 */
   const perform = async (step) => {
     const { screen } = env
@@ -407,8 +414,11 @@ export const session = async ({ context, url, device }) => {
         for (const text of step.steps) await screen.compose(text)
         if (step.end === 'commit') await screen.commit(step.steps.at(-1))
         if (step.end === 'cancel') await screen.compose('')
+        env.left = step.steps.at(-1)
         return { writes: true }
       case 'enter':
+        // 変換の途中の Enter は、キーボードが受け取って確定にする。欄へ直に送ると、実際には無い順になる
+        if (await settleComposition()) return { writes: true }
         await screen.press('Enter')
         return { writes: true }
       case 'paste':
@@ -461,6 +471,7 @@ export const session = async ({ context, url, device }) => {
         return {}
       case 'key':
         if (env.menu === true) env.menu = null
+        if (await settleComposition()) return { writes: true }
         await screen.press(step.key)
         return KEYS.none.includes(step.key) ? {} : KEYS.writes.includes(step.key) ? { writes: true } : { maybe: true }
       case 'keyboard': {
