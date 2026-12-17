@@ -2,7 +2,7 @@ use std::{collections::VecDeque, ops::Range, sync::Arc, time::Duration};
 
 use gpui::{
     App, Bounds, ClipboardItem, Context, EventEmitter, FocusHandle, Focusable, FontId,
-    MouseDownEvent, Pixels, Point, ScrollEvent, ScrollSource, Task, Window, px,
+    MouseDownEvent, Pixels, Point, ScrollEvent, ScrollSource, Subscription, Task, Window, px,
 };
 use model::clean;
 use tategaki::{Affinity, Edit, Editor, Movement, Pos, Typesetter};
@@ -208,6 +208,7 @@ pub struct EditorView {
     /// 改行と空白を除いた字数
     count: usize,
     pub(crate) focus: FocusHandle,
+    _blurred: Subscription,
     style: Style,
     /// 本文を押して書く面。キーボードで分けているときは、右の拡大の面
     pub(crate) page: Option<Page>,
@@ -286,8 +287,11 @@ impl EditorView {
         font: Vec<u8>,
         manuscript: impl Manuscript,
         style: Style,
+        window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let focus = cx.focus_handle();
+        let blurred = cx.on_blur(&focus, window, Self::on_blur);
         let page = Page::new(Bounds::default(), style.vertical, style.font_size, false);
         let typesetter = Typesetter::new(font, page.metrics()).expect("同梱のフォントを読める");
         Self {
@@ -296,7 +300,8 @@ impl EditorView {
             mode: Mode::ReadOnly,
             waiting: VecDeque::new(),
             count: 0,
-            focus: cx.focus_handle(),
+            focus,
+            _blurred: blurred,
             style,
             page: None,
             split: None,
@@ -460,6 +465,15 @@ impl EditorView {
         self.taken = None;
         if self.editor.marked().is_some() {
             self.act(Waiting::Unmark, window, cx);
+        }
+    }
+
+    /// メニューや題名の欄へ入力先が移った。変換の終わりはもう本文に届かないので、ここで入れる。
+    ///
+    /// ウィンドウが裏に回っただけのときは、変換が続くことがあるので、そのまま待つ。
+    fn on_blur(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.focus.is_focused(window) {
+            self.confirm(window, cx);
         }
     }
 
