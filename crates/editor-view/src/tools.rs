@@ -110,6 +110,8 @@ pub(crate) struct Tools {
     pub(crate) swap: Swap,
     /// 道具の「コピー」で写せたか
     pub(crate) copied: Option<Copied>,
+    /// 帯を閉じた回数。同じ所を選び直しても変わるので、前の帯で頼んだコピーの答えと分かる
+    closed: u64,
 }
 
 impl Tools {
@@ -117,6 +119,7 @@ impl Tools {
         self.reading = None;
         self.bare = false;
         self.copied = None;
+        self.closed += 1;
     }
 }
 
@@ -209,14 +212,14 @@ impl EditorView {
         else {
             return;
         };
-        let selection = self.editor.selection();
+        let closed = self.tools.closed;
         cx.spawn(async move |view, cx| {
             if !written.await {
                 return;
             }
             view.update(cx, |view, cx| {
-                // 待つ間に選び直したり、帯が替わったりしたら、その帯を隠さない
-                let same = view.editor.selection() == selection;
+                // 待つ間に選び直したり、帯が替わったりしたら、その帯を隠さない。同じ所を選び直したときも
+                let same = view.tools.closed == closed;
                 if same && view.shows_tools() && view.tools.reading.is_none() {
                     let until = Instant::now() + COPIED;
                     let at = button - origin;

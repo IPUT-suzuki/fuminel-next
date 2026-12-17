@@ -476,6 +476,18 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
       await screen.press('Control+c')
       await wait(300)
       assert.equal((await screen.probe()).toolCount, 4)
+      // 書き込みの答えを待つ間に、同じ所を選び直す。前の答えが来ても、出し直した道具は隠れない
+      const again = async () => {
+        await screen.press('Control+Home', ...Array(3).fill(vertical ? 'Shift+ArrowDown' : 'Shift+ArrowRight'))
+        return screen.until((now) => now.end === chosen.end && now.toolCount === 4)
+      }
+      const same = await again()
+      await setSpy(screen, { writeDelay: 1000 })
+      await screen.page.mouse.click(same.tool2X, same.tool2Y)
+      await again()
+      await wait(1300)
+      const late = await screen.probe()
+      assert.deepEqual([late.copied, late.toolCount], [0, 4], '前のコピーの答えで、選び直した道具が隠れた')
       assert.equal(await screen.text(), SAMPLE)
       assert.deepEqual(screen.errors, [])
     })
