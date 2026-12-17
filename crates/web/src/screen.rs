@@ -225,11 +225,6 @@ impl Screen {
         }
     }
 
-    /// 開いている作品の名前。
-    pub fn name(&self) -> &str {
-        self.book.name()
-    }
-
     /// 作品を開けたか、開けない理由を出しているか。それまでは、根元が地の色だけの画面を出す。
     pub fn is_shown(&self) -> bool {
         self.opened || self.book.access() == Access::Stopped
