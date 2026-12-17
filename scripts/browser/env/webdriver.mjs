@@ -585,7 +585,8 @@ const SYNTHETIC_KEYS = { ContextMenu: true }
 /** `matchMedia` の差し替え。明暗（`colorScheme`）と動きを減らす（`reducedMotion`）だけを替え、ほかはそのまま。 */
 function mediaPatch(media) {
   const key = { colorScheme: 'prefers-color-scheme', reducedMotion: 'prefers-reduced-motion' }
-  const values = {}
+  // 指定が無ければ、Playwright と同じく「動きを減らす」を求めない（collect.mjs と同じ）
+  const values = { 'prefers-reduced-motion': 'no-preference' }
   for (const [name, feature] of Object.entries(key)) if (media[name]) values[feature] = media[name]
   const original = (window.__matchMedia ??= window.matchMedia.bind(window))
   window.matchMedia = (query) => {
@@ -621,9 +622,7 @@ class Context {
     this.size = options.viewport ?? { width: 900, height: 640 }
     this.queue = Promise.resolve()
     if (options.colorScheme) this.media.colorScheme = options.colorScheme
-    // 指定が無ければ、Playwright と同じく「動きを減らす」を求めない。GitHub の macOS の機械は、OS の設定が「減らす」のことがあり（診断：diag-safari.mjs）、
-    // 何も指定しないと動きの試験が「減らす」で動いてしまう
-    this.media.reducedMotion = options.reducedMotion ?? 'no-preference'
+    if (options.reducedMotion) this.media.reducedMotion = options.reducedMotion
   }
 
   /** 別の session へ付け替える。前の session のタブは、もう無い。 */

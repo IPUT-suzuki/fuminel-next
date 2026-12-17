@@ -68,6 +68,16 @@ function collect() {
   Object.defineProperty(Document.prototype, 'hidden', { get: () => false, configurable: true })
   Document.prototype.hasFocus = () => true
 
+  // --- 動きを減らす設定 ---
+  // Playwright は、指定が無ければ「動きを減らす」を求めない。GitHub の macOS の機械は、OS の設定が「減らす」のことがあり（診断：diag-safari.mjs）、
+  // そのままだと動きの試験が「減らす」で動く。明暗や「減らす」を指定する試験は、webdriver.mjs の `mediaPatch` が、この上に重ねる
+  const realMedia = (window.__matchMedia ??= window.matchMedia.bind(window))
+  window.matchMedia = (query) => {
+    const list = realMedia(query)
+    if (!/\(\s*prefers-reduced-motion\s*:\s*reduce\s*\)/.test(query)) return list
+    return new Proxy(list, { get: (target, name) => (name === 'matches' ? false : typeof target[name] === 'function' ? target[name].bind(target) : target[name]) })
+  }
+
   // --- ページの移り変わり（`framenavigated`） ---
   // 前のページが知らせる前に次のページへ移ることがあるので、sessionStorage に貯めて、次のページが読めるようにする
   const nav = (url) => {

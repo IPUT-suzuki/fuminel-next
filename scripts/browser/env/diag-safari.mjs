@@ -214,6 +214,21 @@ try {
   // 調べものが返らないときに、仕事全体を止めないよう、命令の上限を短くする
   await driver.session('POST', '/timeouts', { script: 30_000 })
   say('OS の「動きを減らす」', await run("return matchMedia('(prefers-reduced-motion: reduce)').matches ? '減らす' : '減らさない'"))
+  // --- ホイールを続けて回す ---
+  try {
+    await run('document.body.style.height = "20000px"; window.scrollTo(0, 0); return 1')
+    const wheel = (y) => actions({ type: 'wheel', id: 'wheel', actions: [{ type: 'scroll', x: 300, y: 300, deltaX: 0, deltaY: y, origin: 'viewport', duration: 0 }] })
+    const seen = []
+    for (let i = 0; i < 4; i++) {
+      await wheel(600)
+      seen.push(await run('return scrollY'))
+    }
+    await wait(500)
+    seen.push(await run('return scrollY'))
+    say('ホイールを600ずつ4回回したあとの scrollY（回すたび、最後は0.5秒後）', seen.join(' '))
+  } catch (error) {
+    say('ホイールを続けて回す', `失敗：${error.message.split('\n')[0]}`)
+  }
   // --- 別の窓にいる間、タイマーが動くか。ページを離れたあと、同期の書き口がいつ放されるか ---
   // 「前のタブが答えなければ」の試験は、別の窓のページを busy loop で止める。タイマーが遅れれば止まらない。
   // 「壊れたファイル」の試験は、ページを離れたあと、前の Worker が置き場を放すのを待つ
@@ -256,9 +271,15 @@ try {
       }
       attempt()`
     say('ページを離れたあと、同期の書き口を取れるまで', await driver.session('POST', '/execute/async', { script: probe, args: [] }))
+    // 窓を閉じたあとは、放されるか
     await driver.session('POST', '/window', { handle: back })
+    await driver.session('POST', '/url', { url })
+    await run('return 1')
+    say('同期の書き口を持った Worker（窓を閉じる側）', await driver.session('POST', '/execute/async', { script: hold, args: [] }))
     await driver.session('DELETE', '/window')
     await driver.session('POST', '/window', { handle: start })
+    await driver.session('POST', '/url', { url: `${url}?after-close` })
+    say('窓を閉じたあと、同期の書き口を取れるまで', await driver.session('POST', '/execute/async', { script: probe, args: [] }))
   } catch (error) {
     say('別の窓のタイマーと、同期の書き口の放し方', `失敗：${error.message}`)
   }

@@ -13,8 +13,8 @@ function compose(text) {
   const input = (type, init) =>
     field.dispatchEvent(new InputEvent(type, { bubbles: true, cancelable: type === 'beforeinput', composed: true, ...init }))
   const composition = (type, data) => field.dispatchEvent(new CompositionEvent(type, { bubbles: true, composed: true, data }))
-  // 別の入力欄に替わっていたら、前の変換は終わっている
-  if (state.composing && state.field !== field) state.composing = false
+  // 別の入力欄に替わっていたら、前の変換は終わっている（前の入力欄が作り替えられて無くなったときは、続いている）
+  if (state.composing && state.field !== field && document.contains(state.field)) state.composing = false
   if (!state.composing) {
     state.composing = true
     state.field = field
@@ -49,7 +49,7 @@ function commit(text) {
   const state = (window.__ime ??= { composing: false, start: 0, end: 0 })
   const input = (type, init) =>
     field.dispatchEvent(new InputEvent(type, { bubbles: true, cancelable: type === 'beforeinput', composed: true, ...init }))
-  if (state.composing && state.field !== field) state.composing = false
+  if (state.composing && state.field !== field && document.contains(state.field)) state.composing = false
   if (state.composing) {
     input('beforeinput', { data: text, inputType: 'insertFromComposition', isComposing: true })
     field.setRangeText(text, state.start, state.end, 'end')

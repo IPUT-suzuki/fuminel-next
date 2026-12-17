@@ -225,13 +225,14 @@ export const checkRescue = async ({ check, server }) => {
       assert.equal(await screen.text(), `${BODY}${WORD}`)
       await screen.press('Control+End')
       await screen.commit('続き')
+      const shown = await screen.text()
       assert.equal(
-        await screen.text(),
+        shown,
         `${BODY}${WORD}続き`,
-        `「作品を開く」のあと、打った字が本文に入っていない：${JSON.stringify(
+        `「作品を開く」のあと、打った字が本文に入っていない（画面の文の終わり ${JSON.stringify(shown.slice(-8))}）：${JSON.stringify(
           await screen.page.evaluate(() => {
             const field = document.querySelector('textarea')
-            return { active: document.activeElement?.tagName, focus: document.hasFocus(), selection: field && [field.selectionStart, field.selectionEnd], tail: field?.value.slice(-8), url: location.search }
+            return { active: document.activeElement?.tagName, focus: document.hasFocus(), selection: field && [field.selectionStart, field.selectionEnd], tail: field?.value.slice(-8), url: location.search, mode: window.fuminel?.probe && JSON.parse(window.fuminel.probe()).mode }
           }),
         )}`,
       )
