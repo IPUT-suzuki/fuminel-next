@@ -327,15 +327,17 @@ export const checkShelf = async ({ check, server }) => {
       const laid = first.laid
       // 下まで送る。1回ずつ、組んだ回数が増えていないことを見る
       let last = first.scroll
+      const trail = [last]
       for (let step = 0; step < 200; step++) {
         await scroll(screen, 600)
         const now = await screen.probe()
+        trail.push(now.scroll)
         assert.equal(now.laid, laid, `送っている間に題名を組み直した（${step}回目）`)
         if (now.scroll === last && step > 2) break
         last = now.scroll
       }
       const end = await screen.probe()
-      assert.ok(end.scroll > 1000, `ほとんど送れていない（${end.scroll}）`)
+      assert.ok(end.scroll > 1000, `ほとんど送れていない（${end.scroll}、送った経過 ${trail.slice(0, 8)}）`)
       const tail = end.books.filter((book) => book.box).at(-1)
       assert.equal(tail.name, end.books.at(-1).name, '最後の本まで届いていない')
       await at(screen).tap(tail.x, tail.y)

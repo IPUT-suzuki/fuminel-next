@@ -213,6 +213,7 @@ try {
 
   // 調べものが返らないときに、仕事全体を止めないよう、命令の上限を短くする
   await driver.session('POST', '/timeouts', { script: 30_000 })
+  say('OS の「動きを減らす」', await run("return matchMedia('(prefers-reduced-motion: reduce)').matches ? '減らす' : '減らさない'"))
   // --- 別の窓にいる間、タイマーが動くか。ページを離れたあと、同期の書き口がいつ放されるか ---
   // 「前のタブが答えなければ」の試験は、別の窓のページを busy loop で止める。タイマーが遅れれば止まらない。
   // 「壊れたファイル」の試験は、ページを離れたあと、前の Worker が置き場を放すのを待つ

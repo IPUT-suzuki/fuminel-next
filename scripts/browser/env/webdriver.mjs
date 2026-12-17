@@ -621,7 +621,9 @@ class Context {
     this.size = options.viewport ?? { width: 900, height: 640 }
     this.queue = Promise.resolve()
     if (options.colorScheme) this.media.colorScheme = options.colorScheme
-    if (options.reducedMotion) this.media.reducedMotion = options.reducedMotion
+    // 指定が無ければ、Playwright と同じく「動きを減らす」を求めない。GitHub の macOS の機械は、OS の設定が「減らす」のことがあり（診断：diag-safari.mjs）、
+    // 何も指定しないと動きの試験が「減らす」で動いてしまう
+    this.media.reducedMotion = options.reducedMotion ?? 'no-preference'
   }
 
   /** 別の session へ付け替える。前の session のタブは、もう無い。 */

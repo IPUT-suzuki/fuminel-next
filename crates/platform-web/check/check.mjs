@@ -267,7 +267,8 @@ await check('書いていたタブが閉じたら、残りのタブが引き継�
 // 止める処理は次の周回で始め、始める用意ができたところで返す（`end` が、止め終わるときに済む）。
 // WebDriver は1つの session で同時に1つの命令しか動かせないので、止めている間も、ほかのタブへの命令が通るようにする
 const freeze = async (page, ms) => {
-  // 別の窓のページでは、setTimeout が遅らされて止まらないことがあるので、遅らされない MessageChannel で始める
+  // 止めている間は、ページが印を書けない。ほかのタブから、その古さで止まっているかを見る
+  await page.evaluate(() => setInterval(() => localStorage.setItem('beat', String(Date.now())), 20))
   await page.evaluate((ms) => {
     const { port1, port2 } = new MessageChannel()
     port1.onmessage = () => {
@@ -287,7 +288,8 @@ await check('前のタブが答えなければ、奪わずに知らせ、前の�
   const stuck = await freeze(writer, 12_000)
   await takeOver(reader)
   await until(reader, 'read-only').catch(async (error) => {
-    throw new Error(`${error.message}：${JSON.stringify(await state(reader))}`)
+    const age = await reader.evaluate(() => Date.now() - Number(localStorage.getItem('beat')))
+    throw new Error(`${error.message}：${JSON.stringify(await state(reader))}、前のタブの印の古さ ${age}ms`)
   })
   assert.equal((await state(reader)).problem, 'TakeOver(NoAnswer)')
   await stuck.end
@@ -484,9 +486,13 @@ await check('開いた中身を読めずに止まっても、鍵を持ち続け�
 })
 
 await check('壊れたファイルは、上書きせずに知らせる', async (work) => {
-  const page = await open(context, url, { work })
-  await type(page, '大事な文')
-  await saved(page)
+  const opened = await open(context, url, { work })
+  await type(opened, '大事な文')
+  await saved(opened)
+  // 同じタブで別のページへ移ると、Safari は前のページを残し、裏の処理が置き場を放さない（診断：diag-safari.mjs）。
+  // 閉じて、別のタブで作業する
+  await opened.close()
+  const page = await context.newPage()
   await page.goto(`${url}/worker.js`)
   const damage = async (byte) =>
     page.evaluate(
