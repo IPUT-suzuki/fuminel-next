@@ -12,6 +12,28 @@ pub const UNTITLED: &str = "無題の作品";
 /// この冊数からは、探す欄と並べ替えを出す。
 pub const MANY: usize = 8;
 
+/// 本の下に置く「作品の操作」の段の高さ。スマホは、40冊を送らずに見せる数（#219）を保つため低くし、
+/// ボタンは本の下の余白（8px）に食い込ませて、押せる大きさ（[`more_button_height`]）を保つ。
+pub fn more_height(narrow: bool) -> f32 {
+    if narrow { 16. } else { 32. }
+}
+
+/// 「作品の操作」ボタンの押せる高さ。
+pub fn more_button_height(narrow: bool) -> f32 {
+    if narrow { 28. } else { 32. }
+}
+
+/// ゴミ箱の一覧の、題名の下の1行。「1,820字　12月1日に入れた」。どちらも無ければ空。
+pub fn trash_detail(count: Option<usize>, day: Option<&str>) -> String {
+    let count = count_label(count);
+    let day = day.map(|day| format!("{day}に入れた"));
+    [count, day]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("　")
+}
+
 /// 空（空白だけも含む）の題名か。
 pub fn is_untitled(title: &str) -> bool {
     title.trim().is_empty()
@@ -295,6 +317,17 @@ mod tests {
         Kind::Margin,
         Kind::Dot,
     ];
+
+    #[test]
+    fn trash_detail_joins_count_and_day_and_skips_missing() {
+        assert_eq!(
+            trash_detail(Some(1820), Some("12月1日")),
+            "1,820字　12月1日に入れた"
+        );
+        assert_eq!(trash_detail(None, Some("今日")), "今日に入れた");
+        assert_eq!(trash_detail(Some(0), None), "0字");
+        assert_eq!(trash_detail(None, None), "");
+    }
 
     #[test]
     fn length_is_counted_by_chars_and_blank_counts_as_untitled() {

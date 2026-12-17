@@ -48,6 +48,7 @@ pub struct Desk {
     ready: Option<Function>,
     /// 左の帯の「本棚へ」「本棚」の場所（試験用）
     rail_item: Rc<Cell<Bounds<Pixels>>>,
+    rail_trash: Rc<Cell<Bounds<Pixels>>>,
     /// 左の帯の幅（試験用）
     rail_width: Rc<Cell<Pixels>>,
     _history: address::Listener,
@@ -109,6 +110,7 @@ impl Desk {
             carry: Carry::new(),
             ready,
             rail_item: Rc::default(),
+            rail_trash: Rc::default(),
             rail_width: Rc::default(),
             _history: history,
         };
@@ -172,7 +174,10 @@ impl Desk {
 
     fn on_shelf_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if let Place::Shelf { view, .. } = &self.place {
-            view.update(cx, |_, cx| cx.notify());
+            view.update(cx, |view, cx| {
+                view.collect_outcomes(cx);
+                cx.notify();
+            });
         }
         self.renew(cx);
         self.show_when_ready(window, cx);
@@ -367,6 +372,11 @@ impl Desk {
             set("railX", f32::from(item.center().x).into());
             set("railY", f32::from(item.center().y).into());
         }
+        let trash = self.rail_trash.get();
+        if trash.size.width > px(0.) && matches!(self.place, Place::Shelf { .. }) {
+            set("railTrashX", f32::from(trash.center().x).into());
+            set("railTrashY", f32::from(trash.center().y).into());
+        }
         set("railW", f32::from(self.rail_width.get()).into());
     }
 
@@ -399,8 +409,34 @@ impl Desk {
                     .inset_0(),
             )
             .into_any_element();
+        // 本棚では、作品のゴミ箱を開く（作品の中のゴミ箱は、別の子 issue）
+        let trash = match &self.place {
+            Place::Shelf { view, .. } => {
+                let view = view.clone();
+                let bounds = self.rail_trash.clone();
+                let icon = rail.item(1, "rail-trash", Icon::Trash, "ゴミ箱", window, cx);
+                Some(
+                    div()
+                        .id("rail-trash-item")
+                        .w_full()
+                        .relative()
+                        .on_click(move |_, _, cx| {
+                            view.update(cx, |view, cx| view.open_trash(cx));
+                        })
+                        .child(icon)
+                        .child(
+                            canvas(move |at, _, _| bounds.set(at), |_, (), _, _| {})
+                                .absolute()
+                                .inset_0(),
+                        )
+                        .into_any_element(),
+                )
+            }
+            Place::Work { .. } => None,
+        };
+        let items: Vec<AnyElement> = std::iter::once(item).chain(trash).collect();
         let width = self.rail_width.clone();
-        rail.view(vec![item], window, cx)
+        rail.view(items, window, cx)
             .child(
                 canvas(move |at, _, _| width.set(at.size.width), |_, (), _, _| {})
                     .absolute()

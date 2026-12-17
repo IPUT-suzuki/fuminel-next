@@ -46,6 +46,7 @@ export const TESTS = [
 
   // ---- crates/web/check/ のファイル単位
   { file: `${WEB}shelf.mjs`, areas: ['本棚'] },
+  { file: `${WEB}shelf-trash.mjs`, areas: ['本棚'] },
   { file: `${WEB}places.mjs`, name: /保存|読むだけ|タブ/, areas: ['本棚', '保存'] },
   { file: `${WEB}places.mjs`, areas: ['本棚'] },
   { file: `${WEB}looks.mjs`, areas: ['見た目'] },
@@ -99,7 +100,7 @@ export const SOURCES = [
   { path: /^crates\/fonts\//, areas: ['フォント', '組版', '配信'] },
   { path: /^assets\/fonts\//, areas: ['フォント', '組版'] },
   { path: /^deploy\//, areas: ['配信', 'フォント'] },
-  { path: /^crates\/web\/src\/(shelf_view|address)\.rs$/, areas: ['本棚'] },
+  { path: /^crates\/web\/src\/(shelf_view|shelf_ops|address)\.rs$/, areas: ['本棚'] },
   { path: /^crates\/web\/src\/(looks|settings)\.rs$/, areas: ['見た目'] },
   { path: /^crates\/web\/src\/rescue\.rs$/, areas: ['保存'] },
   { path: /^crates\/web\/www\/(record|times|viewport)\.js$/, areas: ['記録'] },
