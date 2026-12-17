@@ -49,15 +49,19 @@ iPhone で、開いてから書けるまでの時間と内訳を見るための�
 | 行 | 時刻を取る所 |
 |---|---|
 | ページの受け取りが始まった・終わった | `performance.getEntriesByType('navigation')` の `responseStart`・`responseEnd` |
+| 入口（boot.js）を受け取った | `boot.js` の `resource` の `responseEnd`。2回目からは控えから読むので、ページの受け取りが終わった時刻とほぼ同じ |
+| 入口が動き始めた | `boot.js` の先頭（`fuminel:boot`） |
+| 画面のプログラムが動き始めた | `main.js` で、静的な import を読み終えた所（`fuminel:main`）。main.js・fonts.js・web.js を読む時間が、前の行との差に入る |
 | プログラムの受け取りが終わった | `web_bg.wasm` の `resource` の `responseEnd` |
 | プログラムの準備が終わった | `main.js` で `init()` が終わった |
+| フォントを控えに見つけた | `fonts.js` の `read` が Cache Storage に見つけた所（`fuminel:font-found`）。通信で読んだときは `-` |
 | フォントを読み終えた | `main.js` で `read(核のフォント)` が終わった |
 | 画面を作り始めた | `app.start` を呼ぶ前 |
 | 画面の準備が終わった | `Screen::new` に入った所 |
 | 作品を開けた | 初めて作品が開いた所（`on_work_changed`） |
 | 書けるようになった | `app.start` に渡す `ready` が呼ばれた所 |
 
-表の下に、ブラウザの名前と版、画面の大きさ、プログラムとフォントが端末の控えから来たか、本文の字数が出る。「端末の控え」は、`transferSize` が 0（フォントは Cache Storage から読むので、通信の記録そのものが無い）のとき。通信したが小さいだけ（確かめの応答）のときは「通信」と出る。本文と題名は出さず、どこにも送らない。
+表の下に、「書く権利：取れた」か「書く権利：取れなかった（読むだけで開いた）」（`fuminel:read-only` の印の有無）、ブラウザの名前と版、画面の大きさ、プログラムとフォントが端末の控えから来たか、本文の字数が出る。「端末の控え」は、`transferSize` が 0（フォントは Cache Storage から読むので、通信の記録そのものが無い）のとき。通信したが小さいだけ（確かめの応答）のときは「通信」と出る。本文と題名は出さず、どこにも送らない。
 
 印（`performance.mark`、名前は `fuminel:` で始まる）は、`?times` が無くても付ける。数が決まっていて軽い。表を作る処理は `www/times.js` で、`?times` のときだけ読む。
 
@@ -85,14 +89,14 @@ PR を `dev` に取り込むと、Coolify が `Dockerfile` で組み立て、成
 ```
 dist/
   index.html        毎回確かめる。版の番号を持つのはここだけ
-  boot.js           毎回確かめる。明るさを決め、index.html が指す版の main.js を読む
+  boot.js           index.html が `./boot.js?v=<中身の SHA-256 の頭16文字>` で読む。2回目からは通信しない。明るさを決め、index.html が指す版の main.js を読む
   v/<番号>/         いつまでも残してよい（immutable）。main.js・web.js・web_bg.wasm・app.css・fonts.js・worker.js・storage-worker*・record.js・times.js・viewport.js・rescue.js
   fonts/            名前に中身の SHA-256 が入っている。いつまでも残してよい
 ```
 
 - 番号は、`v/<番号>/` に入れる全部のファイルの名前と中身から作る SHA-256 の頭16文字（`build.sh`）。中身が同じなら番号も同じなので、フォントや文書だけの変更では、プログラムを読み直させない。核のフォントの名前は `main.js` に入るので、核を作り直すと番号も変わる
 - 1回の読み込みは、index.html が指す1つのフォルダの中だけで済む。版の入れ替えの途中に開いても、新旧のプログラムは混ざらない。裏の処理（`worker.js`）のアドレスは、`main.js` が自分のアドレスから作って渡すので、同じ版のものを使う。フォントのアドレス（`/fonts/…`）は、版に関わらず同じ（端末に残したフォントを、アドレスで探しているため）
-- `deploy/Caddyfile`：`/v/*` の、あるファイルだけに `public, max-age=31536000, immutable` を付ける。無いファイルの 404 は `no-store` にして、途中のキャッシュにも残さない。`index.html` と `boot.js` は `private, no-cache`。同じ版を2度目に開くときは、この2つだけを頼み、`v/` のファイルは通信しない
+- `deploy/Caddyfile`：`/v/*` の、あるファイルだけに `public, max-age=31536000, immutable` を付ける。無いファイルの 404 は `no-store` にして、途中のキャッシュにも残さない。`index.html` と、`?v=` の無い `boot.js` は `private, no-cache`。`?v=` の付いた `boot.js` は `public, max-age=31536000, immutable`（`/boot.js` はいつもサーバーにあるので、入れ替えの途中も 404 にならない）。同じ版を2度目に開くときは、`index.html` だけを頼み、`boot.js` も `v/` のファイルも通信しない
 - 前の版のフォルダは残さない。組み立てが前の版を知らなくて済み、開き直せば足りるため
 
 #### 読み込みの途中で版が入れ替わったとき

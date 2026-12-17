@@ -3127,6 +3127,8 @@ await check('?times を付けると、書けたあとに時間の表が出て、
   assert.equal(await plain.page.$('#times'), null)
   assert.ok(!server.asked.includes('times.js'), 'times.js を読んでいる')
   const asked = server.asked.length
+  // 同じ作品を開いたままだと書く権利が取れないので、先に閉じる
+  await plain.page.close()
   const shown = await Screen.open(context, url, SPLIT, '&times')
   await shown.paste(SAMPLE)
   await shown.page.waitForSelector('#times')
@@ -3136,18 +3138,26 @@ await check('?times を付けると、書けたあとに時間の表が出て、
     size: Math.min(...[...document.querySelectorAll('#times, #times *')].map((element) => parseFloat(getComputedStyle(element).fontSize))),
     box: document.getElementById('times').getBoundingClientRect().toJSON(),
   }))
-  assert.equal(table.rows.length, 9)
+  assert.equal(table.rows.length, 13)
   const times = table.rows.map(([, time]) => Number(time))
   assert.ok(times.every(Number.isInteger), `数でない行がある：${table.rows.join(' / ')}`)
   assert.deepEqual(times, [...times].sort((a, b) => a - b), `時刻が順に増えない：${times}`)
   assert.ok(table.rows.some(([label]) => label === '書けるようになった'))
-  for (const word of ['ブラウザ：', '画面：390×720', 'プログラム：', 'フォント：', '本文：', 'ブラウザを終わらせてから']) {
+  for (const label of ['入口（boot.js）を受け取った', '入口が動き始めた', '画面のプログラムが動き始めた', 'フォントを控えに見つけた']) {
+    assert.ok(table.rows.some(([name]) => name === label), `「${label}」の行が無い`)
+  }
+  for (const word of ['書く権利：取れた', 'ブラウザ：', '画面：390×720', 'プログラム：', 'フォント：', '本文：', 'ブラウザを終わらせてから']) {
     assert.ok(table.text.includes(word), `「${word}」が無い：${table.text}`)
   }
   assert.ok(!table.text.includes('吾輩'), '本文が出ている')
   assert.ok(table.size >= 12, `文字が小さい ${table.size}px`)
   assert.ok(table.box.left >= 0 && table.box.right <= 390 && table.box.bottom <= 720, '画面からはみ出す')
   assert.ok(server.asked.slice(asked).includes('times.js'))
+  // 別のタブで同じ作品を開いたままだと、書く権利が取れず、読むだけで開く
+  const other = await Screen.open(context, url, SPLIT, '&times')
+  await other.page.waitForSelector('#times')
+  assert.ok((await other.page.innerText('#times')).includes('書く権利：取れなかった'), '読むだけで開いたのに、書く権利が取れたと出ている')
+  await other.page.close()
   // 押すと消える
   await shown.page.click('#times')
   assert.equal(await shown.page.$('#times'), null)

@@ -23,6 +23,7 @@ const [, policy] = caddy.match(/Content-Security-Policy "(.+)"/)
 const [, checked] = caddy.match(/\?Cache-Control "(.+)"/)
 const [, kept] = caddy.match(/@fonts Cache-Control "(.+)"/)
 const [, versioned] = caddy.match(/@versioned Cache-Control "(.+)"/)
+const [, booted] = caddy.match(/@boot Cache-Control "(.+)"/)
 /** 版の番号のフォルダ（v/<番号>/）の中の名前。 */
 const inVersion = /^v\/[0-9a-f]{16}\//
 
@@ -35,7 +36,7 @@ const inVersion = /^v\/[0-9a-f]{16}\//
 export const serve = async () => {
   const state = { asked: [], raw: [], held: [], root: dist, answer: () => undefined }
   const server = createServer((request, response) => {
-    const { pathname } = new URL(request.url, 'http://localhost')
+    const { pathname, searchParams } = new URL(request.url, 'http://localhost')
     const name = pathname === '/' ? 'index.html' : pathname.slice(1)
     state.raw.push(name)
     state.asked.push(name.replace(inVersion, ''))
@@ -47,7 +48,7 @@ export const serve = async () => {
     const send = () =>
       createReadStream(join(state.root, name))
         .on('open', () => {
-          const cache = name.startsWith('fonts/') ? kept : inVersion.test(name) ? versioned : null
+          const cache = name.startsWith('fonts/') ? kept : inVersion.test(name) ? versioned : name === 'boot.js' && searchParams.has('v') ? booted : null
           response.writeHead(200, cache ? { ...headers, 'cache-control': cache } : headers)
         })
         .on('error', () => response.writeHead(404).end())

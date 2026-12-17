@@ -271,6 +271,10 @@ impl Screen {
             let first = !std::mem::replace(&mut self.opened, true);
             if first {
                 crate::mark("opened");
+                // 書く権利が取れず、読むだけで開いたことを、?times の表に出す
+                if access != Access::Writing {
+                    crate::mark("read-only");
+                }
             }
             self.editor.update(cx, |editor, cx| {
                 if first {

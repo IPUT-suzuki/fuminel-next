@@ -31,5 +31,7 @@ sed -i "s/LOOK_FONTS/$looks/" dist/stage/main.js
 version=$(cd dist/stage && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)
 mkdir dist/v && mv dist/stage "dist/v/$version"
 # 入口は、版の番号を持つ。毎回確かめて読まれる
+# boot.js は、中身が変わったときだけアドレスの ?v= が変わるので、2回目からは通信せずに控えから読まれる（#128）
+boot=$(sha256sum crates/web/www/boot.js | cut -c1-16)
 cp crates/web/www/boot.js dist/
-sed "s/BUILD_VERSION/$version/g" crates/web/www/index.html > dist/index.html
+sed -e "s/BUILD_VERSION/$version/g" -e "s/BOOT_VERSION/$boot/g" crates/web/www/index.html > dist/index.html
