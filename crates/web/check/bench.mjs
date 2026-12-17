@@ -1,5 +1,5 @@
 // 段落1つを組む時間を、Chromium の中で測る（#5）。
-// 使い方：../build.sh && pnpm run bench（CHECK_DIST を変えて回すと、前の版と比べられる）
+// 使い方：PROFILE=release ../build.sh && pnpm run bench（CHECK_DIST を変えて回すと、前の版と比べられる）
 import { launch, Screen, serve } from './browser.mjs'
 
 const plain = 'どこで生れたかとんと見当がつかぬ。何でも薄暗いじめじめした所で泣いていた事だけは記憶している。'

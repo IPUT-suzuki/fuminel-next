@@ -45,6 +45,12 @@ export const ENVS = [
   confirm: env.phone ? { discard: [210, 406], back: [323, 406] } : { discard: [486, 355], back: [599, 355] },
 }))
 
+/**
+ * 書き方で動きが変わらない操作（本棚、行き来、止まったとき、見た目の部品、記録）を動かす端末。
+ * パソコン1通りと、スマホの指1通り。縦書きと横書きは分けない（tests.md の「端末と書き方を増やす基準」、#287）。
+ */
+export const ONCE = [ENVS[0], ENVS[2]]
+
 /** 道具のボタン1つの高さ。 */
 const bar = (env) => (env.phone ? 40 : 34)
 export const direction = (env) => `localStorage.setItem('fuminel-direction', '${env.vertical ? 'vertical' : 'horizontal'}')`
@@ -247,6 +253,8 @@ const sent = (screen, kind) =>
 
 export const checkMisuse = async ({ check, server }) => {
   for (const env of ENVS) {
+    // 書き方で変わらない操作（帯・読み込み中・描き直しの遅さ）は、ONCE の2通りだけ（#287）
+    const once = (name, run, options) => (ONCE.includes(env) ? check(name, run, options) : undefined)
     const init = (extra = '') => `${env.phone && extra === 'keyboard' ? `(${fakeKeyboard})();` : ''}${direction(env)}`
 
     const undoRedo = async (screen) => {
@@ -566,9 +574,16 @@ export const checkMisuse = async ({ check, server }) => {
         const opened = await open(true)
         await press(applySpot(opened))
         await calm(screen)
-        assert.equal(await screen.text(), SAMPLE, `「付ける」を${name}押して、本文が変わった`)
-        assert.equal((await screen.probe()).marks, '吾輩《わがはい》', `「付ける」を${name}押して、ルビだけが付かない`)
-        assert.equal(await clipboard(), sentinel, `「付ける」を${name}押して、コピーか切り取りが効いた`)
+        // 落ちたとき、どのボタンが押されたかが分かるよう、帯・受けない間・クリップボードの状態を、失敗の文に載せる
+        try {
+          assert.equal(await screen.text(), SAMPLE, `「付ける」を${name}押して、本文が変わった`)
+          assert.equal((await screen.probe()).marks, '吾輩《わがはい》', `「付ける」を${name}押して、ルビだけが付かない`)
+          assert.equal(await clipboard(), sentinel, `「付ける」を${name}押して、コピーか切り取りが効いた`)
+        } catch (error) {
+          const { toolsX, toolCount, swapBusy, toast, copied: shown, start, end, length, marks } = await screen.probe()
+          const state = { opened: [opened.toolsX, opened.toolsY], now: { toolsX, toolCount, swapBusy, toast, shown, start, end, length, marks }, text: (await screen.text()).slice(0, 12), clipboard: await clipboard() }
+          throw new Error(`${error.message} ${JSON.stringify(state)}`, { cause: error })
+        }
         assert.deepEqual(screen.errors, [], name)
         // 連打が止まって0.4秒たてば、道具は今までどおり1回で効く
         // 受けない間は、画面が教える（`swapBusy`）。決まった時間を待つと、遅い機械で、数え直した分だけ足りなくなる
@@ -578,9 +593,12 @@ export const checkMisuse = async ({ check, server }) => {
         try {
           await copied(clipboard, '吾輩', `${name}のあと、「コピー」が効かない`)
         } catch (error) {
-          const { toolsX, tool2X, tool2Y, swapBusy, toast, copied: shown, start, end } = await screen.probe()
-          error.message += ` ${JSON.stringify({ settled: [settled.tool2X, settled.tool2Y], now: { toolsX, tool2X, tool2Y, swapBusy, toast, shown, start, end } })}`
-          throw error
+          const { toolsX, tool2X, tool2Y, swapBusy, toast, copied: shown, start, end, toolCount } = await screen.probe()
+          // 落ちたときの状態は、メッセージを書き換えても表示に出ないので、新しい Error に載せて投げる。
+          // 入力先が背面だと、ブラウザがクリップボードへの書き込みを断るので、前面かも出す
+          const front = await screen.page.evaluate(() => document.hasFocus()).catch(() => '不明')
+          const state = { settled: [settled.tool2X, settled.tool2Y], now: { toolsX, tool2X, tool2Y, toolCount, swapBusy, toast, shown, start, end }, front }
+          throw new Error(`${error.message} ${JSON.stringify(state)}`, { cause: error })
         }
         await tap(...env.undo)
         await calm(screen)
@@ -955,7 +973,7 @@ export const checkMisuse = async ({ check, server }) => {
       }, env.options)
     }
 
-    await check(`変な操作：「表示」のメニューの連打と、道具との重なり、向きの変更、キーボード・${env.name}`, async ({ open }) => {
+    await once(`変な操作：「表示」のメニューの連打と、道具との重なり、向きの変更、キーボード・${env.name}`, async ({ open }) => {
       const screen = await open(init('keyboard'))
       await viewMenu(screen)
       await screen.press('Control+a')
@@ -964,7 +982,7 @@ export const checkMisuse = async ({ check, server }) => {
       if (env.phone) await keyboardStorm(screen)
     }, env.options)
 
-    await check(`変な操作：帯の「元に戻す」「やり直す」と題名を0.7秒押す。パソコンは説明が出る・${env.name}`, async ({ open }) => {
+    await once(`変な操作：帯の「元に戻す」「やり直す」と題名を0.7秒押す。パソコンは説明が出る・${env.name}`, async ({ open }) => {
       await longPress(await open(init()))
     }, env.options)
 
@@ -1167,7 +1185,7 @@ export const checkMisuse = async ({ check, server }) => {
     }
 
     // --- 読み込み中 ---
-    await check(`変な操作：読み込み中の画面を続けて押しても、開き終えたらすぐ打てる・${env.name}`, async ({ open }) => {
+    await once(`変な操作：読み込み中の画面を続けて押しても、開き終えたらすぐ打てる・${env.name}`, async ({ open }) => {
       // 読み込み中の画面が消えるまで、描き直しを0.6秒ずつ待たせる
       const slow = `(() => {
         const request = window.requestAnimationFrame.bind(window)
@@ -1186,7 +1204,7 @@ export const checkMisuse = async ({ check, server }) => {
     }, env.options)
 
     // --- 描き直しの遅い端末 ---
-    await check(`変な操作：描き直しが遅い端末で、消えたはずのメニューや帯を続けて押しても、効くのは1回だけ・${env.name}`, async ({ open }) => {
+    await once(`変な操作：描き直しが遅い端末で、消えたはずのメニューや帯を続けて押しても、効くのは1回だけ・${env.name}`, async ({ open }) => {
       // 次の描き直しまで、`window.slow` ミリ秒待たせる
       const slow = `(() => {
         window.slow = 0

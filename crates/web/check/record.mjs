@@ -15,10 +15,8 @@ import { fakeKeyboard, keyboard, Screen, TITLE_AT } from './browser.mjs'
 import { asked, lastView, parse, replay } from './replay.mjs'
 
 const KEYBOARD = 300
-const LAYOUTS = [
-  ['縦書き', true],
-  ['横書き', false],
-]
+// 記録の道具は、書き方で動きが変わらない。縦書きだけ（#287）
+const LAYOUTS = [['縦書き', true]]
 /** 本文・題名・クリップボード・エラーに入れる、記録に出てはいけない目印。 */
 const MARKS = { body: '秘密の本文Xq7', composing: 'ひみつへんかん', title: '秘密の題名Zk3', board: '秘密の貼り付けWm5', message: '秘密のエラーVn9', key: 'Himitsu' }
 const SECRET_PARTS = ['秘密', 'Xq7', 'ひみつ', 'Zk3', 'Wm5', 'Vn9', 'Himitsu']
@@ -532,7 +530,7 @@ export const checkRecord = async ({ check, server, PHONE, SAMPLE, asksKeyboard }
     assert.deepEqual([...warm.errors, ...plain.errors, ...recording.errors], [])
   }, PHONE)
 
-  // 取った記録を流す。記録は、同じ本文を入れて開き直した画面に流す
+  // 取った記録を流す。記録は、同じ本文を入れて開き直した画面に流す（Chromium で取った横書きの記録は、書き方で変わらないので流さない）
   for (const [direction, vertical] of LAYOUTS) {
     await check(`記録・流す・スマホ・${direction}：Chromium で取った記録を流すと、終わりの画面の位置・字数・キーボードを頼んだ回数が、取ったときと同じ`, async ({ context }) => {
       const taken = parse(await readFile(new URL(`./records/162-${vertical ? 'vertical' : 'horizontal'}.json`, import.meta.url), 'utf8'))

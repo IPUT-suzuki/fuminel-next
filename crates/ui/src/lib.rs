@@ -46,8 +46,9 @@ pub use popup::{
 pub use rail::{Rail, rail, rail_width};
 pub use rows::{Entry, Rows, rows};
 pub use shelf::{
-    Dims, Length, TITLE_LINES, TITLE_PITCH, Titling, UNTITLED, count_label, dims, is_untitled,
-    length, open_title_size, pack, shown_title, spine_color, spine_title, spine_width,
+    Dims, Length, MANY, TITLE_LINES, TITLE_PITCH, Titling, UNTITLED, count_label, dims, filter_by,
+    is_untitled, length, open_title_size, pack, shown_title, sort_by_count, sort_by_title,
+    spine_color, spine_title, spine_width,
 };
 pub use status::{State, lamp, status};
 pub use swatch::swatch;
