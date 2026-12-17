@@ -33,8 +33,9 @@ const inVersion = /^v\/[0-9a-f]{16}\//
 
 /**
  * 開く前に入れる台本。`Screen.open` が登録し、`?init=<番号>` を付けて開く。配る側が `index.html` の頭に
- * `<script src="/__check/init-<番号>.js">` を差し込む。Playwright の `addInitScript` を使わないので、
- * WebDriver の環境（Safari など）も同じ道を通る。CSP（`script-src 'self'`）のままで動く。
+ * `<script src="/__check/boot.js">` を差し込み、これが番号を `window.name`（タブごとに残り、再読み込みでも消えない）に控え、
+ * アドレスから `init` を取り除いてから、`/__check/init-<番号>.js` を読む。ページから見えるアドレスは、試験が頼んだままになる。
+ * Playwright の `addInitScript` を使わないので、WebDriver の環境（Safari など）も同じ道を通る。CSP（`script-src 'self'`）のままで動く。
  */
 const inits = new Map()
 const register = (init) => {
@@ -42,6 +43,15 @@ const register = (init) => {
   return inits.size
 }
 const INIT = /^__check\/init-(\d+)\.js$/
+const BOOT = `(() => {
+  const id = /[?&]init=(\\d+)/.exec(location.search)
+  if (id) {
+    window.name = 'check-init:' + id[1]
+    history.replaceState(history.state, '', location.pathname + location.search.replace(/&init=\\d+/, '') + location.hash)
+  }
+  const kept = /^check-init:(\\d+)$/.exec(window.name)
+  if (kept) document.write('<script src="/__check/init-' + kept[1] + '.js"><\\/script>')
+})()`
 
 /**
  * `asked` に、頼まれたファイルの名前が順に入る。版のフォルダ（v/<番号>/）の中のものは、フォルダを除いた名前で入る。
@@ -56,6 +66,10 @@ export const serve = async () => {
     const name = pathname === '/' ? 'index.html' : pathname.slice(1)
     // 試験の道具の頼み。配るものの記録には入れない
     const script = name.match(INIT)
+    if (name === '__check/boot.js') {
+      response.writeHead(200, { 'content-type': 'text/javascript', 'cache-control': 'no-store' })
+      return response.end(BOOT)
+    }
     if (script) {
       response.writeHead(200, { 'content-type': 'text/javascript', 'cache-control': 'no-store' })
       return response.end(inits.get(Number(script[1])) ?? '')
@@ -76,13 +90,11 @@ export const serve = async () => {
         .on('error', () => response.writeHead(404).end())
         .pipe(response)
     const answer = state.answer(name)
-    const init = name === 'index.html' ? searchParams.get('init') : null
-    if (init && answer === undefined) {
-      // 台本を頭に差し込んで返す
+    if (name === 'index.html' && answer === undefined) {
+      // 台本を読む道具を頭に差し込んで返す
       readFile(join(state.root, name), 'utf8').then(
         (html) => {
-          const tag = `<script src="/__check/init-${Number(init)}.js"></script>`
-          response.writeHead(200, headers).end(html.replace(/<head>/, `<head>${tag}`))
+          response.writeHead(200, headers).end(html.replace(/<head>/, '<head><script src="/__check/boot.js"></script>'))
         },
         () => response.writeHead(404).end(),
       )
