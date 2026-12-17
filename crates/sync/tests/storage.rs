@@ -3,7 +3,7 @@
 mod support;
 
 use model::{Batch, Content, Home, Kind, NodeId, Op, OpId, Order, ParaId, Part, Place};
-use support::world::World;
+use support::{Random, world::World};
 use sync::{
     Error, Pos, Record, Replica, Save, Sealed, Stamp, Stored, ToDevice, ToServer, append_paragraph,
     replace,
@@ -449,4 +449,38 @@ fn a_failed_welcome_leaves_nothing_behind() {
     );
     assert_eq!((replica.number(), replica.floor()), (0, 0));
     assert!(*replica.view() == view && *replica.confirmed() == confirmed);
+}
+
+/// 戻ったあとに同じ文を書いたのでつながり直せても、それを保存する前に落ちると、また戻っている（#58）。
+#[test]
+fn a_rejoined_device_stops_if_it_loses_the_records_again() {
+    let mut world = World::new(3);
+    world.settle();
+    world.flush(0);
+    world.copy(0);
+    type_in(&mut world, 0, 0, "送った");
+    world.devices[0].replica.seal();
+    world.settle();
+    world.now = 1_000_000;
+    assert!(world.rewind(0));
+
+    // 同じ文を書いて、つながり直す。まだ保存しない
+    type_in(&mut world, 0, 0, "送った");
+    world.devices[0].replica.seal();
+    world.connect(0);
+    world.up(0);
+    world.down(0);
+    assert!(world.devices[0].forked.is_none());
+    assert_eq!(world.devices[0].replica.stopped(), None);
+
+    world.now += 1_000_000;
+    // 保存を始めないまま落ちる種
+    let seed = (0..).find(|seed| !Random::new(*seed).chance(50)).unwrap();
+    world.power_off(0, &mut Random::new(seed));
+    type_in(&mut world, 0, 0, "違う文");
+    world.devices[0].replica.seal();
+    world.check();
+    let replica = &world.devices[0].replica;
+    assert_eq!(replica.stopped(), Some(&Error::IdentityReused));
+    assert!(shown(replica, planted(0).1).contains("違う文"));
 }

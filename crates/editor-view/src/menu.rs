@@ -1,4 +1,4 @@
-//! 本文を右クリックしたときのメニュー。
+//! 本文を右クリックしたときと、メニューキーか Shift+F10 を押したときのメニュー。
 
 use gpui::{
     ClipboardReadError, Context, FocusHandle, InteractiveElement as _, IntoElement, KeyDownEvent,
@@ -47,14 +47,36 @@ impl EditorView {
             self.click(event.position, false);
             self.moved(window, cx);
         }
+        self.open_menu(event.position, None, window, cx);
+    }
+
+    /// キーで開く。カーソルの所に出し、そのまま Enter で選べるよう、選べる初めのものを指しておく。
+    pub(crate) fn open_menu_at_caret(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(page) = self.page else {
+            return;
+        };
+        self.finger = false;
+        self.confirm(window, cx);
+        // カーソルが見えていなければ、本文の真ん中に出す
+        let caret = self.caret_box(&page).map(|caret| caret.bottom_right());
+        let at = caret.unwrap_or_else(|| page.bounds.center());
+        let lit = CHOICES
+            .iter()
+            .position(|(choice, ..)| self.can_choose(*choice));
+        self.open_menu(at, lit, window, cx);
+    }
+
+    fn open_menu(
+        &mut self,
+        at: Point<Pixels>,
+        lit: Option<usize>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         self.tools.close();
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
-        self.menu = Some(Menu {
-            at: event.position,
-            lit: None,
-            focus,
-        });
+        self.menu = Some(Menu { at, lit, focus });
         cx.notify();
     }
 

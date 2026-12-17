@@ -473,6 +473,88 @@ await check('クリップボードを読めなければ、本文を変えずに�
   assert.equal((await screen.text()).length, SAMPLE.length + 1)
 })
 
+/** ブラウザ自身のメニューも出ようとしたら、止められたかを `menus` に残す。 */
+const watchMenus = () => {
+  window.menus = []
+  addEventListener('contextmenu', (event) => window.menus.push(event.defaultPrevented))
+}
+for (const [name, key] of [['メニューキー', 'ContextMenu'], ['Shift+F10', 'Shift+F10']]) {
+  await check(`${name}で本文のメニューが開き、矢印と Enter で選べる（縦書き・横書き）`, async ({ open }) => {
+    for (const direction of ['vertical', 'horizontal']) {
+      const screen = await open(`localStorage.setItem('fuminel-direction', '${direction}'); (${watchMenus})()`)
+      await screen.press('Control+a', 'Delete')
+      // 何も書いていない作品でも開く。押せるのは貼り付けと、すべて選択
+      await screen.press(key)
+      assert.ok((await screen.probe()).menuX, '空の作品で開かない')
+      await screen.press('Escape')
+      await sample(screen, 2)
+      const { caretX, caretY } = await screen.probe()
+      // 押し続けても、続けて押しても、1つだけ開いたまま
+      await screen.press(key, key, key)
+      const opened = await screen.probe()
+      assert.ok(Math.abs(opened.menuX - caretX) < 40 && Math.abs(opened.menuY - caretY) < 40, `カーソルの所に出ない：${JSON.stringify([caretX, caretY, opened.menuX, opened.menuY])}`)
+      // 選んでいないので、初めに指しているのは貼り付け。下へ1つで、すべて選択
+      await screen.press('ArrowDown', 'Enter')
+      const all = await screen.probe()
+      assert.deepEqual([all.menuX, all.start, all.end], [undefined, 0, all.length])
+      // 選んであれば、初めは切り取り。Enter だけで選べる
+      await screen.press(key, 'Enter')
+      await wait(150)
+      assert.deepEqual([await clipboard(screen), await screen.text()], [SAMPLE, ''])
+      // 貼り付けて、そのまま続けて打てる
+      await screen.press(key, 'Enter')
+      await wait(150)
+      await screen.page.keyboard.type('z')
+      assert.equal(await screen.text(), `${SAMPLE}z`)
+      // 変換の途中は、変換のもの。本文のメニューは開かない
+      await screen.compose('か')
+      await screen.press(key)
+      const composing = await screen.probe()
+      assert.deepEqual([composing.menuX, composing.marked], [undefined, 1])
+      await screen.commit('か')
+      assert.equal(await screen.text(), `${SAMPLE}zか`)
+      const menus = await screen.page.evaluate(() => {
+        document.activeElement.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true }))
+        return window.menus
+      })
+      assert.ok(menus.length > 0 && menus.every(Boolean), 'ブラウザのメニューが出る')
+      assert.deepEqual(screen.errors, [])
+      await screen.page.close()
+    }
+  })
+}
+
+await check('Mac では、Ctrl を押しながらのクリックで本文のメニューが開く。Windows では、ふつうのクリック', async ({ open }) => {
+  for (const mac of [true, false]) {
+    const screen = await open(`Object.defineProperty(navigator, 'platform', { get: () => '${mac ? 'MacIntel' : 'Win32'}' })`)
+    await screen.press('Control+a', 'Delete')
+    await sample(screen, 1)
+    const { page } = screen
+    const [x, y] = [834, 200]
+    await page.keyboard.down('Control')
+    await page.mouse.move(x, y)
+    await page.mouse.down()
+    // ボタンより先に Ctrl を離しても、選び始めたり、閉じたりしない
+    await page.keyboard.up('Control')
+    await page.mouse.up()
+    await page.mouse.move(x, y + 100)
+    await screen.settle()
+    const now = await screen.probe()
+    assert.deepEqual([now.menuX, now.start === now.end], [mac ? x : undefined, true])
+    if (mac) {
+      await choose(screen, 3)
+      const all = await screen.probe()
+      assert.deepEqual([all.start, all.end], [0, all.length])
+    }
+    await wait(500) // 続けて押すと、2回押しになる
+    await page.mouse.click(x, y)
+    await page.keyboard.type('z')
+    assert.equal((await screen.text()).length, SAMPLE.length + 1)
+    assert.deepEqual(screen.errors, [])
+    await page.close()
+  }
+})
+
 await check('読むだけのときは、右クリックのメニューから切り取りと貼り付けを選べない', async ({ open }) => {
   const first = await open()
   await sample(first)

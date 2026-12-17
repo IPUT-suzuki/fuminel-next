@@ -39,6 +39,7 @@ actions!(
         Undo,
         Redo,
         Escape,
+        OpenMenu,
     ]
 );
 
@@ -69,6 +70,8 @@ pub fn key_bindings() -> Vec<KeyBinding> {
         bind("enter", Enter),
         bind("shift-enter", Enter),
         bind("escape", Escape),
+        bind("contextmenu", OpenMenu),
+        bind("shift-f10", OpenMenu),
         bind("ctrl-y", Redo),
         // Web 版は組むときに OS が決まらないので、Mac のキーも一緒に登録する
         bind("ctrl-home", DocumentStart),
@@ -152,5 +155,6 @@ impl EditorView {
             .on_action(cx.listener(|v, _: &Undo, w, cx| v.undo(w, cx)))
             .on_action(cx.listener(|v, _: &Redo, w, cx| v.redo(w, cx)))
             .on_action(cx.listener(|v, _: &Escape, w, cx| v.unselect(w, cx)))
+            .on_action(cx.listener(|v, _: &OpenMenu, w, cx| v.open_menu_at_caret(w, cx)))
     }
 }

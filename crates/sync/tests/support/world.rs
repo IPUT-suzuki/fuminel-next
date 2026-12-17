@@ -145,6 +145,7 @@ impl World {
                 // 戻ったファイルの書きかけが、送った記録と同じ中身だった。失った記録は無い
                 self.ledger.rejoin(index as u16 + 1, own);
                 device.forked = None;
+                device.rejoined = device.last_seq();
                 self.rejoined += 1;
             } else if device.forked.is_some() {
                 assert_eq!(result, Err(Error::IdentityReused));
@@ -163,13 +164,12 @@ impl World {
     /// それを持っている場合は扱わない（設計書の7章）。
     pub fn rewind(&mut self, device: usize) -> bool {
         let name = device as u16 + 1;
-        let forked = self.devices.iter().filter(|d| d.forked.is_some()).count();
         let written = self.server.seqs.get(&name).copied().unwrap_or(0);
         let live = self.server.live_seqs.get(&name).copied().unwrap_or(0);
         let others = (0..self.devices.len()).filter(|other| *other != device);
         let known = others.filter_map(|other| self.devices[other].replica.view().seen.get(&name));
         let held = known.map(|last| last.seq).max().unwrap_or(0);
-        if forked + 2 >= self.devices.len()
+        if !self.can_fork()
             || self.devices[device].forked.is_some()
             || live > written
             || held > written
@@ -196,6 +196,12 @@ impl World {
         true
     }
 
+    /// 同期が止まってよい端末を、もう1台増やせるか。
+    fn can_fork(&self) -> bool {
+        let forked = self.devices.iter().filter(|d| d.forked.is_some()).count();
+        forked + 2 < self.devices.len()
+    }
+
     /// 今のファイルを取っておく。
     pub fn copy(&mut self, device: usize) {
         let length = self.ledger.length(device as u16 + 1);
@@ -206,11 +212,24 @@ impl World {
     }
 
     pub fn power_off(&mut self, device: usize, random: &mut Random) {
+        let name = device as u16 + 1;
+        let rejoined = self.devices[device].rejoined;
+        if rejoined > 0 && !self.can_fork() {
+            return;
+        }
         self.server.links.remove(&device);
         let now = self.now;
+        let before = self.ledger.clone();
         self.with(device, |device, ledger| {
             device.power_off(random, ledger, now)
         });
+        let (device, ledger) = self.parts(device);
+        if device.forked.is_none() && device.last_seq() < rejoined {
+            // つながり直せたことを保存する前だった。送った記録を、また失っている
+            device.forked = Some(std::mem::replace(ledger, before));
+            let written = self.server.seqs.get(&name).copied().unwrap_or(0);
+            self.ledger.keep_upto(name, written);
+        }
     }
 
     /// サーバーが落ちて、立ち上がる。`written` なら、書いた直後で知らせる前に落ちる。

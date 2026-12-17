@@ -48,6 +48,9 @@ pub struct Device {
     /// 送った記録を失ったまま、同じ番号で書き続けている。次につながると、同期が止まる。
     /// その後に書いたものは、全員の控えとは分けて控える
     pub forked: Option<Ledger>,
+    /// 戻ったあと、失った記録と同じ中身だったのでつながり直せたときの、最後の記録の番号。
+    /// これが端末に残る前に電源が落ちると、また戻った所から始まる
+    pub rejoined: u32,
     cursor: Option<(Home, Pos)>,
     pub torn: usize,
     /// 書いている間に、続きが書かれた保存
@@ -90,6 +93,7 @@ impl Device {
             writing: None,
             copy: None,
             forked: None,
+            rejoined: 0,
             cursor: None,
             torn: 0,
             overlapped: 0,
