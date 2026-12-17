@@ -4,7 +4,8 @@
   "type": "module",
   "scripts": {
     "check": "node check.mjs",
-    "bench": "node bench.mjs",
+    "bench": "node bench.mjs && CHECK_SPEED=1 node check.mjs 20万字",
+    "bench:slow": "SLOW=4 CHECK_SPEED=report node check.mjs 20万字",
     "random": "node random.mjs",
     "take-record": "node take.mjs",
     "photo": "node photo.mjs",
