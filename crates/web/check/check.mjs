@@ -3103,7 +3103,7 @@ for (const [name, side] of [['縦書き', true], ['横書き', false]]) {
 }
 
 // 調べる道具の ?viewport と ?times は、付けたときだけ出す表なので、1つの試験にまとめる（#287）
-await check('?viewport と ?times を付けたときだけ、値と時間の表が出る。どちらも押しても邪魔にならず、付けなければ何も読まず、何も出さない', async ({ context, open }) => {
+await check('?viewport を付ける・?times を付けると、値と時間の表が出る。どちらも押しても邪魔にならず、付けなければ何も読まず、何も出さない', async ({ context, open }) => {
   {
     const plain = await open(SPLIT)
     assert.equal(await plain.page.$('#viewport-debug'), null)

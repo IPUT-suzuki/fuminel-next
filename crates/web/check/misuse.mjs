@@ -973,7 +973,7 @@ export const checkMisuse = async ({ check, server }) => {
       }, env.options)
     }
 
-    await check(`変な操作：「表示」のメニューの連打と、道具との重なり、向きの変更、キーボード・${env.name}`, async ({ open }) => {
+    await once(`変な操作：「表示」のメニューの連打と、道具との重なり、向きの変更、キーボード・${env.name}`, async ({ open }) => {
       const screen = await open(init('keyboard'))
       await viewMenu(screen)
       await screen.press('Control+a')

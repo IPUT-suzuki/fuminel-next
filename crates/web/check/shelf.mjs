@@ -51,6 +51,8 @@ export const checkShelf = async ({ check, server }) => {
       await seed(screen, rows)
       return ready(screen, total)
     }
+    // 背の幅と題名の収まりは寸法の計算（`ui` の単体試験が狭い幅も見る）。画面で見る端の題名と文の続きは、パソコンだけ（#287）
+    const desktopOnly = (name, run, options) => (env.phone ? undefined : check(name, run, options))
     const drawn = (now) => now.books.filter((book) => book.box)
     const names = (now) => now.books.map((book) => book.name)
 
@@ -120,7 +122,7 @@ export const checkShelf = async ({ check, server }) => {
     // 7冊までは探す欄を出さず8冊から出す境は、`ui::MANY` の単体試験で見る（上の「4冊は探す欄なし、12冊は探す欄あり」が画面の結果）
 
     // --- 端の題名と字数 ---
-    await check(`本棚：${env.name}：50字の題名・空の題名・0字・100万字の背が、背の幅に収まり、隣と重ならない`, async ({ context }) => {
+    await desktopOnly(`本棚：${env.name}：50字の題名・空の題名・0字・100万字の背が、背の幅に収まり、隣と重ならない`, async ({ context }) => {
       for (const look of LOOKS) {
         const screen = await shelfOf(context, { look })
         // 同じ端末で、見た目を替えて開き直す。端の4冊は、はじめの見た目で1度だけ入れる
@@ -172,7 +174,7 @@ export const checkShelf = async ({ check, server }) => {
     }, options)
 
     for (const first of [false, true]) {
-      await check(`本棚：${env.name}：${first ? '横書き' : '縦書き'}の作品の文の続きが、開いた本に収まる（ほかの作品は縦書きと横書きが混ざる）`, async ({ context }) => {
+      await desktopOnly(`本棚：${env.name}：${first ? '横書き' : '縦書き'}の作品の文の続きが、開いた本に収まる（ほかの作品は縦書きと横書きが混ざる）`, async ({ context }) => {
         const screen = await shelfOf(context)
         await fill(screen, books({ first, mixed: true }).slice(0, 6))
         const now = await screen.until((now) => now.books[0]?.box && now.books[0].excerptBox)
