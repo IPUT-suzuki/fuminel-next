@@ -629,6 +629,83 @@ impl PartsPage {
             .into_any_element()
     }
 
+    /// 本棚の本。短い題名から50字、空の題名、0字から100万字、開いた本。
+    fn books(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
+        let kind = ui::book_kind(cx);
+        let narrow = ui::is_narrow(window);
+        let long = "遠い港の古い灯台で、毎晩あかりをともし続けた見張り番と、一匹の猫と、海から届いた手紙のはなし、その後の物語";
+        let samples: [(&str, usize); 9] = [
+            ("星の庭", 540),
+            ("夏の標本", 3210),
+            ("雨の降る駅で、来ないはずの手紙を", 61_000),
+            ("わたしが魔王になるまでの七日間", 8400),
+            (long, 1_000_000),
+            ("", 800),
+            ("字のない作品", 0),
+            ("百万字の大作", 1_000_000),
+            ("月を売る店", 150_300),
+        ];
+        let spines = samples
+            .into_iter()
+            .enumerate()
+            .map(|(index, (title, count))| {
+                let (fitted, width) = ui::spine_fit(title, Some(count), kind, narrow);
+                let spec = ui::Spine {
+                    name: format!("sample{index}"),
+                    title: fitted,
+                    untitled: ui::is_untitled(title),
+                    width,
+                    count: ui::count_label(Some(count)),
+                    date: Some("12月8日".to_owned()),
+                    marks: ui::Marks::default(),
+                };
+                ui::spine(format!("sample-spine-{index}"), spec, window, cx).into_any_element()
+            });
+        let open = |id: &'static str, excerpt: &str, count: usize, horizontal: bool| {
+            let spec = ui::Open {
+                title: "海辺の町".to_owned(),
+                excerpt: excerpt.to_owned(),
+                horizontal,
+                blank: count == 0,
+                place: if excerpt.is_empty() {
+                    String::new()
+                } else {
+                    "待合室".to_owned()
+                },
+                detail: format!("{}・今日", ui::count_label(Some(count)).unwrap_or_default()),
+                width: 336.,
+                marks: ui::Marks::default(),
+            };
+            div()
+                .id(id)
+                .child(ui::open_book(spec, |_, _, _| {}, window, cx))
+        };
+        let text = "改札を抜けると、雨はもう上がっていた。待合室の長椅子には、誰かの傘が一本だけ残されている。「まだ来ないね」時計の針は、約束の時刻を少しだけ過ぎていた。";
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(16.))
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_start()
+                    .gap(px(9.))
+                    .children(spines),
+            )
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .items_start()
+                    .gap(px(16.))
+                    .child(open("open-written", text, 84_210, false))
+                    .child(open("open-horizontal", text, 84_210, true))
+                    .child(open("open-blank", "", 0, false)),
+            )
+            .into_any_element()
+    }
+
     fn dialog(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.dialog {
             return None;
@@ -675,6 +752,7 @@ impl Render for PartsPage {
             self.section("切り替えとスイッチと色", cx, self.switches(window, cx)),
             self.section("道具・メニュー・知らせ", cx, self.popups(window, cx)),
             self.section("札と絵", cx, self.marks(window, cx)),
+            self.section("本の背と開いた本", cx, self.books(window, cx)),
         ];
         let page = div()
             .id("parts")

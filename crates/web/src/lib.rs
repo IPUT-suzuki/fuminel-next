@@ -109,6 +109,14 @@ pub fn parts_paints() -> u32 {
     parts::paints()
 }
 
+/// 動きの目標が替わった回数。「動いて着く」と「すぐ着く」を、空白でつないで返す。試験で使う。
+/// 描く速さに関わらず、「動きを減らす」ときは「動いて着く」が増えない。
+#[wasm_bindgen]
+pub fn parts_motions() -> String {
+    let (moved, jumped) = ui::starts();
+    format!("{moved} {jumped}")
+}
+
 /// 見本ページの今の状態（「見た目 明暗 調整」）。試験で使う。
 #[wasm_bindgen]
 pub fn parts_state() -> String {

@@ -25,6 +25,24 @@ export const parse = (record) => {
 /** 記録に残った「キーボードを頼んだ」回数（`inputmode` を `text` にした回数）。 */
 export const asked = (record) => parse(record).events.filter(([, name, value]) => name === 'inputmode' && value === 'text').length
 
+/** この `pointerdown`（`index`）から、次の `pointerdown` までの間に、クリップボードへの書き込みがあるか。道具のボタンを押した印。 */
+const pressesTool = (events, index) => {
+  for (let next = index + 1; next < events.length && events[next][1] !== 'pointerdown'; next++) {
+    if (events[next][1] === 'clipboard') return true
+  }
+  return false
+}
+
+/** この `pointerup`（`index`）が、長押しの終わりで、次の押しが道具のボタンか。長押しは、動かさずに 500ms 以上押したもの。 */
+const holdsForTool = (events, index) => {
+  const [time, , id] = events[index]
+  const down = events.slice(0, index).findLast(([, name, own]) => name === 'pointerdown' && own === id)
+  if (!down || time - down[0] < 500) return false
+  if (events.slice(events.indexOf(down), index).some(([, name, own]) => name === 'pointermove' && own === id)) return false
+  const next = events.findIndex(([, name], at) => at > index && name === 'pointerdown')
+  return next >= 0 && pressesTool(events, next)
+}
+
 /** 記録の終わりの、見えている範囲と canvas の位置。 */
 export const lastView = (record) => {
   const entry = parse(record).events.findLast(([, name]) => name === 'vv-resize' || name === 'vv-scroll' || name === 'resize')
@@ -147,11 +165,16 @@ export const replay = async (screen, record, { speed = 1 } = {}) => {
     const began = performance.now()
     const wall = Date.now()
     const first = events.find(([, name]) => REPLAYED.has(name))?.[0] ?? 0
-    for (const entry of events) {
+    for (const [index, entry] of events.entries()) {
       if (!REPLAYED.has(entry[1])) continue
       at = wall + (entry[0] - first) / speed
       const left = began + (entry[0] - first) / speed - performance.now()
       if (left > 1) await wait(left)
+      // 長押しで選んだ文の道具を、そのあと押している記録は、選ぶのが済むまで指を離さず、道具が描かれるまで次を押さない。
+      // 遅い機械では、長押しの時間が来る前に指を離したことになって選べず、次の押しが道具でなく本文に当たり、
+      // キーボードを頼む回数が増える（#216）
+      if (entry[1] === 'pointerup' && holdsForTool(events, index)) await screen.until((now) => now.start !== now.end || now.toolsX !== undefined)
+      if (entry[1] === 'pointerdown' && pressesTool(events, index)) await screen.until((now) => now.toolsX !== undefined)
       await act(entry)
       played++
     }

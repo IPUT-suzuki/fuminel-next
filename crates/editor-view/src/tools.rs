@@ -77,6 +77,12 @@ impl Swap {
         }
     }
 
+    /// 今、押しを受けない間か（試験用）。押しを受けて数え直すことはしない。
+    pub fn is_busy_at(&self, now: Instant) -> bool {
+        self.since
+            .is_some_and(|since| self.unseen || now.saturating_duration_since(since) < SETTLE)
+    }
+
     /// 押しを受けてよいか。受けないときは、そこから数え直す（連打が止まるまで受けない）。
     fn accepts_at(&mut self, now: Instant, at: Point<Pixels>) -> bool {
         let near = |place| (at - place).magnitude() <= f64::from(SAME_PLACE);

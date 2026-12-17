@@ -2,6 +2,7 @@
 // 使い方：node .claude/skills/verify/drive.mjs <台本.mjs> <写真のフォルダ> [名前の一部]
 //
 // 台本は、次のものを受け取る関数を `export default` する。どれかの中で失敗しても、残りの組み合わせは続ける。
+// `export const start = 'shelf'` も書くと、作品ではなく本棚から始める（作品を1つ作らない）。
 //   screen           画面。`paste`・`commit`・`compose`・`press`・`probe`・`text`・`until`（crates/web/check/browser.mjs）
 //   name, phone, vertical  今の組み合わせ
 //   open()           同じ端末の、もう1つのタブを開く。開き直すには `screen.page.reload()` のあとに `screen.ready()`
@@ -19,7 +20,7 @@ import { borrow, fakeKeyboard, keyboard, Screen, serve } from '../../../crates/w
 const [script, folder, only = ''] = process.argv.slice(2)
 if (!folder) throw new Error('台本と、写真を置くフォルダを渡す')
 await mkdir(folder, { recursive: true })
-const { default: play } = await import(pathToFileURL(resolve(script)))
+const { default: play, start } = await import(pathToFileURL(resolve(script)))
 
 const server = await serve()
 const setups = [
@@ -34,7 +35,8 @@ const run = async ({ name, phone, vertical, options }) => {
   const { context, close } = await borrow(options)
   // 台本の中で書き方を替えて開き直しても、替えたほうを残す
   const direction = `localStorage.getItem('fuminel-direction') ?? localStorage.setItem('fuminel-direction', '${vertical ? 'vertical' : 'horizontal'}')`
-  const open = () => Screen.open(context, server.url, `${direction};${phone ? `(${fakeKeyboard})()` : ''}`)
+  const init = `${direction};${phone ? `(${fakeKeyboard})()` : ''}`
+  const open = () => (start === 'shelf' ? Screen.openShelf(context, server.url, init) : Screen.open(context, server.url, init))
   const screen = await open()
   const { mouse } = screen.page
   const touch = (type, ...points) =>

@@ -26,6 +26,10 @@ const openParts = async (context, init) => {
     if (message.type() === 'error') errors.push(message.text())
   })
   await page.addInitScript(stored, init)
+  // `SLOW=16` で、16分の1の速さの端末をまねる（手元の道具。Chromium だけ）
+  if (process.env.SLOW && context.newCDPSession) {
+    await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: Number(process.env.SLOW) })
+  }
   return { page, errors }
 }
 
@@ -38,6 +42,8 @@ const ready = async (page, server) => {
 const state = (page) => page.evaluate(() => window.fuminel.parts_state())
 /** 画面を描いた回数 */
 const frames = (page) => page.evaluate(() => window.fuminel.parts_paints())
+/** 動きの目標が替わった回数。「動いて着く」と「すぐ着く」。描く速さに左右されない。 */
+const motions = async (page) => (await page.evaluate(() => window.fuminel.parts_motions())).split(' ').map(Number)
 
 /** 上の切り替え（見た目）の `index` 番目を押す。幅は、ページの左右20pxを除いた分を5つに分ける。 */
 const pickLook = async (page, index) => {
@@ -90,26 +96,26 @@ export const checkLooks = async ({ check, server }) => {
     assert.equal((await frames(page)) - before, 0, '止まったあとにも描いた')
     assert.deepEqual(errors, [])
   }, PC)
-  await check('見た目の部品：「動きを減らす」では、見た目を替えても途中の形を描かない', async ({ context }) => {
-    const seen = []
-    const count = async (reduced) => {
+  await check('見た目の部品：「動きを減らす」では、見た目を替えても動かず、すぐ着く。減らさないときは、動いて着く', async ({ context }) => {
+    // 描いたコマを数えると、遅い機械では、動きの途中のコマが1つも描かれず、違いが出ない。動きが始まった回数を、画面から読む
+    const change = async (reduced) => {
       const { page } = await openParts(context, ['machine', 'light', null])
       if (reduced) await page.emulateMedia({ reducedMotion: 'reduce' })
       await ready(page, server)
       await calm(page)
-      const before = await frames(page)
-      const first = await state(page)
+      const [moved, jumped] = await motions(page)
       await pickLook(page, 2)
-      await wait(900 * slack)
-      const used = (await frames(page)) - before
-      seen.push(`${reduced ? '減らす' : '減らさない'}：${first} → ${await state(page)}`)
+      await page.waitForFunction(() => window.fuminel.parts_state().startsWith('cursor'), undefined, { timeout: 15000 * slack })
+      await calm(page)
+      const [movedNow, jumpedNow] = await motions(page)
       await page.close()
-      return used
+      return { moved: movedNow - moved, jumped: jumpedNow - jumped }
     }
-    const moving = await count(false)
-    const still = await count(true)
-    assert.ok(still <= 6, `動きを減らしても ${still} コマ描いた（${seen.join('、')}）`)
-    assert.ok(moving > still, `動きを減らしても、減らさないとき（${moving}コマ）と変わらない（${still}コマ）（${seen.join('、')}）`)
+    const moving = await change(false)
+    const still = await change(true)
+    assert.equal(still.moved, 0, `動きを減らしても、${still.moved} か所が動いて着いた`)
+    assert.ok(still.jumped > 0, '動きを減らしたとき、すぐ着いたものが無い（見た目が替わっていない）')
+    assert.ok(moving.moved > 0, `動きを減らさないのに、動いて着いたものが無い（${JSON.stringify(moving)}）`)
   }, PC)
   await check('見た目の部品：書体が届かないときも文言が読め、届いたら替わる', async ({ context }) => {
     server.answer = (name) => (name.startsWith('fonts/') && /^fonts\/(dot|machine)-/.test(name) ? 503 : undefined)
