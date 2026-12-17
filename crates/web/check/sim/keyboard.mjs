@@ -309,8 +309,10 @@ try {
     // B：帯があるとき。本文を押すと帯が出る
     const focused = await tapUntilFocused('B：本文を押した')
     const first = await typeAndRecord(hid, 'ab', 'B：打った（ab）')
-    // 外付けのキーボードとして扱われたかを確かめる：画面のキーボードが出ず、キーの出来事が入力欄に届く
-    const hardware = !first.keyboard && first.events.some((e) => e.type === 'keydown' && e.key === 'a')
+    // 外付けのキーボードとして扱われたかを確かめる：キーの出来事が入力欄に届き、見えている高さが画面のキーボードの分
+    // （iPad Air 13 で 877/1280）まで減っていない。XCUITest の isKeyboardShown は、帯が出ていないとき、何も出ていなくても
+    // 真になることがあるので使わない（#151）
+    const hardware = first.viewport > first.inner * 0.8 && first.events.some((e) => e.type === 'keydown' && e.key === 'a')
     await drag()
     const barDrag = await record('B：なぞった')
     const afterDrag = await typeAndRecord(hid, 'cd', 'B：なぞったあと打った（cd）')
