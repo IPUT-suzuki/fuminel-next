@@ -102,6 +102,14 @@ impl Tween {
         if (to - self.to).abs() < f32::EPSILON {
             return;
         }
+        STARTS.with(|starts| {
+            let (moved, jumped) = starts.get();
+            starts.set(if ms > 0. {
+                (moved.wrapping_add(1), jumped)
+            } else {
+                (moved, jumped.wrapping_add(1))
+            });
+        });
         let from = self.value(now);
         *self = Self {
             from,
@@ -111,6 +119,16 @@ impl Tween {
             pace,
         };
     }
+}
+
+thread_local! {
+    /// 目標が替わった回数（試験用）。「動いて着く」と「すぐ着く」を分けて数える。描く速さに左右されない
+    static STARTS: std::cell::Cell<(u32, u32)> = const { std::cell::Cell::new((0, 0)) };
+}
+
+/// 目標が替わった回数。「動いて着く（`ms` が正）」と「すぐ着く」の順。試験用。
+pub fn starts() -> (u32, u32) {
+    STARTS.with(std::cell::Cell::get)
 }
 
 /// 端末の設定が「動きを減らす」か。

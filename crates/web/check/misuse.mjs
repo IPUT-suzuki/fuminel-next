@@ -569,12 +569,17 @@ export const checkMisuse = async ({ check, server }) => {
         assert.equal(await clipboard(), sentinel, `「付ける」を${name}押して、コピーか切り取りが効いた`)
         assert.deepEqual(screen.errors, [], name)
         // 連打が止まって0.4秒たてば、道具は今までどおり1回で効く
-        await screen.until((now) => now.toolsX !== undefined)
-        await wait(500)
-        const settled = await screen.probe()
+        // 受けない間は、画面が教える（`swapBusy`）。決まった時間を待つと、遅い機械で、数え直した分だけ足りなくなる
+        const settled = await screen.until((now) => now.tool2X !== undefined && !now.swapBusy)
         await tap(settled.tool2X, settled.tool2Y)
         await calm(screen)
-        await copied(clipboard, '吾輩', `${name}のあと、「コピー」が効かない`)
+        try {
+          await copied(clipboard, '吾輩', `${name}のあと、「コピー」が効かない`)
+        } catch (error) {
+          const { toolsX, tool2X, tool2Y, swapBusy, toast, copied: shown, start, end } = await screen.probe()
+          error.message += ` ${JSON.stringify({ settled: [settled.tool2X, settled.tool2Y], now: { toolsX, tool2X, tool2Y, swapBusy, toast, shown, start, end } })}`
+          throw error
+        }
         await tap(...env.undo)
         await calm(screen)
         assert.equal((await screen.probe()).marks, '', `${name}：戻せない`)

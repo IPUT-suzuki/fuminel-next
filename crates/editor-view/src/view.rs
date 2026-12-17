@@ -1485,6 +1485,10 @@ impl EditorView {
         let gone = matches!(self.tools.copied, Some(Copied::Gone));
         set("copyGone", gone.into());
         set("dragging", self.is_dragging().into());
+        set(
+            "swapBusy",
+            self.tools.swap.is_busy_at(Instant::now()).into(),
+        );
         if let Some(size) = self.tools.size {
             set("toolsW", f32::from(size.width).into());
             set("toolsH", f32::from(size.height).into());
