@@ -8,6 +8,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { slack } from '../../../scripts/browser/suite.mjs'
+import { TITLE_AT } from './browser.mjs'
 import { choose, direction, ENVS, hand, toolSpot } from './misuse.mjs'
 
 const WORD = 'ここで止まる'
@@ -121,7 +122,7 @@ export const checkRescue = async ({ check, server }) => {
     const screen = await open(`${direction(env)};${init};${CRASHING}`)
     await screen.paste(body)
     if (title) {
-      await screen.page.mouse.click(40, 24)
+      await screen.page.mouse.click(...TITLE_AT)
       await screen.settle()
       await screen.press('Control+a')
       await screen.commit(title)
@@ -166,7 +167,7 @@ export const checkRescue = async ({ check, server }) => {
       })
       const errors = screen.errors.length
       const mark = await take(screen, env)
-      assert.equal(await screen.page.evaluate(() => location.search), '?check&rescue')
+      assert.equal(await screen.page.evaluate(() => location.search), '?check&work=work&rescue')
       assert.equal(await screen.page.locator('#loading').count(), 0)
       assert.equal(await screen.page.textContent('#rescue-title'), '文章を取り出す')
       assert.equal(await screen.page.textContent('#rescue-text'), `『霧笛』　全${inline(count)}字`)
@@ -219,7 +220,7 @@ export const checkRescue = async ({ check, server }) => {
       await press(screen, env, '#rescue-open')
       await screen.page.waitForFunction(() => window.fuminel && !document.getElementById('loading'), undefined, { timeout })
       await screen.ready()
-      assert.equal(await screen.page.evaluate(() => location.search), '?check')
+      assert.equal(await screen.page.evaluate(() => location.search), '?check&work=work')
       assert.equal(await screen.page.locator('#rescue:not([hidden])').count(), 0)
       assert.equal(await screen.text(), `${BODY}${WORD}`)
       await screen.press('Control+End')

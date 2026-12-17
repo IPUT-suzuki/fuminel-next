@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { setTimeout as wait } from 'node:timers/promises'
 import { slack } from '../../../scripts/browser/suite.mjs'
-import { channel, faulty, launch, tell } from './browser.mjs'
+import { channel, faulty, launch, TITLE_AT, tell } from './browser.mjs'
 
 /** 核に無い字（第2水準・人名用・異体字）を、7個の部品から使う。 */
 const RARE = `　鬱蒼とした森の奥で、朧な灯りが揺れていた。
@@ -83,7 +83,7 @@ const forget = async (screen) => {
 }
 
 const setTitle = async (screen, title) => {
-  await screen.page.mouse.click(40, 24)
+  await screen.page.mouse.click(...TITLE_AT)
   await screen.settle()
   await screen.press('Control+a')
   await screen.commit(title)

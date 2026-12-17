@@ -31,8 +31,10 @@ export const ENVS = [
   undo: env.phone ? [256, 24] : [672, 24],
   redo: env.phone ? [292, 24] : [770, 24],
   view: env.phone ? [350, 24] : [852, 24],
-  // 題名が1字だけのときは、ボタンが小さくなるので、左の端を押す
-  title: [20, 24],
+  // 題名が1字だけのときは、ボタンが小さくなるので、左の端を押す。パソコンは左の帯（幅72）の右、スマホは「本棚へ」の右
+  title: env.phone ? [70, 24] : [92, 24],
+  // 題名が1字のときの、ボタン（幅44）の右の端。スマホは「本棚へ」（幅56）の、パソコンは左の帯（幅72）の右から数える
+  titleEdge: env.phone ? [106, 24] : [122, 24],
   take: env.phone ? [321, 76] : [831, 72],
   // 新しい版の案内の「開き直す」
   renew: env.phone ? [341, 76] : [850, 72],
@@ -638,11 +640,11 @@ export const checkMisuse = async ({ check, server }) => {
         ['とても長い文', '長'.repeat(3000), '長'.repeat(3000)],
       ]
       const body = await screen.text()
-      // 題名が1字でも、ボタンは幅が44ピクセル以上ある（左の端から8ピクセルあと、44ピクセルの右の端を押す。#184）
+      // 題名が1字でも、ボタンは幅が44ピクセル以上ある（左の端から、44ピクセルの右の端を押す。#184）
       await edit('一')
       await confirm()
       assert.equal((await screen.probe()).title, '一')
-      await tap(50, 24)
+      await tap(...env.titleEdge)
       await calm(screen)
       assert.equal((await screen.probe()).titleField, '一', '題名が1字のとき、ボタンの右の端が押せない')
       await confirm()
