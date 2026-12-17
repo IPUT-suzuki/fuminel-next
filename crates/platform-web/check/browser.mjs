@@ -1,4 +1,5 @@
 // 試験で使うサーバーとブラウザ。
+import { execFileSync } from 'node:child_process'
 import { createReadStream } from 'node:fs'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
@@ -25,6 +26,10 @@ export const serve = async (tell) => {
       .pipe(response)
   })
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
+  if ((process.env.CHECK_ENV ?? process.env.BROWSER) === 'android') {
+    const { port } = server.address()
+    execFileSync('adb', ['reverse', `tcp:${port}`, `tcp:${port}`])
+  }
   return server
 }
 
@@ -34,11 +39,24 @@ export const profile = async () => {
   return { path, remove: () => rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }) }
 }
 
-/** BROWSER に firefox か webkit を渡すと、Chromium の代わりに使う。 */
-export const engine = process.env.BROWSER ?? 'chromium'
+/**
+ * BROWSER に firefox か webkit を渡すと、Chromium の代わりに使う。
+ * 試作（#239）：CHECK_ENV に safari（macOS の safaridriver）か android（adb でつないだ端末の Chrome）も渡せる。
+ */
+export const engine = process.env.CHECK_ENV ?? process.env.BROWSER ?? 'chromium'
+const webdriver = engine === 'safari' ? await import('../../web/check/env/webdriver.mjs') : null
+let device
 
-export const launch = (path, args = []) =>
-  playwright[engine].launchPersistentContext(path, engine === 'chromium' ? { channel: 'chromium', args } : {})
+export const launch = async (path, args = []) => {
+  if (webdriver) return webdriver.launchKept(path)
+  if (engine === 'android') {
+    // 端末の Chrome は、閉じて開き直しても中身が残るかを、この試作で確かめる
+    device ??= (await playwright._android.devices())[0]
+    if (!device) throw new Error('adb でつないだ Android の端末が無い')
+    return device.launchBrowser()
+  }
+  return playwright[engine].launchPersistentContext(path, engine === 'chromium' ? { channel: 'chromium', args } : {})
+}
 
 const states = (page) => page.evaluate(() => window.app.state())
 

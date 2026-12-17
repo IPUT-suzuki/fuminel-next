@@ -1,0 +1,6 @@
+{
+  "name": "web-check-env",
+  "private": true,
+  "type": "module",
+  "devDependencies": { "webdriverio": "10.2.0" }
+}

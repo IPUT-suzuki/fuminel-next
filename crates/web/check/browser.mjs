@@ -5,8 +5,23 @@ import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { chromium } from 'playwright'
+import { execFileSync } from 'node:child_process'
+import { _android, chromium } from 'playwright'
 import { slack } from '../../../scripts/browser/suite.mjs'
+
+/**
+ * 試作（#239）：試験を動かす環境。chromium（既定）、safari（macOS の safaridriver）、android（adb でつないだ端末の Chrome）。
+ */
+export const env = process.env.CHECK_ENV ?? 'chromium'
+const webdriver = env === 'safari' ? await import('./env/webdriver.mjs') : null
+let device
+const android = async () => {
+  if (!device) {
+    ;[device] = await _android.devices()
+    if (!device) throw new Error('adb でつないだ Android の端末が無い')
+  }
+  return device
+}
 
 // CHECK_DIST を渡すと、別のフォルダを配る（直す前の版と比べるとき）
 const dist = process.env.CHECK_DIST ?? fileURLToPath(new URL('../../../dist', import.meta.url))
@@ -61,6 +76,8 @@ export const serve = async () => {
   })
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
   const { port } = server.address()
+  // Android の端末から、同じ 127.0.0.1:<port> で開けるようにする（localhost なので、https でなくても OPFS が使える）
+  if (env === 'android') execFileSync('adb', ['reverse', `tcp:${port}`, `tcp:${port}`])
   return Object.assign(state, {
     port,
     url: `http://127.0.0.1:${port}`,
@@ -88,6 +105,11 @@ let shared
  * ブラウザを起動し直さないので、`launch` の半分の時間で済む。
  */
 export const borrow = async (options) => {
+  if (webdriver) return webdriver.borrow({ ...OPTIONS, ...options })
+  if (env === 'android') {
+    const context = await (await android()).launchBrowser({ ...OPTIONS, ...options })
+    return { context, close: () => context.close() }
+  }
   if (!shared?.isConnected()) shared = await chromium.launch({ channel: 'chromium', args: ARGS })
   const context = await shared.newContext({ ...OPTIONS, ...options })
   return { context, close: () => context.close() }
@@ -95,6 +117,8 @@ export const borrow = async (options) => {
 
 /** 保存したものがディスクに残るブラウザ。閉じて開き直せる。 */
 export const launch = async ({ args = [], ...options } = {}) => {
+  if (webdriver) return webdriver.launch({ ...OPTIONS, ...options })
+  if (env === 'android') throw new Error('未対応：Android で閉じて開き直す')
   const path = await mkdtemp(join(process.env.PROFILE_DIR ?? tmpdir(), 'fuminel-web-'))
   const start = () =>
     chromium.launchPersistentContext(path, { channel: 'chromium', ...OPTIONS, ...options, args: [...ARGS, ...args] })
@@ -156,7 +180,8 @@ export class Screen {
     page.on('console', (message) => {
       if (message.type() === 'error') screen.errors.push(message.text())
     })
-    screen.cdp = await context.newCDPSession(page)
+    // CDP は Chromium（Android の Chrome を含む）だけ
+    screen.cdp = env === 'safari' ? null : await context.newCDPSession(page)
     // `SLOW=6` で、6分の1の速さの端末をまねる。速い機械では出ない、描き直しの遅れを手元で見る
     if (process.env.SLOW) await screen.cdp.send('Emulation.setCPUThrottlingRate', { rate: Number(process.env.SLOW) })
     await page.goto(`${url}/?check${query}`)
