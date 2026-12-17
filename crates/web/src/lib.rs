@@ -5,7 +5,9 @@ mod address;
 mod book;
 mod check;
 mod desk;
+mod looks;
 mod messages;
+mod parts;
 mod rescue;
 mod screen;
 mod settings;
@@ -35,18 +37,31 @@ fn with_screen<T>(read: impl FnOnce(&screen::Screen, &App) -> T) -> Option<T> {
     with_desk(|desk, cx| Some(read(desk.screen()?.read(cx), cx)))?
 }
 
+/// 画面と書体の用意。本文のフォントの核と、選んだ見た目の文言用の書体を登録する。
+fn prepare(font: Vec<u8>, look_font: Vec<u8>, cx: &mut App) -> fonts::Fonts {
+    let fonts = fonts::install(font, cx).expect("本文のフォントを登録できる");
+    cx.text_system()
+        .add_fonts(ui::fonts())
+        .expect("画面のフォントを登録できる");
+    ui::init(cx);
+    let settings = settings::Settings::load();
+    if !look_font.is_empty()
+        && let Err(error) = ui::register_font(settings.look, ui::Role::Ui, look_font, cx)
+    {
+        looks::note(&format!("見た目のフォントを登録できません：{error}"));
+    }
+    cx.bind_keys(editor_view::key_bindings());
+    fonts
+}
+
 /// 画面を作る。`font` は本文のフォントの核。`worker` は、この版の裏の処理（`worker.js`）のアドレス。
+/// `look_font` は、選んだ見た目の文言用の書体（無ければ空）。
 /// `ready` は、本棚か作品か、開けない理由を描けるようになったときに1度だけ呼ぶ。
 #[wasm_bindgen]
-pub fn start(font: Vec<u8>, worker: String, ready: Function) {
+pub fn start(font: Vec<u8>, look_font: Vec<u8>, worker: String, ready: Function) {
     gpui_platform::web_init();
     gpui_platform::single_threaded_web().run(move |cx: &mut App| {
-        let fonts = fonts::install(font, cx).expect("本文のフォントを登録できる");
-        cx.text_system()
-            .add_fonts(ui::fonts())
-            .expect("画面のフォントを登録できる");
-        ui::init(cx);
-        cx.bind_keys(editor_view::key_bindings());
+        let fonts = prepare(font, look_font, cx);
         cx.bind_keys(screen::key_bindings());
         let app = cx.to_async();
         let opening = cx.open_window(WindowOptions::default(), move |window, cx| {
@@ -59,6 +74,43 @@ pub fn start(font: Vec<u8>, worker: String, ready: Function) {
         })
         .detach();
     });
+}
+
+/// 部品の見本ページ（`?parts`）を開く。作品も保存も開かない。`ready` は、描けるようになったときに呼ぶ。
+#[wasm_bindgen]
+pub fn start_parts(font: Vec<u8>, look_font: Vec<u8>, ready: Function) {
+    gpui_platform::web_init();
+    gpui_platform::single_threaded_web().run(move |cx: &mut App| {
+        let _fonts = prepare(font, look_font, cx);
+        // 端末に残した見た目と明暗で始める。調整は、いつも既定から
+        let settings = settings::Settings::load();
+        ui::set_look(settings.look, ui::Tuning::default(), settings.dark, cx);
+        let app = cx.to_async();
+        let opening = cx.open_window(WindowOptions::default(), move |window, cx| {
+            let page = cx.new(|cx| parts::PartsPage::new(window, cx));
+            parts::remember(app, page.downgrade());
+            window.on_next_frame(move |_, _| {
+                let _ = ready.call0(&JsValue::NULL);
+            });
+            cx.new(|cx| ui::Root::new(page, window, cx))
+        });
+        cx.spawn(async move |_| {
+            opening.await.expect("画面を開ける");
+        })
+        .detach();
+    });
+}
+
+/// 見本ページを描いた回数。試験で使う。
+#[wasm_bindgen]
+pub fn parts_paints() -> u32 {
+    parts::paints()
+}
+
+/// 見本ページの今の状態（「見た目 明暗 調整」）。試験で使う。
+#[wasm_bindgen]
+pub fn parts_state() -> String {
+    parts::state()
 }
 
 /// 起動の時間の印を付ける（`?times` の表用）。

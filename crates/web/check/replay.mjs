@@ -42,8 +42,14 @@ export const replay = async (screen, record, { speed = 1 } = {}) => {
   if (current.width !== size[0] || current.height !== size[1]) await page.setViewportSize({ width: size[0], height: size[1] })
   if (!(await page.evaluate(() => typeof window.keyboard === 'function'))) throw new Error('fakeKeyboard を入れて開いた画面が要る')
 
+  // 指の出来事の時刻は、記録の時刻どおりに決めて渡す。混んだ機械で流すのが遅れても、出来事の間は取ったときと同じになる
+  let at = Date.now()
   const touch = (type, fingers) =>
-    screen.cdp.send('Input.dispatchTouchEvent', { type, touchPoints: [...fingers.values()].map(({ id, x, y }) => ({ id, x, y })) })
+    screen.cdp.send('Input.dispatchTouchEvent', {
+      type,
+      touchPoints: [...fingers.values()].map(({ id, x, y }) => ({ id, x, y })),
+      timestamp: at / 1000,
+    })
   const fingers = new Map()
   let composing = false
 
@@ -129,9 +135,11 @@ export const replay = async (screen, record, { speed = 1 } = {}) => {
   let played = 0
   try {
     const began = performance.now()
+    const wall = Date.now()
     const first = events.find(([, name]) => REPLAYED.has(name))?.[0] ?? 0
     for (const entry of events) {
       if (!REPLAYED.has(entry[1])) continue
+      at = wall + (entry[0] - first) / speed
       const left = began + (entry[0] - first) / speed - performance.now()
       if (left > 1) await wait(left)
       await act(entry)

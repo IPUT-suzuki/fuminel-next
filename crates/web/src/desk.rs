@@ -8,11 +8,13 @@ use std::{cell::Cell, rc::Rc};
 use fonts::Fonts;
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, MouseButton, ParentElement as _, Pixels, Render, Styled as _, Subscription,
-    Window, canvas, div, prelude::FluentBuilder as _, px,
+    IntoElement, MouseButton, ParentElement as _, Pixels, Render, StatefulInteractiveElement as _,
+    Styled as _, Subscription, Window, canvas, div, prelude::FluentBuilder as _, px,
 };
 use js_sys::Function;
 use wasm_bindgen::JsValue;
+
+use ui::Icon;
 
 use crate::{
     address::{self, Mode},
@@ -20,9 +22,6 @@ use crate::{
     screen::{Screen, ScreenEvent},
     shelf_view::{ShelfEvent, ShelfView},
 };
-
-/// 左の帯の幅。
-const RAIL: f32 = 72.;
 
 enum Place {
     Shelf {
@@ -54,6 +53,8 @@ pub struct Desk {
     renewing: bool,
     /// 左の帯の「本棚へ」「本棚」の場所（試験用）
     rail_item: Rc<Cell<Bounds<Pixels>>>,
+    /// 左の帯の幅（試験用）
+    rail_width: Rc<Cell<Pixels>>,
     _history: address::Listener,
 }
 
@@ -83,6 +84,10 @@ impl Desk {
         cx: &mut Context<Self>,
     ) -> Self {
         crate::mark("screen");
+        // 本棚から始めたときも、選んだ見た目で出す
+        let settings = crate::settings::Settings::load();
+        ui::set_look(settings.look, settings.tuning, settings.dark, cx);
+        crate::looks::load(settings.look, cx);
         let changed = outside(window, cx, |desk: &mut Self, (), window, cx| {
             desk.on_shelf_changed(window, cx);
         });
@@ -107,6 +112,7 @@ impl Desk {
             ready,
             renewing: false,
             rail_item: Rc::default(),
+            rail_width: Rc::default(),
             _history: history,
         };
         desk.show_when_ready(window, cx);
@@ -374,43 +380,45 @@ impl Desk {
             set("railX", f32::from(item.center().x).into());
             set("railY", f32::from(item.center().y).into());
         }
+        set("railW", f32::from(self.rail_width.get()).into());
     }
 
-    /// 左の帯。作品の中では「本棚へ」、本棚では「本棚」を出す。
+    /// 左の帯。作品の中では「本棚へ」、本棚では「本棚」を出す。形と幅は、選んだ見た目の帯（`ui::rail`）による。
     fn render_rail(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let colors = ui::palette(cx).clone();
         let here = matches!(self.place, Place::Shelf { .. });
+        let rail = ui::rail("rail", here.then_some(0), cx);
+        let item = rail.item(
+            0,
+            if here { "rail-here" } else { "rail-shelf" },
+            Icon::Shelf,
+            if here { "本棚" } else { "本棚へ" },
+            window,
+            cx,
+        );
         let bounds = self.rail_item.clone();
-        let item = ui::button(if here { "rail-here" } else { "rail-shelf" }, window, cx)
-            .w(px(RAIL - 8.))
-            .h(px(56.))
-            .justify_center()
-            .when(here, |this| this.bg(colors.selection))
+        let item = div()
+            .id("rail-shelf-item")
+            .w_full()
+            .relative()
             // 押しても、本文から焦点を取らない。保存を待つ間も、打った字を受けられる
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .when(!here, |this| {
                 this.on_click(cx.listener(|desk, _, window, cx| desk.go(None, true, window, cx)))
             })
+            .child(item)
             .child(
                 canvas(move |at, _, _| bounds.set(at), |_, (), _, _| {})
                     .absolute()
                     .size_full(),
             )
-            .child(if here { "本棚" } else { "本棚へ" });
-        div()
-            .flex_none()
-            .w(px(RAIL))
-            .h_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .pt(px(8.))
-            .border_r_1()
-            .border_color(colors.line)
-            .text_color(colors.text)
-            .font_family(ui::FONT)
-            .text_size(ui::TEXT)
-            .child(item)
+            .into_any_element();
+        let width = self.rail_width.clone();
+        rail.view(vec![item], window, cx)
+            .child(
+                canvas(move |at, _, _| width.set(at.size.width), |_, (), _, _| {})
+                    .absolute()
+                    .size_full(),
+            )
             .into_any_element()
     }
 }

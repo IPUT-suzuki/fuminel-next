@@ -127,6 +127,8 @@ impl Tools {
 struct Bar {
     items: Vec<AnyElement>,
     widths: Vec<Pixels>,
+    /// 帯の枠（内側の余白と線）の、左右または上下の合わせた長さ
+    frame: Pixels,
 }
 
 impl Bar {
@@ -137,7 +139,7 @@ impl Bar {
 
     /// 帯の左上が `origin` のときの、ボタンの中心。
     fn centers(&self, stacked: bool, height: Pixels, origin: Point<Pixels>) -> Vec<Point<Pixels>> {
-        let frame = px(4.);
+        let frame = self.frame / 2.;
         let mut along = frame;
         let mut centers = Vec::new();
         for width in &self.widths {
@@ -153,7 +155,7 @@ impl Bar {
     }
 
     fn size(&self, stacked: bool, height: Pixels) -> Size<Pixels> {
-        let frame = px(8.);
+        let frame = self.frame;
         let widths = self.widths.iter().copied();
         if stacked {
             let widest = widths.fold(px(0.), Pixels::max);
@@ -163,10 +165,6 @@ impl Bar {
             size(width + frame, height + frame)
         }
     }
-}
-
-fn button_width(label: &str) -> Pixels {
-    ui::TEXT * label.chars().count() as f32 + px(20.)
 }
 
 impl EditorView {
@@ -288,8 +286,8 @@ impl EditorView {
         let origin = beside(self.area, page.vertical, first, last, size);
         let label = "コピーしました";
         let own = gpui::size(
-            button_width(label) + px(8.),
-            ui::control_height(window) + px(8.),
+            ui::tools_button_width(label, cx) + px(8.),
+            ui::tools_button_height(window, cx) + px(8.),
         );
         // 「コピー」の真上に重ねる。画面の端では、はみ出さない所までずらす
         let (edge, area) = (px(8.), self.area.size);
@@ -378,8 +376,9 @@ impl EditorView {
         let mut bar = Bar {
             items: Vec::new(),
             widths: Vec::new(),
+            frame: ui::tools_frame(cx),
         };
-        let height = ui::control_height(window);
+        let height = ui::tools_button_height(window, cx);
         let field = div()
             .id("reading")
             .w(READING_WIDTH)
@@ -409,7 +408,7 @@ impl EditorView {
                 }
             },
         ));
-        bar.add(apply, button_width("付ける"));
+        bar.add(apply, ui::tools_button_width("付ける", cx));
         bar
     }
 
@@ -418,6 +417,7 @@ impl EditorView {
         let mut bar = Bar {
             items: Vec::new(),
             widths: Vec::new(),
+            frame: ui::tools_frame(cx),
         };
         if self.can_type() {
             let paste = ui::tools_button("paste", "貼り付け", window, cx).on_click(cx.listener(
@@ -428,7 +428,7 @@ impl EditorView {
                     }
                 },
             ));
-            bar.add(paste, button_width("貼り付け"));
+            bar.add(paste, ui::tools_button_width("貼り付け", cx));
         }
         if self.editor.document().utf16_len() > 0 {
             let all = ui::tools_button("select-all", "すべて選択", window, cx).on_click(
@@ -441,7 +441,7 @@ impl EditorView {
                     }
                 }),
             );
-            bar.add(all, button_width("すべて選択"));
+            bar.add(all, ui::tools_button_width("すべて選択", cx));
         }
         bar
     }
@@ -464,16 +464,17 @@ impl EditorView {
                         }
                     }),
                 );
-                bar.add(remove, button_width("外す"));
+                bar.add(remove, ui::tools_button_width("外す", cx));
             }
             return bar;
         }
         let mut bar = Bar {
             items: Vec::new(),
             widths: Vec::new(),
+            frame: ui::tools_frame(cx),
         };
         let colors = ui::palette(cx);
-        let on = colors.float_hover;
+        let on = colors.tools_on;
         if self.can_type() {
             if !now.takes_ruby && !now.rubies.is_empty() {
                 // 段落をまたいで付けることはできないが、まとめて外すことはできる
@@ -486,7 +487,7 @@ impl EditorView {
                         }
                     }),
                 );
-                bar.add(remove, button_width("ルビを外す"));
+                bar.add(remove, ui::tools_button_width("ルビを外す", cx));
             } else {
                 let ruby = ui::tools_button("ruby", "ルビ", window, cx)
                     .disabled(!now.takes_ruby)
@@ -496,7 +497,7 @@ impl EditorView {
                             view.open_reading(window, cx);
                         }
                     }));
-                bar.add(ruby, button_width("ルビ"));
+                bar.add(ruby, ui::tools_button_width("ルビ", cx));
             }
             let emphasis = now.emphasis;
             let emphasize = ui::tools_button("emphasis", "傍点", window, cx)
@@ -509,7 +510,7 @@ impl EditorView {
                         view.focus(window, cx);
                     }
                 }));
-            bar.add(emphasize, button_width("傍点"));
+            bar.add(emphasize, ui::tools_button_width("傍点", cx));
         }
         let copy = ui::tools_button("copy", "コピー", window, cx).on_click(cx.listener(
             |view, event, window, cx| {
@@ -519,7 +520,7 @@ impl EditorView {
                 }
             },
         ));
-        bar.add(copy, button_width("コピー"));
+        bar.add(copy, ui::tools_button_width("コピー", cx));
         if self.can_type() {
             let cut = ui::tools_button("cut", "切り取り", window, cx).on_click(cx.listener(
                 |view, event, window, cx| {
@@ -529,7 +530,7 @@ impl EditorView {
                     }
                 },
             ));
-            bar.add(cut, button_width("切り取り"));
+            bar.add(cut, ui::tools_button_width("切り取り", cx));
             // 指には右クリックが無いので、メニューの代わりに、ここから貼り付ける
             if self.finger {
                 let paste = ui::tools_button("paste", "貼り付け", window, cx).on_click(
@@ -540,7 +541,7 @@ impl EditorView {
                         }
                     }),
                 );
-                bar.add(paste, button_width("貼り付け"));
+                bar.add(paste, ui::tools_button_width("貼り付け", cx));
             }
         }
         bar
@@ -583,7 +584,7 @@ impl EditorView {
             // 読むだけの空の作品など、出せるものが無い
             return None;
         }
-        let height = ui::control_height(window);
+        let height = ui::tools_button_height(window, cx);
         // 読みの欄と、縦に積むと入らない低い画面では、縦書きでも横に並べる
         let fits = bar.size(true, height).height <= self.area.size.height;
         // 横書きでも、1列に入らない幅なら、縦に積む
@@ -620,6 +621,7 @@ mod tests {
         let mut bar = Bar {
             items: Vec::new(),
             widths: Vec::new(),
+            frame: px(8.),
         };
         for &width in widths {
             bar.add(div(), px(width));

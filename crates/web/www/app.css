@@ -1,6 +1,17 @@
 /* 読み込み中の画面と、止まったときの窓。ほかは Rust の側（crates/ui）で描く。色は crates/ui/src/theme.rs に合わせる */
 :root { --background: #fff; --text: #1c1c1f; --muted: #62646c; --accent: #2952cc; --popup: #fff; }
 :root[data-theme='dark'] { --background: #1c1c1e; --text: #f2f2f4; --muted: #a4a5ad; --accent: #7d9cf5; --popup: #2a2a2d; color-scheme: dark; }
+/* 見た目ごとの読み込み中の色。値は ui の Palette（見た目ごとの色）に合わせる */
+:root[data-look='machine']:not([data-theme='dark']) { --background: #f4f5f6; --text: #15171a; --muted: #555b64; --accent: #ff5a1f; --popup: #f4f5f6; }
+:root[data-look='machine'][data-theme='dark'] { --background: #202327; --text: #f3f4f5; --muted: #a9b0b9; --accent: #ff5a1f; --popup: #202327; }
+:root[data-look='morph']:not([data-theme='dark']) { --background: #ffffff; --text: #0d0d14; --muted: #5d5f70; --accent: #2438ff; --popup: #ffffff; }
+:root[data-look='morph'][data-theme='dark'] { --background: #101018; --text: #f6f6fb; --muted: #a9abbe; --accent: #4d5eff; --popup: #101018; }
+:root[data-look='cursor']:not([data-theme='dark']) { --background: #f8fbfa; --text: #0f1513; --muted: #52605b; --accent: #00d296; --popup: #f8fbfa; }
+:root[data-look='cursor'][data-theme='dark'] { --background: #111816; --text: #eef5f2; --muted: #9fb0aa; --accent: #00d296; --popup: #111816; }
+:root[data-look='margin']:not([data-theme='dark']) { --background: #ffffff; --text: #16181d; --muted: #666b76; --accent: #24508c; --popup: #ffffff; }
+:root[data-look='margin'][data-theme='dark'] { --background: #17181b; --text: #eceef2; --muted: #a0a5b0; --accent: #93b7ec; --popup: #17181b; }
+:root[data-look='dot']:not([data-theme='dark']) { --background: #ffffff; --text: #1b1d3a; --muted: #4d5078; --accent: #d42f3c; --popup: #ffffff; }
+:root[data-look='dot'][data-theme='dark'] { --background: #1c1e3c; --text: #eef0ff; --muted: #b3b7dc; --accent: #ff6b75; --popup: #1c1e3c; }
 html, body { margin: 0; height: 100%; overflow: hidden; background: var(--background); color: var(--text); }
 body { font: 13px/1.6 'Noto Sans JP', system-ui, 'Hiragino Sans', 'Yu Gothic UI', sans-serif; }
 canvas { display: block; width: 100%; height: 100%; outline: none; touch-action: none; }

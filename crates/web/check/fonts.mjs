@@ -20,6 +20,23 @@ const TITLE = '𠮷野家の鬱蒼たる竈、罅、饅頭'
 /** 題名と本文。知らせの出る所は入れない。 */
 const AREAS = { title: { x: 0, y: 0, width: 400, height: 46 }, body: { x: 0, y: 120, width: 900, height: 520 } }
 
+/**
+ * 書体を読む見た目（「動くカーソル」）の書体。文言用は画面を出す前に、題名用は画面が出たあとに読む。
+ * 初めての端末の見た目（「余白」）は、同梱の書体で出すので、何も読まない。
+ */
+const LOOK = ['fonts/cursor-ui-', 'fonts/cursor-title-']
+/** 書体を読む見た目を選んで開く。 */
+const choose = () => localStorage.setItem('fuminel-look', 'cursor')
+const isLook = (name) => LOOK.some((prefix) => name.startsWith(prefix))
+/** 見た目の書体が、2つとも届くまで待つ。 */
+const looksArrived = async (server) => {
+  const end = Date.now() + 15000 * slack
+  while (!LOOK.every((prefix) => server.fonts().some((name) => name.startsWith(prefix)))) {
+    assert.ok(Date.now() < end, `見た目の書体が届かない：${server.fonts()}`)
+    await wait(100)
+  }
+}
+
 const isPart = (name) => name.startsWith('fonts/part-')
 const parts = (answer) => (name) => (isPart(name) ? answer : undefined)
 
@@ -218,8 +235,13 @@ export const checkFonts = async ({ check, server, reopens, asks }) => {
   })
 
   await check('フォント：2度目に開くとき、通信で読まない。新しい作品では部品を読まない', async ({ context, open, restart }) => {
-    const screen = await open()
-    assert.equal(server.fonts().length, 1, `${server.fonts()}`)
+    const screen = await open(choose)
+    // 新しい作品で読むのは、本文の核と、選んだ見た目の書体だけ。本文の部品は読まない
+    await looksArrived(server)
+    assert.deepEqual(server.parts(), [], `${server.fonts()}`)
+    const others = server.fonts().filter((name) => !isLook(name) && !name.startsWith('fonts/core-'))
+    assert.deepEqual(others, [], `${server.fonts()}`)
+    assert.equal(server.fonts().filter((name) => name.startsWith('fonts/core-')).length, 1, `${server.fonts()}`)
     const whole = await rare(context, server, screen)
     const first = server.fonts().length
     const again = await restart()
@@ -240,14 +262,20 @@ export const checkFonts = async ({ check, server, reopens, asks }) => {
   })
 
   await check('フォント：前の版の分を端末から消す', async ({ context, open }) => {
-    const screen = await open()
+    const screen = await open(choose)
     await rare(context, server, screen)
+    await looksArrived(server)
     const names = () =>
       screen.page.evaluate(async () => (await (await caches.open('fuminel-fonts')).keys()).map(({ url }) => url))
     const before = await names()
-    assert.equal(before.length, PARTS + 1)
+    // 本文の核と部品、見た目の書体（文言用・題名用）。見た目の書体は、前の版の分でなければ消さない
+    assert.equal(before.length, PARTS + 1 + LOOK.length)
+    assert.ok(LOOK.every((prefix) => before.some((url) => new URL(url).pathname.slice(1).startsWith(prefix))), `${before}`)
     await screen.page.evaluate(async () => {
-      await (await caches.open('fuminel-fonts')).put('/fonts/core-old.otf', new Response('old'))
+      const cache = await caches.open('fuminel-fonts')
+      await cache.put('/fonts/core-old.otf', new Response('old'))
+      // 見た目の書体の、前の版の分も消える
+      await cache.put('/fonts/cursor-ui-old.ttf', new Response('old'))
     })
     await reload(screen)
     await wait(300)

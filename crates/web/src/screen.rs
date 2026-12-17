@@ -88,6 +88,11 @@ struct Dialog {
     buttons: &'static [Answer],
 }
 
+thread_local! {
+    /// 題名のボタンの位置と大きさ（左・上・幅・高さ）。試験が、押せる大きさかを見る
+    static TITLE_BOUNDS: std::cell::Cell<[f32; 4]> = const { std::cell::Cell::new([0.; 4]) };
+}
+
 /// 直している途中の題名。
 struct TitleField {
     input: Entity<InputState>,
@@ -170,7 +175,9 @@ impl Screen {
         cx: &mut Context<Self>,
     ) -> Self {
         let settings = Settings::load();
-        ui::set_dark(settings.dark, cx);
+        ui::set_look(settings.look, settings.tuning, settings.dark, cx);
+        // 題名用・数字用の書体は、画面が出たあとに読む
+        crate::looks::load(settings.look, cx);
         let changed = Self::from_outside(window, cx, |screen, (), window, cx| {
             screen.on_work_changed(window, cx);
         });
@@ -466,8 +473,18 @@ impl Screen {
     ) {
         change(&mut self.settings);
         self.settings.save();
-        if ui::palette(cx).dark != self.settings.dark {
-            ui::set_dark(self.settings.dark, cx);
+        let now = ui::look(cx);
+        if ui::palette(cx).dark != self.settings.dark
+            || now.kind != self.settings.look
+            || now.tuning != self.settings.tuning
+        {
+            ui::set_look(
+                self.settings.look,
+                self.settings.tuning,
+                self.settings.dark,
+                cx,
+            );
+            crate::looks::load(self.settings.look, cx);
         }
         self.sync_layout(window, cx);
         cx.notify();
@@ -722,18 +739,34 @@ impl Screen {
         };
         let button = ui::button("title", window, cx)
             .flex_shrink(1.)
-            .min_w_0()
-            // 題名が1字でも、指で押せる幅にする。字は左に寄せたまま
-            .min_w(px(44.))
+            // 題名が短くても、7字ぶんの幅は空ける。帯のほかの部品に押されて、押せない細さにならない
+            .min_w(ui::TITLE * 7. + px(16.))
             .justify_start()
             .px(px(8.));
+        let button = button.child(
+            gpui::canvas(
+                |bounds, _, _| {
+                    TITLE_BOUNDS.set([
+                        f32::from(bounds.origin.x),
+                        f32::from(bounds.origin.y),
+                        f32::from(bounds.size.width),
+                        f32::from(bounds.size.height),
+                    ]);
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        );
         ui::hinted(button, "題名を直す", fingers(window))
             .on_click(cx.listener(|screen, _, window, cx| screen.edit_title(window, cx)))
             .child(
                 div()
                     .min_w_0()
                     .truncate()
-                    .font_family(ui::BODY)
+                    .font_family(ui::title_font(ui::look(cx).kind, &text))
                     .text_size(ui::TITLE)
                     .child(text),
             )
@@ -762,7 +795,9 @@ impl Screen {
         let roomy = wide || self.title.is_none();
         let status = self.status(cx).filter(|_| roomy);
         let undo = ui::hinted(
-            ui::button("undo", window, cx).disabled(!can_undo),
+            ui::button("undo", window, cx)
+                .disabled(!can_undo)
+                .when(!wide, |this| this.px(px(12.))),
             "元に戻す（Ctrl+Z）",
             fingers(window),
         )
@@ -772,10 +807,12 @@ impl Screen {
                 .update(cx, |editor, cx| editor.undo(window, cx));
             screen.focus_editor(window, cx);
         }))
-        .child(Icon::Undo.draw(colors.text))
+        .child(Icon::Undo.shown(ui::ink(false, cx), 16., cx))
         .when(wide, |this| this.child("元に戻す"));
         let redo = ui::hinted(
-            ui::button("redo", window, cx).disabled(!can_redo),
+            ui::button("redo", window, cx)
+                .disabled(!can_redo)
+                .when(!wide, |this| this.px(px(12.))),
             "やり直す（Ctrl+Y）",
             fingers(window),
         )
@@ -785,7 +822,7 @@ impl Screen {
                 .update(cx, |editor, cx| editor.redo(window, cx));
             screen.focus_editor(window, cx);
         }))
-        .child(Icon::Redo.draw(colors.text))
+        .child(Icon::Redo.shown(ui::ink(false, cx), 16., cx))
         .when(wide, |this| this.child("やり直す"));
         // 狭い画面には左の帯が無いので、題名の左に置く（広い画面は、根元が帯に置く）
         let shelf = (!wide).then(|| self.render_shelf_button(window, cx));
@@ -811,13 +848,20 @@ impl Screen {
                     .text_color(colors.muted)
                     .when(wide, |this| this.child(count))
                     .when_some(status, |this, (text, bad)| {
+                        let state = match (bad, text) {
+                            (true, _) => ui::State::Bad,
+                            (false, "保存しています") => ui::State::Busy,
+                            _ => ui::State::Idle,
+                        };
+                        if !wide {
+                            // 狭い画面は、題名に場所をゆずり、札は印だけにする
+                            return this.child(ui::lamp("saved", state, cx));
+                        }
+                        // 保存のたびに題名と字数が動かないよう、「保存しています」の幅を空けておく
                         this.child(
-                            // 保存のたびに題名と字数が動かないよう、「保存しています」の幅を空けておく
                             div()
                                 .min_w(ui::TEXT * 7.)
-                                .when(!wide, |this| this.text_right())
-                                .when(bad, |this| this.text_color(colors.danger))
-                                .child(text),
+                                .child(ui::status("saved", text, state, cx)),
                         )
                     }),
             )
@@ -846,11 +890,11 @@ impl Screen {
     }
 
     fn render_view_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let color = ui::palette(cx).text;
         let trigger = ui::button("view", window, cx)
+            .when(ui::is_narrow(window), |this| this.px(px(12.)))
             // 開いているときに押すと、メニューが閉じて本文に焦点が戻る。そのあとで、このボタンが焦点を取り返さないようにする
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .child(Icon::View.draw(color))
+            .child(Icon::View.shown(ui::ink(false, cx), 16., cx))
             .child("表示");
         let screen = cx.weak_entity();
         let opened = screen.clone();
@@ -1111,6 +1155,11 @@ impl Screen {
         let field = self.title.as_ref();
         let field = field.map(|field| field.input.read(cx).value().to_string());
         set("titleField", field.into());
+        let [x, y, width, height] = TITLE_BOUNDS.get();
+        set("titleX", f64::from(x).into());
+        set("titleY", f64::from(y).into());
+        set("titleW", f64::from(width).into());
+        set("titleH", f64::from(height).into());
         set("count", (editor.character_count() as f64).into());
         set("vertical", editor.style().vertical.into());
         set("phone", self.settings.phone.into());
@@ -1200,7 +1249,7 @@ impl Render for Screen {
             .flex()
             .flex_col()
             .text_color(colors.text)
-            .font_family(ui::FONT)
+            .font_family(ui::font(cx))
             .font_weight(FontWeight::NORMAL)
             .text_size(ui::TEXT)
             .on_action(cx.listener(|screen, _: &Save, _, _| screen.book.save_now()))

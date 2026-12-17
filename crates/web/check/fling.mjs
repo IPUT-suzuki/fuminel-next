@@ -12,17 +12,27 @@ import { BLANK, calm, choose, direction, ENVS, hand, menuOpen, ordinary, prepare
 
 /** 払って離してから、押すまでの時間。勢いはまだ1秒以上残っている。 */
 const SOON = 120
-const LONG = `${SAMPLE}\n`.repeat(5)
+/** 横書きで払った勢いが、本文の終わりに着いて尽きないだけの長さ（5回分だと、勢いが0.8秒で尽きる。10回分なら、勢いが自然に弱まるまで3秒ほど続く） */
+const LONG = `${SAMPLE}\n`.repeat(10)
 
 /** `from` から `to` へ、指を動かしながら離す。離すときの指は、止まっていない。 */
 const fling = async (screen, [x, y], [tx, ty], steps = 8) => {
-  const touch = touching(screen)
-  await touch('touchStart', [x, y])
+  // 混んだ機械では、送るのが遅れて、指の動きの間が開く。返事を待たずに送り、出来事の時刻も10ミリ秒おきに決めて渡す。
+  // 画面が止まっても、出来事は順に溜まって続けて届く（返事を待つと、止まった間に間が開き、止めてから離したことになる）
+  const began = Date.now() / 1000
+  let index = 0
+  const sent = []
+  const touch = (type, ...points) =>
+    sent.push(
+      screen.cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y]) => ({ x, y })), timestamp: began + (index++ * 10) / 1000 }),
+    )
+  touch('touchStart', [x, y])
   for (let i = 1; i <= steps; i++) {
     await wait(10)
-    await touch('touchMove', [x + ((tx - x) * i) / steps, y + ((ty - y) * i) / steps])
+    touch('touchMove', [x + ((tx - x) * i) / steps, y + ((ty - y) * i) / steps])
   }
-  await touch('touchEnd')
+  touch('touchEnd')
+  await Promise.all(sent)
 }
 
 /** 本文が、`ms` ミリ秒のあいだ動かなくなるまで待つ。 */
@@ -80,8 +90,11 @@ const flingWhileBusy = async (screen, [x, y], [ex, ey], pause = 0, steps = 8) =>
   // 遅れていた分の処理が済み、最後の送りが描かれるのを待つ
   await wait(SOON + 200)
   const before = (await screen.probe()).layout
-  await wait(60)
-  return (await screen.probe()).layout !== before
+  // 流れているなら、勢いは1秒以上残る。混んだ機械で描くのが遅れても、動くのが見えるまで少し待つ。流れないなら、その間ずっと動かない
+  for (const end = Date.now() + 600; Date.now() < end; await wait(20)) {
+    if ((await screen.probe()).layout !== before) return true
+  }
+  return false
 }
 
 /** 本文を、読み進める向きに払う線。縦書きは右へ、横書きは上へ。 */
@@ -102,9 +115,11 @@ const startFling = async (screen, env, ahead = 0, line = forward(env)) => {
     await still(screen)
     await fling(screen, ...line)
     await wait(SOON)
+    // 勢いは1秒以上残る。混んだ機械で描くのが遅れても、動くのが見えるまで少し待つ（待つ間に、勢いは尽きない）
     const before = (await screen.probe()).layout
-    await wait(40)
-    if ((await screen.probe()).layout !== before) return
+    for (const end = Date.now() + 600; Date.now() < end; await wait(20)) {
+      if ((await screen.probe()).layout !== before) return
+    }
   }
   assert.fail('何度払っても、本文が動き続けない')
 }
@@ -354,10 +369,12 @@ export const checkFling = async ({ check }) => {
             new Promise((done) => {
               const list = []
               const end = performance.now() + ms
+              // 混んだ機械では、描くのが遅れる。時間が来ても、コマが足りなければ（上限まで）集め続ける
+              const limit = performance.now() + 10_000
               const tick = () => {
                 const now = JSON.parse(window.fuminel.probe())
                 list.push({ layout: now.layout, caretX: now.caretX, caretY: now.caretY })
-                if (performance.now() < end) requestAnimationFrame(tick)
+                if (performance.now() < limit && (performance.now() < end || list.length <= 5)) requestAnimationFrame(tick)
                 else done(list)
               }
               requestAnimationFrame(tick)

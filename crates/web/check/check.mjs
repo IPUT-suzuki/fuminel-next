@@ -6,8 +6,10 @@ import { borrow, channel, fakeKeyboard, faulty, keyboard, killable, launchScaled
 import { checkFingerTools } from './finger-tools.mjs'
 import { checkFling } from './fling.mjs'
 import { checkFonts } from './fonts.mjs'
+import { checkLooks } from './looks.mjs'
 import { checkMisuse } from './misuse.mjs'
 import { checkPlaces } from './places.mjs'
+import { checkRandom } from './random.mjs'
 import { checkRecord } from './record.mjs'
 import { checkRescue } from './rescue.mjs'
 import { checkVersion } from './version.mjs'
@@ -252,25 +254,30 @@ for (const [name, init] of [['縦書き'], ['横書き', horizontal]]) {
   })
 }
 
+/** 押したキーが済んで、本文が `expected` になるまで待つ。混んだ機械では、キーを送り終えても、画面の処理は少し遅れる。 */
+const textBecomes = async (screen, expected) => {
+  const end = Date.now() + 5000 * slack
+  while ((await screen.text()) !== expected && Date.now() < end) await wait(20)
+  assert.equal(await screen.text(), expected)
+}
+
 await check('文字・改行・削除・切り取り・貼り付け・元に戻す・やり直す', async ({ open }) => {
   const screen = await open()
   await sample(screen)
   await screen.page.keyboard.type('abc')
   await screen.press('Enter')
-  assert.equal(await screen.text(), `abc\n${SAMPLE}`)
+  await textBecomes(screen, `abc\n${SAMPLE}`)
   await screen.press('Backspace', 'Shift+ArrowUp', 'Control+x')
-  await wait(200) // クリップボードへの書き込みは、画面の状態に出ない
-  assert.equal(await screen.text(), `ab${SAMPLE}`)
+  await textBecomes(screen, `ab${SAMPLE}`)
   await screen.press('Control+v')
-  await wait(200)
-  assert.equal(await screen.text(), `abc${SAMPLE}`)
+  await textBecomes(screen, `abc${SAMPLE}`)
   await screen.press('Control+z')
-  assert.equal(await screen.text(), `ab${SAMPLE}`)
+  await textBecomes(screen, `ab${SAMPLE}`)
   for (let i = 0; i < 8; i++) await screen.press('Control+z')
-  assert.equal(await screen.text(), '')
+  await textBecomes(screen, '')
   assert.equal((await screen.probe()).count, 0)
   for (let i = 0; i < 9; i++) await screen.press('Control+y')
-  assert.equal(await screen.text(), `abc${SAMPLE}`)
+  await textBecomes(screen, `abc${SAMPLE}`)
   assert.equal((await screen.probe()).count, `abc${SAMPLE}`.replace(/\s/g, '').length)
   assert.deepEqual(screen.errors, [])
 })
@@ -3214,8 +3221,10 @@ await checkMisuse({ check, server })
 await checkFling({ check })
 await checkFingerTools({ check, PHONE, SAMPLE, DIRECTION, touching, tap, flick, asksKeyboard })
 await checkRecord({ check, server, PHONE, SAMPLE, asksKeyboard })
+await checkRandom({ check, server })
 await checkVersion({ check, server, SAMPLE })
 await checkRescue({ check, server })
+await checkLooks({ check, server })
 await checkPlaces({ check, server })
 
 suite.finish()

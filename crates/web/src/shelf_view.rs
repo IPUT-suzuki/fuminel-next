@@ -210,7 +210,7 @@ impl Render for ShelfView {
             .flex()
             .flex_col()
             .text_color(colors.text)
-            .font_family(ui::FONT)
+            .font_family(ui::font(cx))
             .font_weight(FontWeight::NORMAL)
             .text_size(ui::TEXT)
             .child(

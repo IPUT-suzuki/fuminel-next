@@ -5485,7 +5485,10 @@ version = "0.1.0"
 dependencies = [
  "gpui",
  "gpui-base",
+ "js-sys",
  "ttf-parser",
+ "wasm-bindgen",
+ "web-time",
 ]
 
 [[package]]
