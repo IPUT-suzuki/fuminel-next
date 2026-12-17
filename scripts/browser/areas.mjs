@@ -61,6 +61,7 @@ export const TESTS = [
   { file: `${WEB}misuse.mjs`, name: /読み込み中/, areas: ['本棚'] },
   { file: `${WEB}misuse.mjs`, name: /「表示」/, areas: ['見た目', '入力'] },
   { file: `${WEB}misuse.mjs`, areas: ['入力'] },
+  { file: `${WEB}random.mjs`, areas: ['入力', '送り', '組版'] },
 
   // ---- crates/web/check/check.mjs は、いろいろな領域が混ざるので、名前で分ける
   { file: `${WEB}check.mjs`, name: /^スマホ・縦書きで書く：|^スマホ・.*で書く：/, areas: ['入力', '送り', '組版'] },
