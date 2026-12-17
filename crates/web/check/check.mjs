@@ -1448,9 +1448,9 @@ const NARROW = { viewport: PHONE.viewport }
 const touching = (screen) => (type, ...points) =>
   screen.cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y]) => ({ x, y })) })
 /**
- * 指で速くなぞって離す。指の速さは、ページの時計（`performance.now`）で決まる。
+ * 指で速くなぞって離す。指の速さは、動きに付いた時刻（`timeStamp`）で決まる。
  * 混んだ機械では動きの間が空き、ゆっくりなぞったことになって勢いが付かないので、
- * なぞる間は時計を止め、指が動くたびに 24 ミリ秒ずつ進める。離したら、続きから普通に進む。
+ * なぞる間はページの時計（`performance.now`）を止め、指が動くたびに 24 ミリ秒ずつ進めて、動きの時刻もそれに替える。離したら、続きから普通に進む。
  * `hold` を渡すと、離したあとも時計を止めておく。`window.clock.pass(ms)` で進め、`window.clock.run()` で動かす。
  */
 const flick = async (screen, [x, y], [dx, dy], hold = false) => {
@@ -1468,8 +1468,16 @@ const flick = async (screen, [x, y], [dx, dy], hold = false) => {
       performance.now = () => real() + ahead
       stop()
     }
-    const moved = () => pass(24)
-    const left = () => {
+    const stamp = (event) => {
+      Object.defineProperty(event, 'timeStamp', { value: now })
+      event.getCoalescedEvents = () => []
+    }
+    const moved = (event) => {
+      pass(24)
+      stamp(event)
+    }
+    const left = (event) => {
+      stamp(event)
       stop()
       if (!hold) setTimeout(run)
     }

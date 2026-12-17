@@ -46,6 +46,44 @@ const assertStopped = async (screen, what) => {
   assert.equal((await screen.probe()).layout, stopped, `${what}：押しても、送りが止まらない`)
 }
 
+/** 指の動きを受ける処理を、`ms` ミリ秒かかるようにする。混んだ機械で、処理が出来事より遅れる様子を作る（混み具合に任せない） */
+const slowMoves = (screen, ms) =>
+  screen.page.evaluate((ms) => {
+    window.__slowMove = () => {
+      const end = performance.now() + ms
+      while (performance.now() < end);
+    }
+    window.addEventListener('pointermove', window.__slowMove, true)
+  }, ms)
+const fastMoves = (screen) => screen.page.evaluate(() => window.removeEventListener('pointermove', window.__slowMove, true))
+
+/**
+ * 処理が遅れている間に、`from` から `to` へ指を動かし、`pause` ミリ秒止めてから離す。
+ * 指の動きは、返事を待たずに4ミリ秒おきに送る。処理が遅れても、出来事の時刻の間は開かない。
+ * 離したあとで処理の遅れをなくし、本文が流れているかを返す
+ */
+const flingWhileBusy = async (screen, [x, y], [ex, ey], pause = 0, steps = 8) => {
+  const touch = touching(screen)
+  // 遠くまで速く払うと、勢いが付く前に本文の端に着くので、ゆっくり目（秒速2000px ほど）に短く払う
+  const [tx, ty] = [x + Math.sign(ex - x) * 8 * steps, y + Math.sign(ey - y) * 8 * steps]
+  await still(screen)
+  await slowMoves(screen, 60)
+  const sent = [touch('touchStart', [x, y])]
+  for (let i = 1; i <= steps; i++) {
+    await wait(4)
+    sent.push(touch('touchMove', [x + ((tx - x) * i) / steps, y + ((ty - y) * i) / steps]))
+  }
+  await wait(pause)
+  sent.push(touch('touchEnd'))
+  await Promise.all(sent)
+  await fastMoves(screen)
+  // 遅れていた分の処理が済み、最後の送りが描かれるのを待つ
+  await wait(SOON + 200)
+  const before = (await screen.probe()).layout
+  await wait(60)
+  return (await screen.probe()).layout !== before
+}
+
 /** 本文を、読み進める向きに払う線。縦書きは右へ、横書きは上へ。 */
 const forward = (env) => (env.vertical ? [[60, 360], [330, 360]] : [[200, 620], [200, 160]])
 /** 読み戻す向きに払う線。 */
@@ -160,6 +198,28 @@ export const checkFling = async ({ check }) => {
         await tap(...BLANK)
         await calm(screen)
       }
+      await ordinary(screen, env)
+    }, env.options)
+
+    await check(`勢い：処理が遅れている間に払って離すと、流れる・${env.name}`, async ({ open }) => {
+      const screen = await open(init())
+      await prepare(screen, LONG)
+      await still(screen, 600)
+      for (const [key, line] of [['Control+Home', forward(env)], ['Control+End', backward(env)]]) {
+        await screen.press(key)
+        await still(screen)
+        assert.equal(await flingWhileBusy(screen, ...line), true, '処理が遅れている間に払って離したら、流れない')
+      }
+      await ordinary(screen, env)
+    }, env.options)
+
+    await check(`勢い：処理が遅れていても、指を止めてから離すと、流れない・${env.name}`, async ({ open }) => {
+      const screen = await open(init())
+      await prepare(screen, LONG)
+      await still(screen, 600)
+      await screen.press('Control+Home')
+      await still(screen)
+      assert.equal(await flingWhileBusy(screen, ...forward(env), 150), false, '指を止めてから離したのに、流れた')
       await ordinary(screen, env)
     }, env.options)
 

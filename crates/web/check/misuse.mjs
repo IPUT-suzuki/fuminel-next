@@ -968,6 +968,57 @@ export const checkMisuse = async ({ check, server }) => {
       await conversion(screen)
     }, env.options)
 
+    // 消した直後に、消したものと同じ文を入れる（#203）。キーで消した直後は、隠した入力欄にまだ消す前の文と選択が残っていて、
+    // 同じ文が入っても中身が変わらず、入った文として扱われなかった。描き直しを待たずに、消すのと入れるのを続けて送る
+    await check(`変な操作：すべて選んで消した直後に、同じ文を100回入れても、毎回入る・${env.name}`, async ({ open }) => {
+      const screen = await open(init())
+      const word = 'あいう'
+      await screen.paste(word)
+      await screen.saved()
+      const missed = []
+      for (let round = 1; round <= 100; round++) {
+        await screen.settle()
+        await screen.press('Control+a')
+        await screen.settle()
+        // 選ぶのは準備。消すキーと、キーボードからの文字を、返事を待たずに続けて送る
+        const erased = screen.press('Delete')
+        const typed = screen.commit(word)
+        await Promise.all([erased, typed])
+        await screen.settle()
+        const text = await screen.text()
+        if (text !== word) missed.push(`${round}回目：${JSON.stringify(text)}`)
+      }
+      assert.deepEqual(missed, [], '消した直後に入れた文が、本文に入らなかった')
+      await ordinary(screen, env)
+    }, env.options)
+
+    await check(`変な操作：選んで、同じ文を入れても、増えも消えもしない。「元に戻す」で、1つずつ戻る・${env.name}`, async ({ open }) => {
+      const screen = await open(init())
+      const { tap } = hand(screen, env)
+      // 打つたびに別の操作になるよう、カーソルを動かす
+      for (const step of ['前', 'あいう']) {
+        await screen.press('Control+End')
+        await screen.commit(step)
+        await screen.press('Control+Home')
+      }
+      await screen.saved()
+      assert.equal(await screen.text(), '前あいう')
+      // 全部を選んで、同じ文を入れる
+      await screen.press('Control+a')
+      await screen.settle()
+      await screen.commit('前あいう')
+      await screen.settle()
+      assert.equal(await screen.text(), '前あいう', '同じ文を入れたら、本文が変わった')
+      // 同じ文を入れたのは、直前に打った文と同じ操作に数えられる。「元に戻す」1回で、「あいう」を打つ前へ戻り、2回で空になる
+      await tap(...env.undo)
+      await calm(screen)
+      assert.equal(await screen.text(), '前', '同じ文を入れたあと、「元に戻す」1回で、入れる前へ戻らない')
+      await tap(...env.undo)
+      await calm(screen)
+      assert.equal(await screen.text(), '', '「元に戻す」2回で、空にならない')
+      await ordinary(screen, env, '')
+    }, env.options)
+
 
     // --- 窓のボタン ---
     if (env.vertical === env.phone) {
