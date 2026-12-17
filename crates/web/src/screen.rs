@@ -177,7 +177,7 @@ impl Screen {
         let settings = Settings::load();
         ui::set_look(settings.look, settings.tuning, settings.dark, cx);
         // 題名用・数字用の書体は、画面が出たあとに読む
-        crate::looks::load(settings.look, cx);
+        crate::looks::load_used(cx);
         let changed = Self::from_outside(window, cx, |screen, (), window, cx| {
             screen.on_work_changed(window, cx);
         });
@@ -483,7 +483,7 @@ impl Screen {
                 self.settings.dark,
                 cx,
             );
-            crate::looks::load(self.settings.look, cx);
+            crate::looks::load_used(cx);
         }
         self.sync_layout(window, cx);
         cx.notify();
