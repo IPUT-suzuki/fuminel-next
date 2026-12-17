@@ -157,7 +157,7 @@ await check('同時に5つのタブで開いても、書けるのは1つだけ',
     const access = states.map((state) => state.access).sort()
     assert.deepEqual(access, [...Array(4).fill('read-only'), 'writing'])
     const typed = await Promise.all(pages.map((page) => tryType(page, '足')))
-    assert.equal(typed.filter(Boolean).length, 1, '読むだけのタブは書けない')
+    assert.equal(typed.filter(Boolean).length, 1, `読むだけのタブは書けない：${JSON.stringify({ round, access, typed })}`)
     const shown = await Promise.all(pages.map(text))
     assert.equal(shown.filter((text) => text === '始め' + '足'.repeat(round)).length, 4)
     await saved(pages[typed.indexOf(true)])
@@ -259,11 +259,17 @@ await check('書いていたタブが閉じたら、残りのタブが引き継�
 })
 
 // 画面の処理を、ms の間だけ止める
-const freeze = (page, ms) =>
-  page.evaluate((ms) => {
-    const start = performance.now()
-    while (performance.now() - start < ms);
+// 止める処理は次の周回で始め、先に返す。WebDriver は1つの session で同時に1つの命令しか動かせないので、
+// 止めている間も、ほかのタブへの命令が通るようにする
+const freeze = async (page, ms) => {
+  await page.evaluate((ms) => {
+    setTimeout(() => {
+      const start = performance.now()
+      while (performance.now() - start < ms);
+    }, 0)
   }, ms)
+  await new Promise((done) => setTimeout(done, ms))
+}
 
 await check('前のタブが答えなければ、奪わずに知らせ、前のタブは書き続けられる', async (work) => {
   const writer = await open(context, url, { work })
@@ -482,9 +488,33 @@ await check('壊れたファイルは、上書きせずに知らせる', async (
           const { size } = await file.getFile()
           sizes.push(size)
           if (!size || byte === undefined) continue
-          const stream = await file.createWritable({ keepExistingData: true })
-          await stream.write({ type: 'write', position: 5, data: new Uint8Array([byte]) })
-          await stream.close()
+          if (file.createWritable) {
+            const stream = await file.createWritable({ keepExistingData: true })
+            await stream.write({ type: 'write', position: 5, data: new Uint8Array([byte]) })
+            await stream.close()
+          } else {
+            // Safari は、ページの側からは書けない。裏の処理（Worker）から、同期の書き口で書く
+            const source = `onmessage = async ({ data }) => {
+              try {
+                const handle = await data.file.createSyncAccessHandle()
+                handle.write(new Uint8Array([data.byte]), { at: 5 })
+                handle.flush()
+                handle.close()
+                postMessage('ok')
+              } catch (error) {
+                postMessage('失敗 ' + error)
+              }
+            }`
+            const worker = new Worker(URL.createObjectURL(new Blob([source])))
+            const answer = new Promise((done, fail) => {
+              worker.onmessage = (event) => done(event.data)
+              worker.onerror = (event) => fail(new Error(event.message))
+            })
+            worker.postMessage({ file, byte })
+            const result = await answer
+            worker.terminate()
+            if (result !== 'ok') throw new Error(result)
+          }
         }
         return sizes
       },

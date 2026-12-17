@@ -173,7 +173,15 @@ class Page {
         await this.driver.session('POST', '/window', { handle: this.handle })
         this.context.current = this.handle
       }
-      return fn()
+      try {
+        return await fn()
+      } catch (error) {
+        // 窓が無いと言われたときは、窓の様子を添える（どの窓が、いつ無くなったかを知るため）
+        if (!/no such window/.test(String(error?.message))) throw error
+        const handles = await this.driver.session('GET', '/window/handles').catch((reason) => `取れない ${reason.message}`)
+        error.message += `\n窓の様子：このページ ${this.handle}、今の窓 ${this.context.current}、残っている窓 ${JSON.stringify(handles)}、ページの数 ${this.context.pages_.length}、閉じた ${this.closed}、最後のアドレス ${this.last}`
+        throw error
+      }
     })
   }
 
@@ -325,7 +333,26 @@ class Page {
     return this.act(async () => {
       await this.driver.session(method, path, body)
       await this.drain()
-    })
+    }).then(() => (path === '/url' || path === '/refresh' ? this.loaded(body?.url) : undefined))
+  }
+
+  /** 移った先の文書が読み終わるまで待つ。まだ前の文書（空のページ）のうちに次の操作へ進まないため。 */
+  async loaded(url) {
+    try {
+      await this.waitForFunction(
+        (url) => {
+          if (document.readyState !== 'complete') return false
+          if (!url) return true
+          const target = new URL(url)
+          return location.origin === target.origin && location.pathname === target.pathname
+        },
+        url,
+        { timeout: 15_000 },
+      )
+    } catch (error) {
+      // 移れなかったページ（つながらない先など）でも、操作を続けられるようにする
+      if (!/^Timeout/.test(error.message)) throw error
+    }
   }
 
   goto(url) {
@@ -374,26 +401,34 @@ class Page {
     const end = Date.now() + timeout
     for (;;) {
       const slice = Math.max(0, Math.min(1000, end - Date.now()))
-      const found = await this.act(() =>
-        run(
-          this.driver,
-          `const done = arguments[arguments.length - 1]
-      const input = untag(arguments[0].arg)
-      const limit = arguments[0].slice
-      const f = ${source}
-      const end = Date.now() + limit
-      const poll = async () => {
-        for (;;) {
-          const value = await f(input)
-          if (value) return { value }
-          if (Date.now() >= end) return { late: true }
-          await new Promise((resolve) => setTimeout(resolve, 16))
+      let found
+      try {
+        found = await this.act(() =>
+          run(
+            this.driver,
+            `const done = arguments[arguments.length - 1]
+        const input = untag(arguments[0].arg)
+        const limit = arguments[0].slice
+        const f = ${source}
+        const end = Date.now() + limit
+        const poll = async () => {
+          for (;;) {
+            const value = await f(input)
+            if (value) return { value }
+            if (Date.now() >= end) return { late: true }
+            await new Promise((resolve) => setTimeout(resolve, 16))
+          }
         }
+        poll().then((result) => done({ ok: tag(result) }), (error) => done({ fail: String(error && error.name ? error.name + ': ' + error.message + '\\n' + (error.stack || '') : error) }))`,
+            { arg, slice },
+          ).finally(() => this.drain()),
+        )
+      } catch (error) {
+        // ページが移っている最中は、窓の中の台本が止められる。次の区切りでやり直す
+        if (!/no such window|no such execution context/.test(String(error?.message)) || Date.now() >= end) throw error
+        await wait(100)
+        continue
       }
-      poll().then((result) => done({ ok: tag(result) }), (error) => done({ fail: String(error && error.name ? error.name + ': ' + error.message + '\\n' + (error.stack || '') : error) }))`,
-          { arg, slice },
-        ).finally(() => this.drain()),
-      )
       if (!found.late) return { jsonValue: async () => found.value }
       if (Date.now() >= end) throw new Error(`Timeout ${timeout}ms exceeded.`)
     }
@@ -567,6 +602,15 @@ class Context {
     if (options.reducedMotion) this.media.reducedMotion = options.reducedMotion
   }
 
+  /** 別の session へ付け替える。前の session のタブは、もう無い。 */
+  rebind(driver) {
+    this.driver = driver
+    this.pages_ = []
+    this.current = undefined
+    this.unused = undefined
+    this.queue = Promise.resolve()
+  }
+
   /** `persistent` なら、Playwright の launchPersistentContext のように、始めの空のページを1つ持つ。 */
   async init(persistent = false) {
     this.current = await this.driver.session('GET', '/window')
@@ -673,12 +717,16 @@ export const webdriver = ({ start, synthetic, scripts }) => {
    * platform-web の試験の `launch(path)` の代わり。同じ `path` なら、前の session を使い回し、タブだけ閉じた状態から始める。
    * 返す context の `close` は、session を残してタブだけ閉じる（Safari は、session を閉じると保存した中身も消える）。
    */
+  // `path` が替わったら、session を作り直す（空のプロフィールで始めるまね）。試験は前の `context` を持ち続けるので、
+  // 返す `context` は1つを使い回し、新しい session へ付け替える
   let kept
   const launchKept = async (path) => {
     if (kept?.path === path && driver?.id) return kept.context
     await end()
     driver = await start()
-    const context = await new Context(driver, synthetic, scripts, { persistent: true }).init(true)
+    const context = kept?.context ?? new Context(driver, synthetic, scripts, { persistent: true })
+    context.rebind(driver)
+    await context.init(true)
     context.close = () => context.closeTabs()
     kept = { path, context }
     return context

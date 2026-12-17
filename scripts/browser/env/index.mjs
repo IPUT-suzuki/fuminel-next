@@ -26,6 +26,7 @@ const noCache = '対象外：途中でキャッシュを消す手段が無い。
 const noQuota = '対象外：容量の上限を決める手段が無い。容量不足は Chromium で見る（ディスク満杯は #53）'
 const noScale = '対象外：拡大率を変える手段が無い'
 const noOutside = '対象外：WebDriver は、マウスを窓の外へ動かせない（範囲の外の座標はエラーになる）'
+const macCtrlClick = '対象外：Mac では、OS が Ctrl を押しながらのクリックを右クリックにする。Windows のふるまいは Chromium で見る'
 const noSpeed = '対象外：CI の機械は一定でない。速さは手元で測る（決まりのとおり）'
 
 /**
@@ -44,6 +45,7 @@ const noSpeed = '対象外：CI の機械は一定でない。速さは手元で
  * - `shiftKeys`：Shift を押しながら特別なキーを送る
  * - `speed`：速さの上限を見る（`checkSpeed`・`alone`）
  * - `outside`：マウスを窓の外へ動かす
+ * - `plainCtrlClick`：Ctrl を押しながらのクリックが、OS の右クリックにならない（Windows・Linux のまね）
  */
 export const OUT = {
   cdp: { safari: noCdp, iphone: noCdp, ipad: noCdp },
@@ -76,6 +78,7 @@ export const OUT = {
   shiftKeys: { safari: '対象外：safaridriver が Shift と矢印を正しい key で送らない（key が \\^_ になる）' },
   speed: { android: noSpeed, safari: noSpeed, iphone: noSpeed, ipad: noSpeed },
   outside: { safari: noOutside, iphone: noOutside, ipad: noOutside },
+  plainCtrlClick: { safari: macCtrlClick, iphone: macCtrlClick, ipad: macCtrlClick },
 }
 
 /** 環境 `name` が、機能 `need` を持つか。 */

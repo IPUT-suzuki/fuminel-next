@@ -6,7 +6,8 @@ import { test } from 'node:test'
 import { deflateSync } from 'node:zlib'
 import { Driver } from './driver.mjs'
 import { can, OUT } from './index.mjs'
-import { crop } from './png.mjs'
+import { gap, inked } from '../../../crates/web/check/picture.mjs'
+import { crop, decode } from './png.mjs'
 import { tag, untag } from './webdriver.mjs'
 
 test('印を付けて JSON を通しても、undefined・NaN・-0・BigInt・入れ子の undefined が戻る', () => {
@@ -75,6 +76,17 @@ test('写真が画面の2倍の大きさなら、切り取る範囲も2倍にす
 test('範囲が写真の外にはみ出しても、中の分だけ取る', () => {
   const [width, height] = read(crop(png(4, 4), { x: 2, y: 2, width: 10, height: 10 }, [4, 4]))
   assert.deepEqual([width, height], [2, 2])
+})
+
+test('PNG の画素を RGBA で読み、2枚の違いと、地の色と違う点を数える', () => {
+  const { width, height, data } = decode(png(3, 2))
+  assert.deepEqual([width, height], [3, 2])
+  assert.deepEqual([...data.subarray(4 * 4, 4 * 5)], [1, 1, 7, 255])
+  assert.equal(gap(png(3, 2), png(3, 2)), 0)
+  // 40 より大きく違う画素だけを数える：画素 (0, 0) と (7, 5) の差は 7 までなので、数えない
+  assert.equal(gap(crop(png(8, 6), { x: 0, y: 0, width: 1, height: 1 }, [8, 6]), crop(png(8, 6), { x: 7, y: 5, width: 1, height: 1 }, [8, 6])), 0)
+  // 左上の点と、赤・緑・青の差の合計が 90 を超える点だけを数える。3x2 では、どの点も 90 以内
+  assert.equal(inked(png(3, 2)), 0)
 })
 
 test('WebDriver のエラーは、名前を code に付けて投げる', async () => {

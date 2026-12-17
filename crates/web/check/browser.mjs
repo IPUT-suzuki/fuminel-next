@@ -100,10 +100,10 @@ export const serve = async () => {
         .on('error', () => response.writeHead(404).end())
         .pipe(response)
     // 裏の処理を、壊れたまねをするものに替える（`faulty`）。WebDriver の環境は、ブラウザのキャッシュを通さず、毎回ここへ頼ませる
-    if (WORKER.test(name) && env.webdriver) {
+    if (WORKER.test(name) && env.webdriver && faults.worker !== undefined) {
       response.writeHead(200, { ...headers, 'content-type': 'text/javascript', 'cache-control': 'no-store' })
       return readFile(join(state.root, name), 'utf8').then(
-        (text) => response.end(faults.worker === undefined ? text : brokenWorker(faults.worker)),
+        () => response.end(brokenWorker(faults.worker)),
         () => response.writeHead(404).end(),
       )
     }
@@ -118,7 +118,11 @@ export const serve = async () => {
       )
     } else if (answer === 'hold') state.held.push({ send, cut: () => response.destroy() })
     else if (typeof answer === 'number') response.writeHead(answer).end()
-    else if (typeof answer === 'string') response.writeHead(200, headers).end(answer)
+    else if (typeof answer === 'string') {
+      // 試験が替えた index.html にも、エラーや移り変わりを貯める道具を入れる（WebDriver の環境だけ。Playwright は別の道で受ける）
+      const body = name === 'index.html' && env.webdriver ? answer.replace(/<head>/, `<head>${collect}<script src="/__check/boot.js"></script>`) : answer
+      response.writeHead(200, headers).end(body)
+    }
     else send()
   })
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -249,7 +253,9 @@ export class Screen {
       const data = new DataTransfer()
       data.setData('text/plain', text)
       const event = new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true })
-      document.querySelector('textarea').dispatchEvent(event)
+      const field = document.querySelector('textarea')
+      if (!field) throw new Error(`入力欄が無い：${location.href}、${document.readyState}、${document.body?.innerText.slice(0, 120)}`)
+      field.dispatchEvent(event)
     }, text)
     await this.settle()
   }

@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import * as suite from '../../../scripts/browser/suite.mjs'
 import { borrow, channel, fakeKeyboard, faulty, healthy, keyboard, killable, launchScaled, Screen, serve, tell, TITLE_AT } from './browser.mjs'
 import { checkFingerTools } from './finger-tools.mjs'
+import { inked as inkOf } from './picture.mjs'
 import { checkFling } from './fling.mjs'
 import { checkFonts } from './fonts.mjs'
 import { checkLooks } from './looks.mjs'
@@ -354,7 +355,7 @@ await check('ドラッグで選び、端の外まで動かすと続きを送る'
   const { length } = far
   await screen.press('Backspace')
   assert.equal((await screen.probe()).length, length - (far.end - far.start))
-})
+}, { needs: ['outside'] })
 
 /** 本文の中の word の最初の文字を count 回押し、選ばれた文字を返す。 */
 const press = async (screen, word, count) => {
@@ -544,36 +545,41 @@ for (const [name, key] of [['メニューキー', 'ContextMenu'], ['Shift+F10', 
   })
 }
 
-await check('Mac では、Ctrl を押しながらのクリックで本文のメニューが開く。Windows では、ふつうのクリック', async ({ open }) => {
-  for (const mac of [true, false]) {
-    const screen = await open(`Object.defineProperty(navigator, 'platform', { get: () => '${mac ? 'MacIntel' : 'Win32'}' })`)
-    await screen.press('Control+a', 'Delete')
-    await sample(screen, 1)
-    const { page } = screen
-    const [x, y] = [834, 200]
-    await page.keyboard.down('Control')
-    await page.mouse.move(x, y)
-    await page.mouse.down()
-    // ボタンより先に Ctrl を離しても、選び始めたり、閉じたりしない
-    await page.keyboard.up('Control')
-    await page.mouse.up()
-    await page.mouse.move(x, y + 100)
-    await screen.settle()
-    const now = await screen.probe()
-    assert.deepEqual([now.menuX, now.start === now.end], [mac ? x : undefined, true])
-    if (mac) {
-      await choose(screen, 3)
-      const all = await screen.probe()
-      assert.deepEqual([all.start, all.end], [0, all.length])
-    }
-    await wait(500) // 続けて押すと、2回押しになる
-    await page.mouse.click(x, y)
-    await page.keyboard.type('z')
-    assert.equal((await screen.text()).length, SAMPLE.length + 1)
-    assert.deepEqual(screen.errors, [])
-    await page.close()
-  }
-})
+// Mac の OS は、Ctrl を押しながらのクリックを右クリックにする。Windows のふるまいは、Mac の上では確かめられない
+for (const mac of [true, false]) {
+  await check(
+    mac ? 'Mac では、Ctrl を押しながらのクリックで本文のメニューが開く' : 'Windows では、Ctrl を押しながらのクリックは、ふつうのクリック',
+    async ({ open }) => {
+      const screen = await open(`Object.defineProperty(navigator, 'platform', { get: () => '${mac ? 'MacIntel' : 'Win32'}' })`)
+      await screen.press('Control+a', 'Delete')
+      await sample(screen, 1)
+      const { page } = screen
+      const [x, y] = [834, 200]
+      await page.keyboard.down('Control')
+      await page.mouse.move(x, y)
+      await page.mouse.down()
+      // ボタンより先に Ctrl を離しても、選び始めたり、閉じたりしない
+      await page.keyboard.up('Control')
+      await page.mouse.up()
+      await page.mouse.move(x, y + 100)
+      await screen.settle()
+      const now = await screen.probe()
+      assert.deepEqual([now.menuX, now.start === now.end], [mac ? x : undefined, true])
+      if (mac) {
+        await choose(screen, 3)
+        const all = await screen.probe()
+        assert.deepEqual([all.start, all.end], [0, all.length])
+      }
+      await wait(500) // 続けて押すと、2回押しになる
+      await page.mouse.click(x, y)
+      await page.keyboard.type('z')
+      assert.equal((await screen.text()).length, SAMPLE.length + 1)
+      assert.deepEqual(screen.errors, [])
+      await page.close()
+    },
+    mac ? {} : { needs: ['plainCtrlClick'] },
+  )
+}
 
 await check('読むだけのときは、右クリックのメニューから切り取りと貼り付けを選べない', async ({ open }) => {
   const first = await open()
@@ -850,7 +856,8 @@ await check('データを消さないようブラウザに頼むのは、書い�
   await screen.commit('あ')
   await screen.saved()
   await screen.until((now) => now.status === '保存済み')
-  assert.equal(await times(), 1)
+  const seen = await screen.page.evaluate(() => [String(navigator.storage.persist).slice(0, 50), window.persisted, location.href])
+  assert.equal(await times(), 1, `頼んでいない：${JSON.stringify(seen)}`)
   await screen.commit('い')
   await screen.saved()
   assert.equal(await times(), 1)
@@ -971,7 +978,8 @@ await check('編集を頼んだタブがすぐ閉じても、その間に打っ�
     await closing
     await first.until((now) => now.mode === 'Writable')
     text = `${'a'.repeat(13)}\n${'a'.repeat(12)}${text}`
-    assert.equal(await first.text(), text, `${round + 1}回目`)
+    const where = await first.page.evaluate(() => ({ focus: document.hasFocus(), active: document.activeElement?.tagName, visible: document.visibilityState }))
+    assert.equal(await first.text(), text, `${round + 1}回目：${JSON.stringify(where)}`)
     await first.press('Control+Home')
   }
   assert.deepEqual(first.errors, [])
@@ -1839,22 +1847,8 @@ for (const vertical of [true, false]) {
   }, vertical ? NARROW : PHONE)
 }
 
-/** 画面の `box` の中で、地の色と違う点の数。 */
-const inked = async (screen, box) => {
-  const picture = await screen.page.screenshot({ clip: box })
-  return screen.page.evaluate(async (base64) => {
-    const bytes = Uint8Array.from(atob(base64), (letter) => letter.charCodeAt(0))
-    const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }))
-    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height)
-    const context = canvas.getContext('2d')
-    context.drawImage(bitmap, 0, 0)
-    const { data } = context.getImageData(0, 0, bitmap.width, bitmap.height)
-    let count = 0
-    for (let i = 4; i < data.length; i += 4)
-      if (Math.abs(data[i] - data[0]) + Math.abs(data[i + 1] - data[1]) + Math.abs(data[i + 2] - data[2]) > 90) count++
-    return count
-  }, picture.toString('base64'))
-}
+/** 画面の `box` の中で、地の色と違う点の数。写真は Node で読む（picture.mjs）。 */
+const inked = async (screen, box) => inkOf(await screen.page.screenshot({ clip: box }))
 
 for (const vertical of [true, false]) {
   const name = vertical ? '狭い窓・縦書き' : 'スマホ・横書き'

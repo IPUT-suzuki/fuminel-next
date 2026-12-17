@@ -154,15 +154,22 @@ let all = TISCreateInputSourceList(nil, true).takeRetainedValue() as! [TISInputS
 var names: [String] = []
 for s in all { let id = prop(s, kTISPropertyInputSourceID); if id.contains("Kotoeri") || id.contains("Japanese") { names.append(id) } }
 print("日本語の入力ソース：" + names.joined(separator: ", "))
-let want = CommandLine.arguments.count > 1 ? CommandLine.arguments[1] : ""
-for s in all where !want.isEmpty && prop(s, kTISPropertyInputSourceID) == want {
-  print("有効にする：\\(TISEnableInputSource(s))、選ぶ：\\(TISSelectInputSource(s))")
+// 引数の入力ソースを、前から順に有効にし、少し待って、最後のものを選ぶ（親の入力方法を先に有効にする）
+let wants = Array(CommandLine.arguments.dropFirst())
+for want in wants {
+  for s in all where prop(s, kTISPropertyInputSourceID) == want {
+    print("有効にする \\(want)：\\(TISEnableInputSource(s))、選択できるか：\\(TISGetInputSourceProperty(s, kTISPropertyInputSourceIsSelectCapable) != nil)")
+  }
+}
+Thread.sleep(forTimeInterval: 2)
+if let last = wants.last {
+  for s in all where prop(s, kTISPropertyInputSourceID) == last { print("選ぶ：\\(TISSelectInputSource(s))") }
 }
 print("今の入力ソース：" + prop(TISCopyCurrentKeyboardInputSource().takeRetainedValue(), kTISPropertyInputSourceID))
 `,
   )
   say('入力ソースの一覧', sh('swift', [swift]))
-  say('日本語（ローマ字）を選ぶ', sh('swift', [swift, 'com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese']))
+  say('日本語（ローマ字）を選ぶ', sh('swift', [swift, 'com.apple.inputmethod.Kotoeri.RomajiTyping', 'com.apple.inputmethod.Kotoeri.RomajiTyping.Japanese']))
   await run(`
     const field = document.getElementById('t')
     field.value = ''
@@ -180,9 +187,9 @@ print("今の入力ソース：" + prop(TISCopyCurrentKeyboardInputSource().take
   await wait(500)
   sh('osascript', ['-e', 'tell application "System Events" to key code 36'])
   await wait(700)
-  const log = await run('return window.log')
+  const log = await Promise.race([run('return window.log'), wait(20_000).then(() => ['（読み出しが20秒返らなかった）'])])
   say('IME の記録（本物のキーボード入力）', log.length ? log.join(' ／ ') : '何も届かなかった')
-  say('IME のあとの欄', await run('return document.getElementById("t").value'))
+  say('IME のあとの欄', await Promise.race([run('return document.getElementById("t").value'), wait(20_000).then(() => '（20秒返らなかった）')]))
 } finally {
   await driver?.end()
   child.kill()

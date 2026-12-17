@@ -18,8 +18,8 @@ const paeth = (a, b, c) => {
   return pa <= pb && pa <= pc ? a : pb <= pc ? b : c
 }
 
-/** `bytes`（PNG）から、`clip`（ページの座標）の範囲を取り出す。`inner` はページの大きさで、写真が何倍かを知るのに使う。 */
-export const crop = (bytes, clip, inner) => {
+/** PNG（8bit の RGB か RGBA で、交互に並べていないもの）を読んで、行ごとの画素を返す。 */
+const read = (bytes) => {
   let at = 8
   let header
   const data = []
@@ -34,7 +34,7 @@ export const crop = (bytes, clip, inner) => {
   const width = header.readUInt32BE(0)
   const height = header.readUInt32BE(4)
   const [depth, color, , , interlace] = [header[8], header[9], header[10], header[11], header[12]]
-  if (depth !== 8 || ![2, 6].includes(color) || interlace) throw new Error(`切り取れない PNG：深さ${depth} 色${color} 交互${interlace}`)
+  if (depth !== 8 || ![2, 6].includes(color) || interlace) throw new Error(`読めない PNG：深さ${depth} 色${color} 交互${interlace}`)
   const pixel = color === 6 ? 4 : 3
   const raw = inflateSync(Buffer.concat(data))
   const stride = width * pixel
@@ -50,12 +50,32 @@ export const crop = (bytes, clip, inner) => {
       rows[y * stride + x] = (raw[from + x] + add) & 0xff
     }
   }
+  return { width, height, color, pixel, stride, rows }
+}
+
+/** PNG の画素を、RGBA の並びで返す（ブラウザの `getImageData` と同じ並び）。 */
+export const decode = (bytes) => {
+  const { width, height, pixel, rows } = read(bytes)
+  const data = new Uint8Array(width * height * 4)
+  for (let i = 0; i < width * height; i++) {
+    data[i * 4] = rows[i * pixel]
+    data[i * 4 + 1] = rows[i * pixel + 1]
+    data[i * 4 + 2] = rows[i * pixel + 2]
+    data[i * 4 + 3] = pixel === 4 ? rows[i * pixel + 3] : 255
+  }
+  return { width, height, data }
+}
+
+/** `bytes`（PNG）から、`clip`（ページの座標）の範囲を取り出す。`inner` はページの大きさで、写真が何倍かを知るのに使う。 */
+export const crop = (bytes, clip, inner) => {
+  const { width, height, color, pixel, stride, rows } = read(bytes)
   const scale = width / inner[0]
   const x0 = Math.max(0, Math.round(clip.x * scale))
   const y0 = Math.max(0, Math.round(clip.y * scale))
   const x1 = Math.min(width, Math.round((clip.x + clip.width) * scale))
   const y1 = Math.min(height, Math.round((clip.y + clip.height) * scale))
   const [w, h] = [x1 - x0, y1 - y0]
+  if (w <= 0 || h <= 0) throw new Error(`切り取る範囲が空：写真 ${width}x${height}、clip ${JSON.stringify(clip)}、ページ ${inner}`)
   const out = Buffer.alloc((w * pixel + 1) * h)
   for (let y = 0; y < h; y++) rows.copy(out, y * (w * pixel + 1) + 1, (y0 + y) * stride + x0 * pixel, (y0 + y) * stride + x1 * pixel)
   const head = Buffer.alloc(13)
