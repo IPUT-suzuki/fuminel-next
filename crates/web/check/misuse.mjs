@@ -1019,6 +1019,41 @@ export const checkMisuse = async ({ check, server }) => {
       await ordinary(screen, env)
     }, env.options)
 
+    // 開いた直後の入力欄の写し（#322）。ソフトキーボードは入力欄の中身を見て、消す・直すを決める。写しが空のままだと、
+    // 開いた直後の消す操作が効かず、候補に前の文が出ない。写しは、押す・打つなどの出来事のあとに作り直されるので、
+    // 開いただけでは作られていなかった。写しは、何も押さずに開いた直後を見る
+    const BODY = '吾輩は猫である。名前はまだ無い。'
+    const reopened = async (open) => {
+      const screen = await open(init())
+      await screen.paste(BODY)
+      await screen.saved()
+      await screen.page.reload()
+      await screen.ready()
+      const mirror = () => screen.page.evaluate(() => document.querySelector('textarea').value)
+      // 開き直した直後は、カーソルが先頭にあり、前後の文が見える。何も押さずに見る
+      await eventually(mirror, (value) => value === BODY, '開いた直後の入力欄に、本文が写っていない', 3000)
+      assert.equal(await screen.text(), BODY)
+      return screen
+    }
+
+    await check(`変な操作：作品を開いた直後に、変換を受ける入力欄が本文を写し、変換が効く・${env.name}`, async ({ open }) => {
+      const screen = await reopened(open)
+      // 開いた直後に、変換の途中の文字を入れても、確定しても、本文のカーソルの所に入る
+      await screen.compose('へんかん')
+      await screen.commit('変換')
+      assert.equal(await screen.text(), `変換${BODY}`, '開いた直後の変換が、本文に入らない')
+      await ordinary(screen, env)
+    }, env.options)
+
+    // ソフトキーボードの消す操作は、ブラウザの変換の仕組み（CDP）でしか作れない。CDP の無い環境は、理由つきで対象外になる
+    await check(`変な操作：作品を開いた直後に、ソフトキーボードの消す操作が効く・${env.name}`, async ({ open }) => {
+      const screen = await reopened(open)
+      await screen.commit('変換')
+      await screen.imeBackspace()
+      assert.equal(await screen.text(), `変${BODY}`, '開いた直後の消す操作が、本文に効かない')
+      await ordinary(screen, env)
+    }, { ...env.options, needs: ['cdp'] })
+
     await check(`変な操作：選んで、同じ文を入れても、増えも消えもしない。「元に戻す」で、1つずつ戻る・${env.name}`, async ({ open }) => {
       const screen = await open(init())
       const { tap } = hand(screen, env)

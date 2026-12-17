@@ -281,6 +281,17 @@ export class Screen {
     return env.touch(this, type, points, options)
   }
 
+  /**
+   * ソフトキーボードの消す操作。キーはどれか分からない印（`Unidentified`・229）で届き、消すのはブラウザが入力欄にする。
+   * 入力欄の中身を見て決めるので、写しが空だと、何も消えない。ブラウザの変換の仕組み（CDP）が使える環境だけ。
+   */
+  async imeBackspace() {
+    const key = { key: 'Unidentified', code: '', windowsVirtualKeyCode: 229 }
+    await this.cdp.send('Input.dispatchKeyEvent', { type: 'rawKeyDown', ...key, commands: ['deleteBackward'] })
+    await this.cdp.send('Input.dispatchKeyEvent', { type: 'keyUp', ...key })
+    await this.settle()
+  }
+
   /** ブラウザの貼り付けと同じ出来事を送る。長い文を、クリップボードを通さずに入れる。 */
   async paste(text) {
     await this.page.evaluate((text) => {
