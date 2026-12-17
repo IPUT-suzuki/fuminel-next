@@ -3,9 +3,11 @@
 //
 // 使い方：node keyboard.mjs <ipad|iphone> <写真と記録のフォルダ>
 //
-// ipad：外付けのキーボードをつないだ iPad。本文を押す、打つ、なぞる、打つ、長押し、打つ、押す、打つ。
+// ipad：外付けのキーボードをつないだ iPad。A：押さずに打つ、なぞる、打つ（キーボードの帯が出ていない状態）。
+//       B：本文を押す、打つ、なぞる、打つ、長押し、打つ、押す、打つ（帯が出ている状態）。
 //       キーは IOHID のキーボードの出来事（USB のキーボードと同じ形）で送るので、画面のキーボードを通らない。
 // iphone：画面のキーボードだけの iPhone。押して出す、閉じる、また押す、を3回くり返し、出したままなぞって打つ。
+//         閉じたままなぞってもキーボードが出ず、そのあと押せば出ることも見る（#144）。
 //
 // SHIM=1 で、直し方の試し（なぞった指が離れたらフォーカスを戻す）をページに入れて動かす。
 //
@@ -151,7 +153,7 @@ const record = async (step, extra = {}) => {
   const row = { step, ...now, keyboard, ...extra }
   rows.push(row)
   await driver.saveScreenshot(join(out, `${String(rows.length).padStart(2, '0')}-${label}.png`))
-  console.log(JSON.stringify({ ...row, events: row.events.map((e) => `${e.type}:${e.key ?? e.pointer ?? e.target}`) }))
+  console.log(JSON.stringify({ ...row, text: row.text.slice(-8), events: row.events.map((e) => `${e.type}:${e.key ?? e.pointer ?? e.target}@${e.viewport}`) }))
   return row
 }
 
@@ -179,7 +181,7 @@ try {
     log: window.simLog,
   }))
   versions.gpu = process.env.GPU ?? 'webgpu'
-  console.log(`描画：${JSON.stringify(drawn)}`)
+  console.log(`描画：${JSON.stringify({ ...drawn, probe: undefined })}`)
   rows.push({ drawn })
   await driver.execute((shim) => {
     window.simEvents = []
@@ -274,37 +276,81 @@ try {
     }
     await wait(700)
   }
-  const typed = (row, letters) => row.text.includes(letters)
+  // 打った字が本文に入ったか。前の回の字が残っていてもよいよう、数が増えたかで見る。キーの処理が遅れるので4秒まで待つ
+  const count = (text, letters) => text.split(letters).length - 1
+  const text = async () => {
+    await web()
+    return driver.execute(() => window.fuminel.text())
+  }
+  const typeAndRecord = async (send, letters, step) => {
+    const before = count(await text(), letters)
+    await send(letters)
+    let typed = false
+    for (let end = Date.now() + 4000; !typed && Date.now() < end; await wait(200)) {
+      typed = count(await text(), letters) > before
+    }
+    return record(step, { typed })
+  }
+  // 準備の押し：本文にフォーカスが入るまで押し直す（シミュレーターでは、始めの押しが pointercancel になることがある）
+  const tapUntilFocused = async (step) => {
+    let row
+    for (let i = 1; i <= 3; i++) {
+      await tap()
+      row = await record(i === 1 ? step : `${step}（${i}回目）`)
+      if (row.active === 'TEXTAREA') break
+    }
+    return row
+  }
+  // 画面のキーボードを閉じる：Safari の入力の帯の「完了」を押す。無ければ Appium の閉じ方
+  const closeKeyboard = async () => {
+    await native()
+    const done = await driver.$('-ios predicate string:type == "XCUIElementTypeButton" AND (name == "Done" OR label == "Done" OR name == "完了")')
+    if (await done.isExisting()) await done.click()
+    else await driver.hideKeyboard().catch((error) => console.error(`閉じられない：${error.message}`))
+    await wait(700)
+  }
 
   if (mode === 'ipad') {
-    await record('開いた')
-    await tap()
-    const focused = await record('本文を押した')
-    await hid('ab')
-    const first = await record('打った（ab）')
+    // A：帯が無いとき。開いた直後は、ページが入力欄にフォーカスを入れているが、指で押していないので
+    // 外付けのキーボードの帯（見えている高さを減らすもの）が出ていない。この状態で打つ、なぞる、打つ
+    const opened = await record('開いた（押していない）')
+    const noBarFirst = await typeAndRecord(hid, 'pq', 'A：押さずに打った（pq）')
+    await drag()
+    const noBarDrag = await record('A：なぞった')
+    const noBarAfter = await typeAndRecord(hid, 'rs', 'A：なぞったあと打った（rs）')
+    // B：帯があるとき。本文を押すと帯が出る
+    const focused = await tapUntilFocused('B：本文を押した')
+    const first = await typeAndRecord(hid, 'ab', 'B：打った（ab）')
     // 外付けのキーボードとして扱われたかを確かめる：画面のキーボードが出ず、キーの出来事が入力欄に届く
     const hardware = !first.keyboard && first.events.some((e) => e.type === 'keydown' && e.key === 'a')
-    first.hardware = hardware
     await drag()
-    await record('なぞった')
-    await hid('cd')
-    const afterDrag = await record('なぞったあと打った（cd）')
+    const barDrag = await record('B：なぞった')
+    const afterDrag = await typeAndRecord(hid, 'cd', 'B：なぞったあと打った（cd）')
     await hold()
-    await record('長押しした')
-    await hid('ef')
-    const afterHold = await record('長押ししたあと打った（ef）')
+    await record('B：長押しした')
+    const afterHold = await typeAndRecord(hid, 'ef', 'B：長押ししたあと打った（ef）')
     await tap()
-    await hid('gh')
-    const afterTap = await record('押し直して打った（gh）')
+    const afterTap = await typeAndRecord(hid, 'gh', 'B：押し直して打った（gh）')
     const summary = {
       ...versions,
       shim,
       hardwareKeyboard: hardware,
-      focusedByTap: focused.active,
-      typedAfterTap: typed(first, 'ab'),
-      typedAfterDrag: typed(afterDrag, 'cd'),
-      typedAfterHold: typed(afterHold, 'ef'),
-      typedAfterRetap: typed(afterTap, 'gh'),
+      noBar: {
+        viewport: `${opened.viewport}/${opened.inner}`,
+        typedBeforeDrag: noBarFirst.typed,
+        blurredByDrag: noBarDrag.events.some((e) => e.type === 'focusout'),
+        activeAfterDrag: noBarDrag.active,
+        typedAfterDrag: noBarAfter.typed,
+      },
+      bar: {
+        viewport: `${first.viewport}/${first.inner}`,
+        focusedByTap: focused.active,
+        typedAfterTap: first.typed,
+        blurredByDrag: barDrag.events.some((e) => e.type === 'focusout'),
+        typedAfterDrag: afterDrag.typed,
+        typedAfterHold: afterHold.typed,
+        typedAfterRetap: afterTap.typed,
+      },
     }
     rows.push({ summary })
     console.log(JSON.stringify(summary))
@@ -316,40 +362,35 @@ try {
     await record('開いた')
     const rounds = []
     for (let round = 1; round <= 3; round++) {
-      await tap()
-      const shown = await record(`${round}回目：本文を押した`)
-      await soft(String.fromCharCode(96 + round))
-      const wrote = await record(`${round}回目：打った`)
-      await driver.hideKeyboard().catch((error) => console.error(`閉じられない：${error.message}`))
-      await wait(700)
+      const shown = await tapUntilFocused(`${round}回目：本文を押した`)
+      const letter = String.fromCharCode(96 + round)
+      const wrote = await typeAndRecord(soft, letter, `${round}回目：打った（${letter}）`)
+      await closeKeyboard()
       const hidden = await record(`${round}回目：キーボードを閉じた`)
-      rounds.push({ shown: shown.keyboard, typed: typed(wrote, String.fromCharCode(96 + round)), hidden: !hidden.keyboard })
+      rounds.push({ shown: shown.keyboard, typed: wrote.typed, hidden: !hidden.keyboard })
     }
-    await tap()
-    await record('もう一度押した')
+    await tapUntilFocused('もう一度押した')
     await drag()
     const dragged = await record('キーボードを出したままなぞった')
-    await soft('xy')
-    const afterDrag = await record('なぞったあと打った（xy）')
+    const afterDrag = await typeAndRecord(soft, 'xy', 'なぞったあと打った（xy）')
     // 閉じたあとになぞっても、画面のキーボードが出てこない。そのあと押せば出る（#144）
-    await driver.hideKeyboard().catch((error) => console.error(`閉じられない：${error.message}`))
-    await wait(700)
-    await record('キーボードを閉じた')
+    await closeKeyboard()
+    const closed = await record('キーボードを閉じた')
     await drag()
     const closedDrag = await record('閉じたままなぞった')
     await tap()
     const reopened = await record('なぞったあと押した')
-    await soft('z')
-    const afterReopen = await record('押したあと打った（z）')
+    const afterReopen = reopened.keyboard ? await typeAndRecord(soft, 'z', '押したあと打った（z）') : { typed: false }
     const summary = {
       ...versions,
       shim,
       rounds,
+      keyboardAfterDrag: dragged.keyboard,
+      typedAfterDrag: afterDrag.typed,
+      closed: !closed.keyboard,
       keyboardAfterClosedDrag: closedDrag.keyboard,
       keyboardAfterTapAgain: reopened.keyboard,
-      typedAfterTapAgain: typed(afterReopen, 'z'),
-      keyboardAfterDrag: dragged.keyboard,
-      typedAfterDrag: typed(afterDrag, 'xy'),
+      typedAfterTapAgain: afterReopen.typed,
     }
     rows.push({ summary })
     console.log(JSON.stringify(summary))
@@ -364,7 +405,7 @@ try {
     const lines = [`### ${label}（${device.name}・iOS ${device.platformVersion}）`, '', `版：${Object.entries(versions).map(([key, value]) => `${key} ${value}`).join(' ／ ')}`, '', '| 手順 | 本文の末尾 | 入力先 | 画面のキーボード | 見えている高さ | 出来事 |', '|---|---|---|---|---|---|']
     for (const row of rows.filter((row) => row.step)) {
       const events = row.events.map((e) => `${e.type}:${e.key ?? e.pointer ?? e.target}`).join(' ')
-      lines.push(`| ${row.step} | ${JSON.stringify(row.text.slice(-12))} | ${row.active} | ${row.keyboard ? '出ている' : '出ていない'} | ${row.viewport}/${row.inner} | ${events} |`)
+      lines.push(`| ${row.step}${row.typed === undefined ? '' : row.typed ? '：入った' : '：入らない'} | ${JSON.stringify(row.text.slice(-12))} | ${row.active} | ${row.keyboard ? '出ている' : '出ていない'} | ${row.viewport}/${row.inner} | ${events} |`)
     }
     const summary = rows.find((row) => row.summary)?.summary
     if (summary) lines.push('', '```json', JSON.stringify(summary, null, 2), '```')

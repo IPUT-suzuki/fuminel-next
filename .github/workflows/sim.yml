@@ -50,8 +50,6 @@ jobs:
       fail-fast: false
       matrix:
         device: [ipad, iphone]
-        # webgl：WebGPU を隠して WebGL2 で描かせる（シミュレーターの WebGPU で描けるかの切り分け）
-        gpu: [webgpu, webgl]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -82,20 +80,17 @@ jobs:
           exit 1
       - name: 指とキーボードの操作を送る
         working-directory: crates/web/check/sim
-        env:
-          GPU: ${{ matrix.gpu }}
         run: node keyboard.mjs ${{ matrix.device }} "$RUNNER_TEMP/sim"
       - name: 直し方の試し（SHIM）を入れて、同じ操作を送る
         if: always()
         working-directory: crates/web/check/sim
         env:
-          GPU: ${{ matrix.gpu }}
           SHIM: '1'
         run: node keyboard.mjs ${{ matrix.device }} "$RUNNER_TEMP/sim"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
-          name: sim-${{ matrix.device }}-${{ matrix.gpu }}
+          name: sim-${{ matrix.device }}
           path: |
             ${{ runner.temp }}/sim
             ${{ runner.temp }}/appium.log
