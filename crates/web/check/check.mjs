@@ -49,7 +49,6 @@ const check = (name, run, given, start = borrow, alone = false) => {
   const needs = [...written]
   if (options?.hasTouch || options?.isMobile) needs.push('phone')
   if (start === launchScaled) needs.push('scale')
-  if (alone) needs.push('speed')
   return suite.check(name, async () => {
     server.reset()
     const browser = await start(options)

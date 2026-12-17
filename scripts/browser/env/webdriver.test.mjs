@@ -102,7 +102,7 @@ test('WebDriver のエラーは、名前を code に付けて投げる', async (
 })
 
 test('Safari にあって Chromium に無い機能は、理由が1か所に書いてある', () => {
-  for (const need of ['cdp', 'touch', 'phone', 'clearCache', 'trace', 'crash', 'quota', 'scale', 'speed', 'outside']) {
+  for (const need of ['cdp', 'touch', 'phone', 'clearCache', 'trace', 'crash', 'quota', 'scale', 'outside']) {
     assert.equal(can(need, 'safari'), false, need)
     assert.match(OUT[need].safari, /^対象外：/)
     assert.equal(can(need, 'chromium'), true, need)

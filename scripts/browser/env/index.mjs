@@ -30,7 +30,6 @@ const macCtrlClick = '対象外：Mac では、OS が Ctrl を押しながらの
 const synthetic = '対象外：合成の変換は、ブラウザの変換の仕組みを通らず、編集を渡している途中で変換の途中の字を確定する出来事の並びを、本物と同じにできない（Safari で確定が効かず、変換の途中の字が残る）。Chromium の CDP で見る'
 const slowClose = '対象外：WebDriver の窓を閉じる命令は、ページが無くなるまで1秒ほどかかり（診断の記録：渡す処理が先に済む）、「すぐ閉じる」を作れない。渡す途中で相手が閉じる確かめは、書き込みを遅らせた「相手がすぐ閉じる」の試験で見る'
 const sharedProcess = '対象外：Safari は、同じ session の窓を同じ処理で動かし、1つの窓の画面の処理を止めると、ほかの窓の命令も止まる（診断の記録：止める処理は動いたが、読む側の命令が止まっている間は返らず、終わってから前のタブが答えた）。「前のタブだけが答えない」を作れない'
-const noSpeed = '対象外：CI の機械は一定でない。速さは手元で測る（決まりのとおり）'
 
 /**
  * 環境が持たない機能と、その理由。ここに無い組は、その環境で使える。
@@ -46,7 +45,6 @@ const noSpeed = '対象外：CI の機械は一定でない。速さは手元で
  * - `quota`：容量の上限を決める
  * - `scale`：拡大率を途中で変える
  * - `shiftKeys`：Shift を押しながら特別なキーを送る
- * - `speed`：速さの数字（`fitMs`・`paintMs` など）を取る20万字の試験（`checkSpeed`）。CI では上限で判定せず、`pnpm run bench` が判定する（#288）
  * - `outside`：マウスを窓の外へ動かす
  * - `plainCtrlClick`：Ctrl を押しながらのクリックが、OS の右クリックにならない（Windows・Linux のまね）
  * - `realIme`：ブラウザの変換の仕組みそのもの（合成の出来事では並びを同じにできない確定）
@@ -82,7 +80,6 @@ export const OUT = {
     ipad: '対象外：高い拡大率の描画は、拡大率3で動く iPhone で見る',
   },
   shiftKeys: { safari: '対象外：safaridriver が Shift と矢印を正しい key で送らない（key が \\^_ になる）' },
-  speed: { android: noSpeed, safari: noSpeed, iphone: noSpeed, ipad: noSpeed },
   outside: { safari: noOutside, iphone: noOutside, ipad: noOutside },
   plainCtrlClick: { safari: macCtrlClick, iphone: macCtrlClick, ipad: macCtrlClick },
   realIme: { safari: synthetic, iphone: synthetic, ipad: synthetic },
