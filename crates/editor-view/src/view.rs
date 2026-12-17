@@ -12,7 +12,7 @@ use crate::{
     bar::Bar,
     geometry::{Follow, Page, Split, follow},
     menu::Menu,
-    tools::Tools,
+    tools::{Copied, Tools},
     words,
 };
 
@@ -279,6 +279,8 @@ pub struct EditorView {
     taken: Option<(Range<Pos>, String)>,
     /// ドラッグで選んでいる間の、指している位置
     dragging: Option<Point<Pixels>>,
+    /// 本文の長押しを受けている。離すまで続く
+    pub(crate) holding: bool,
     /// ドラッグで端の外に出て、送り続けている
     rolling: bool,
     /// 指で払う送りの段。勢いで動いている間に打つと、勢いを捨てる
@@ -360,6 +362,7 @@ impl EditorView {
             converting: false,
             taken: None,
             dragging: None,
+            holding: false,
             rolling: false,
             flick: Flick::default(),
             tools: Tools::default(),
@@ -845,9 +848,15 @@ impl EditorView {
     }
 
     pub(crate) fn copy(&mut self, cx: &mut Context<Self>) {
-        if let Some(text) = self.selected_text() {
-            Self::write_clipboard(text, cx).detach();
+        if let Some(written) = self.write_selection(cx) {
+            written.detach();
         }
+    }
+
+    /// 選んだ文を写し、写せたかを返す。選んでいなければ `None`。
+    pub(crate) fn write_selection(&mut self, cx: &mut Context<Self>) -> Option<Task<bool>> {
+        let text = self.selected_text()?;
+        Some(Self::write_clipboard(text, cx))
     }
 
     /// コピーできたと分かってから消す。できなかったり、待つ間に選択や本文が変わったりしたら消さない。
@@ -910,6 +919,10 @@ impl EditorView {
         window.focus(&self.focus, cx);
         self.land();
         self.finger = window.last_input_was_touch();
+        self.tools.swap.mark_near(Instant::now(), event.position);
+        if event.click_count == 1 && self.show_tools_again(event.position, cx) {
+            return;
+        }
         // 指で、カーソルのある所をもう一度軽く押したら、貼り付けなどの帯を出す。出ていれば消す。
         // 空の作品ではどこを押してもカーソルの所になるので、消さないと、押しても帯が残り続ける
         let again = self.finger
@@ -973,6 +986,8 @@ impl EditorView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        use gpui::TouchPhase::{Cancelled, Ended};
+        self.holding = !matches!(event.phase, Ended | Cancelled);
         match event.phase {
             gpui::TouchPhase::Started => {
                 window.prevent_default();
@@ -990,7 +1005,12 @@ impl EditorView {
                 self.dragging = Some(event.position);
                 self.drag(window, cx);
             }
-            gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled => self.release(cx),
+            Ended | Cancelled => {
+                // 指の下に出た「貼り付け」などを、離してすぐ続けて押したことにしない
+                self.tools.swap.mark_near(Instant::now(), event.position);
+                self.release(cx);
+                cx.notify();
+            }
         }
     }
 
@@ -1479,6 +1499,11 @@ impl EditorView {
         place("bar", self.probe.bar.map(|bar| bar.center()));
         place("menu", self.menu.as_ref().map(|menu| menu.at));
         set("toolCount", self.tools.buttons.len() as f64);
+        let copied = matches!(self.tools.copied, Some(Copied::Shown { .. }));
+        set("copied", copied.into());
+        let gone = matches!(self.tools.copied, Some(Copied::Gone));
+        set("copyGone", gone.into());
+        set("dragging", self.is_dragging().into());
         if let Some(size) = self.tools.size {
             set("toolsW", f32::from(size.width).into());
             set("toolsH", f32::from(size.height).into());

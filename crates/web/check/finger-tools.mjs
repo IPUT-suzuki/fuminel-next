@@ -13,11 +13,11 @@ const PASTED = '貼る文です。'
 
 /**
  * クリップボードとのやりとりを数え、答えを遅らせたり、断ったりできるようにする。
- * `window.spy.readDelay`・`writeDelay` はミリ秒、`answer` は 'denied'（断る）か 'empty'（空）。
+ * `window.spy.readDelay`・`writeDelay` はミリ秒、`answer` は 'denied'（断る）か 'empty'（空）。`refuse` は書き込みを断る。
  * `hangReads`・`hangWrites` は、次のその回数の頼みに、`release()` するまで答えない。読みは、頼んだ時の中身で答える。
  */
 const spy = () => {
-  const spy = { reads: 0, writes: 0, readDelay: 0, writeDelay: 0, answer: undefined, hangReads: 0, hangWrites: 0, held: [] }
+  const spy = { reads: 0, writes: 0, readDelay: 0, writeDelay: 0, answer: undefined, refuse: false, hangReads: 0, hangWrites: 0, held: [] }
   // `release()` で、答えの来ないままにしていた頼みに、その時の中身で答える
   spy.release = () => spy.held.splice(0).forEach((answer) => answer())
   window.spy = spy
@@ -46,6 +46,7 @@ const spy = () => {
       await new Promise((answer) => spy.held.push(answer))
     }
     await sleep(spy.writeDelay)
+    if (spy.refuse) throw new DOMException('denied', 'NotAllowedError')
     return write(items)
   }
   clipboard.writeText = async (text) => {
@@ -55,6 +56,7 @@ const spy = () => {
       await new Promise((answer) => spy.held.push(answer))
     }
     await sleep(spy.writeDelay)
+    if (spy.refuse) throw new DOMException('denied', 'NotAllowedError')
     return writeText(text)
   }
 }
@@ -130,6 +132,19 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
     const chosen = await screen.until((now) => now.end > now.start && now.toolCount > 0)
     return { chosen, word: (await screen.text()).slice(chosen.start, chosen.end) }
   }
+  /** 「コピーしました」が出て、消えるまで待つ。 */
+  const copiedThenGone = async (screen) => {
+    // 替わったことは、描き直しより先に `copied` に出る。道具が消えるのは描いたあと
+    await screen.until((now) => now.copied === 1 && now.toolCount === 0)
+    return screen.until((now) => now.copied === 0 && now.toolCount === 0)
+  }
+  /** コピーのあと消えた帯を、選んだ所を押して出す。 */
+  const showAgain = async (screen) => {
+    const now = await copiedThenGone(screen)
+    await wait(500) // 直前の押しから間を空ける。続けて押すと、単語を選ぶ2回押しになる
+    await tap(screen, now.bandX, now.bandY)
+    return screen.until((now) => now.toolCount > 0)
+  }
   /**
    * 選んでいないときの帯を、カーソルの所を押して出す。1回で出なければ、もう1回押す。
    * 新しい作品の先頭など、指で置いたカーソルでない所は、1回目では出ない。
@@ -174,8 +189,8 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
         assert.equal(chosen.toolCount, 5, 'ルビ・傍点・コピー・切り取り・貼り付け')
         await press(screen, chosen, 2)
         assert.equal(await clipboard(screen), word)
-        const copied = await screen.probe()
-        assert.deepEqual([copied.start, copied.end, copied.toolCount], [chosen.start, chosen.end, 5], 'コピーしても、選んだままで帯が残る')
+        const copied = await showAgain(screen)
+        assert.deepEqual([copied.start, copied.end, copied.toolCount], [chosen.start, chosen.end, 5], 'コピーしても、選んだままで、押すと帯が出る')
         assert.equal(await screen.text(), SAMPLE)
         // 切り取り
         await press(screen, copied, 3)
@@ -206,7 +221,7 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
         assert.equal(await clipboard(screen), cut)
         // 選んだ文を、貼り付けで置き換える
         await fill(screen, PASTED)
-        await press(screen, await screen.probe(), 4)
+        await press(screen, await showAgain(screen), 4)
         assert.equal(await screen.text(), PASTED)
         await screen.commit('あ')
         assert.equal(await screen.text(), `${PASTED}あ`, '続けて書けない')
@@ -392,6 +407,133 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
 
   // --- 変な使い方（スマホの縦書き。処理は横書きと同じ） ---
   const MISUSE = `指だけ・スマホ・縦書き・変な使い方`
+
+  for (const [direction, vertical] of LAYOUTS) {
+    for (const [keys, up] of KEYBOARDS) {
+      const name = `指だけ・スマホ・${direction}・${keys}`
+      await check(`${name}：「コピー」のあと「コピーしました」が出て消え、30回連打しても文も選んだ所も変わらない`, async ({ open }) => {
+        const { screen, pitch } = await begin(open, { vertical, up })
+        const { chosen, word } = await select(screen, pitch)
+        await press(screen, chosen, 2)
+        const gone = await copiedThenGone(screen)
+        assert.deepEqual([gone.start, gone.end], [chosen.start, chosen.end], '選んだ所が変わった')
+        assert.equal(await clipboard(screen), word)
+        // また出し、連打する。「切り取り」や、下の本文を押したことにならない
+        await wait(500)
+        await tap(screen, gone.bandX, gone.bandY)
+        const again = await screen.until((now) => now.toolCount === 5)
+        // 知らせの出ている間（1.2秒）よりも長く続ける
+        for (let i = 0; i < 30; i++) {
+          await tap(screen, again.tool2X, again.tool2Y)
+          await wait(60)
+        }
+        await wait(300)
+        const now = await screen.probe()
+        assert.deepEqual([now.start, now.end], [chosen.start, chosen.end], '連打で、選んだ所が変わった')
+        assert.equal(await screen.text(), SAMPLE)
+        assert.equal(await clipboard(screen), word)
+        // 帯を出し直して、切り取れる
+        await press(screen, await showAgain(screen), 3)
+        assert.equal(await screen.text(), SAMPLE.replace(word, ''))
+        await screen.commit('あ')
+        assert.equal((await screen.text()).length, SAMPLE.length - word.length + 1, '続けて書けない')
+        assert.deepEqual(screen.errors, [])
+      }, PHONE)
+    }
+
+    await check(`指だけ・スマホ・${direction}：写せなかったときは「コピーしました」を出さず、帯を残す。遅れて写せても、選び直した帯を隠さない`, async ({ open }) => {
+      const { screen, pitch } = await begin(open, { vertical })
+      const { chosen } = await select(screen, pitch)
+      await setSpy(screen, { refuse: true })
+      await press(screen, chosen, 2)
+      await wait(300)
+      const now = await screen.probe()
+      assert.deepEqual([now.copied, now.toolCount], [0, 5])
+      // 書き込みの答えを待つ間に、別の所を選ぶ
+      await setSpy(screen, { refuse: false, writeDelay: 1500 })
+      await tap(screen, now.tool2X, now.tool2Y)
+      await screen.press('Control+Home')
+      await hold(screen, after(await screen.probe(), pitch, 6))
+      const other = await screen.until((now) => now.toolCount === 5 && now.start !== chosen.start)
+      await wait(1500)
+      const late = await screen.probe()
+      assert.deepEqual([late.copied, late.toolCount, late.start], [0, 5, other.start])
+      assert.deepEqual(screen.errors, [])
+    }, PHONE)
+
+    await check(`パソコン・${direction}：道具の「コピー」のあと「コピーしました」が出て消え、選び直すと道具が出る`, async ({ open }) => {
+      const screen = await open(`localStorage.setItem('fuminel-direction', '${vertical ? 'vertical' : 'horizontal'}');(${spy})()`)
+      await screen.paste(SAMPLE)
+      await screen.press('Control+Home', ...Array(3).fill(vertical ? 'Shift+ArrowDown' : 'Shift+ArrowRight'))
+      const chosen = await screen.until((now) => now.end > now.start && now.toolCount === 4)
+      await screen.page.mouse.click(chosen.tool2X, chosen.tool2Y)
+      const gone = await copiedThenGone(screen)
+      assert.deepEqual([gone.start, gone.end], [chosen.start, chosen.end])
+      assert.equal(await clipboard(screen), SAMPLE.slice(chosen.start, chosen.end))
+      await screen.press('Shift+ArrowLeft')
+      await screen.until((now) => now.toolCount === 4)
+      // キーでのコピーは、道具を隠さない
+      await screen.press('Control+c')
+      await wait(300)
+      assert.equal((await screen.probe()).toolCount, 4)
+      // 書き込みの答えを待つ間に、同じ所を選び直す。前の答えが来ても、出し直した道具は隠れない
+      const again = async () => {
+        await screen.press('Control+Home', ...Array(3).fill(vertical ? 'Shift+ArrowDown' : 'Shift+ArrowRight'))
+        return screen.until((now) => now.end === chosen.end && now.toolCount === 4)
+      }
+      const same = await again()
+      await setSpy(screen, { writeDelay: 1000 })
+      await screen.page.mouse.click(same.tool2X, same.tool2Y)
+      await again()
+      await wait(1300)
+      const late = await screen.probe()
+      assert.deepEqual([late.copied, late.toolCount], [0, 4], '前のコピーの答えで、選び直した道具が隠れた')
+      assert.equal(await screen.text(), SAMPLE)
+      assert.deepEqual(screen.errors, [])
+    })
+  }
+
+  for (const [direction, vertical] of LAYOUTS) {
+    await check(`指だけ・スマホ・${direction}：短い文の同じ所を続けて押しても、出てきた「切り取り」「貼り付け」を押したことにならない`, async ({ open }) => {
+      // 帯が出る →「すべて選択」→「切り取り」が、どれも押している指の下に来る（#209）
+      const { screen } = await begin(open, { vertical, text: '' })
+      // 長押しで選んで帯が出た直後も、同じ所の押しは受けない
+      let text = 'はじめの犬。'
+      await screen.commit(text)
+      // 「貼り付け」に当たったときも、文が変わって分かるようにする
+      await fill(screen, PASTED)
+      for (const [x, y] of [[202, 136], [60, 110], [300, 110], [350, 200]]) {
+        await hold(screen, [x, y], 700)
+        await screen.until((now) => now.toolCount > 0)
+        for (let i = 0; i < 3; i++) await tap(screen, x, y)
+        await wait(600)
+        assert.equal(await screen.text(), text, `(${x}, ${y}) の長押しのあとすぐ押したら、文が変わった`)
+      }
+      await screen.press('Control+End')
+      let turn = 0
+      for (const [x, y] of [[202, 136], [60, 110], [300, 110], [350, 200]]) {
+        for (const gap of [0, 150]) {
+          // 同じ文を続けて入れると、入らないことがある（#203）
+          const line = `${++turn}番目の猫。`
+          await screen.commit(line)
+          text += line
+          await wait(500) // 前の連打と、続けて押したと数えさせない
+          assert.equal(await screen.text(), text)
+          for (let i = 0; i < 9; i++) {
+            await tap(screen, x, y)
+            await wait(gap)
+          }
+          await wait(300)
+          await screen.settle()
+          assert.equal(await screen.text(), text, `(${x}, ${y}) を ${gap} ミリ秒おきに押したら、文が変わった`)
+          await wait(400)
+          // 終わりを押して、選んだ所と帯を消す
+          await screen.press('Control+End')
+        }
+      }
+      assert.deepEqual(screen.errors, [])
+    }, PHONE)
+  }
 
   await check(`${MISUSE}：「切り取り」「貼り付け」を10回連打しても、1回だけ効き、続けて書ける`, async ({ open }) => {
     const { screen, pitch } = await begin(open, { vertical: true })

@@ -444,6 +444,9 @@ export const checkMisuse = async ({ check, server }) => {
       assert.equal(await screen.text(), SAMPLE, 'コピーで本文が変わった')
       now = await screen.probe()
       assert.deepEqual([now.start, now.end], chosen, 'コピーで選んだ所が変わった')
+      // 「コピーしました」が消えると、道具も消える。選び直すと、また出る
+      await screen.until((now) => now.copied === 0 && now.toolsX === undefined)
+      now = await choose(screen, env)
       // 「傍点」を10回押すと、付けて外してを5回くり返して、外れている。3回なら付いている
       await mash(toolSpot(now, env, 1), 10)
       await calm(screen)

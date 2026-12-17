@@ -246,7 +246,7 @@ impl EditorView {
     /// ドラッグは面の外に出ても続くので、面の上かどうかを問わずに受ける。
     ///
     /// 長押しは、押した所の上に何も重なっていないときだけ受ける。受けないものは、離したときに、上にある
-    /// ものを押したことになる。
+    /// ものを押したことになる。受け始めたら、出した帯が指の下に重なっても、離すまで受ける。
     fn listen(&self, area: Hitbox, window: &mut Window, cx: &mut Context<Self>) {
         let view = cx.entity();
         window.on_mouse_event(move |event: &MouseMoveEvent, phase, window, cx| {
@@ -273,7 +273,14 @@ impl EditorView {
         });
         let view = cx.entity();
         window.on_mouse_event(move |event: &LongPressEvent, phase, window, cx| {
-            if !phase.bubble() || !area.is_hovered_at(event.start_position, window) {
+            if !phase.bubble() {
+                return;
+            }
+            if view.read(cx).holding && event.phase != gpui::TouchPhase::Started {
+                view.update(cx, |view, cx| view.on_long_press(event, window, cx));
+                return;
+            }
+            if !area.is_hovered_at(event.start_position, window) {
                 return;
             }
             if view.read(cx).in_pull(event.start_position) {
@@ -300,7 +307,8 @@ impl Render for EditorView {
                 // 勢いで送られている間、この面の外に置いた指は、止めずにふつうの指として扱う（#189）
                 window.insert_fling_hitbox(&area);
                 view.update(cx, |view, cx| {
-                    let moved = view.fit(bounds, narrow) && view.shows_tools();
+                    let moved = view.fit(bounds, narrow)
+                        && (view.shows_tools() || view.tools.copied.is_some());
                     if moved || view.bar_is_stale() {
                         // 道具の帯とスクロールバーは、前の面で置いてある
                         cx.on_next_frame(window, |_, _, cx| cx.notify());
