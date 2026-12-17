@@ -55,7 +55,7 @@ const server = createServer(async (request, response) => {
     .pipe(response)
 })
 await new Promise((done) => server.listen(0, '127.0.0.1', done))
-const url = `http://localhost:${server.address().port}/?check`
+const url = `http://localhost:${server.address().port}/?check&work=work`
 
 // シミュレーターの版は固定しない（.claude/rules/tests.md の「環境の版」）。入っている中でいちばん新しい正式版の
 // iOS を選ぶ。ベータは、名前か版に beta・RC の印があるか、ビルド番号が小文字で終わる（Apple のベータの付け方）もの
@@ -134,7 +134,7 @@ const state = async () => {
   return driver.execute(() => {
     const events = window.simEvents.splice(0)
     return {
-      text: window.fuminel.text(),
+      text: window.fuminel.text() ?? '',
       active: document.activeElement?.tagName ?? null,
       viewport: Math.round(visualViewport.height),
       inner: innerHeight,
@@ -268,7 +268,7 @@ try {
   const count = (text, letters) => text.toLowerCase().split(letters).length - 1
   const text = async () => {
     await web()
-    return driver.execute(() => window.fuminel.text())
+    return driver.execute(() => window.fuminel.text() ?? '')
   }
   const typeAndRecord = async (send, letters, step) => {
     const before = count(await text(), letters)
