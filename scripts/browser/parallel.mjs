@@ -4,11 +4,11 @@
 // どのプロセスも試験を上から順に見ていき、まだ誰も始めていないものだけを引き受ける（suite.mjs）。
 // 速さを測る試験（`alone`）は、ほかの試験に機械を取られると遅く出るので、ほかが終わってから1件ずつ動かす。
 // --shard を渡すと、自分の台に割り当てた試験だけを動かす。割り当ては、試験を上から見た順に、表（times.json）の時間の
-// 合計がいちばん小さい台へ渡す（balance.mjs、#304）。全部の台を合わせると、どの試験もちょうど1度動く。表が古くても同じ。
+// 合計がいちばん小さい台へ渡し、台の中で動かす順に進めたときの終わる時間がそろうよう、入れ替える（balance.mjs、#304）。全部の台を合わせると、どの試験もちょうど1度動く。表が古くても同じ。
 import { fork } from 'node:child_process'
 import { availableParallelism } from 'node:os'
 import { SINGLE, env } from './env/index.mjs'
-import { assignAll, fallbackOwner, loadTimes } from './balance.mjs'
+import { assignAll, fallbackOwner, loadTimes, WORKERS } from './balance.mjs'
 import { report, summarize } from './suite.mjs'
 
 const args = process.argv.slice(2)
@@ -27,8 +27,8 @@ const waiting = new Map(files.map((file) => [file, new Set()]))
 const results = []
 
 /**
- * 先に、全部の試験の名前を、試験のファイルから集める（`CHECK_LIST`。試験は動かさない）。それを時間の長い順に、いちばん空いている
- * 台へ渡す（balance.mjs）。集められなかったら、名前から決めた台に渡す。どちらでも、どの試験もちょうど1つの台が持つ。
+ * 先に、全部の試験の名前を、試験のファイルから集める（`CHECK_LIST`。試験は動かさない）。それを、台の終わる時間がそろうように台へ
+ * 分ける（balance.mjs）。集められなかったら、名前から決めた台に渡す。どちらでも、どの試験もちょうど1つの台が持つ。
  */
 const listed = new Map(files.map((file) => [file, []]))
 await Promise.all(
@@ -45,7 +45,7 @@ const keys = files.flatMap((file) => listed.get(file).map((name) => `${file}\0${
 const planned = new Map()
 const times = loadTimes(env.name)
 const timesByKey = new Map(keys.map((key) => [key, times.get(key.split('\0')[1])]).filter(([, time]) => time !== undefined))
-assignAll(keys, shards, timesByKey).forEach((owner, index) => planned.set(keys[index], owner))
+assignAll(keys, shards, timesByKey, SINGLE.includes(env.name) ? 1 : WORKERS).forEach((owner, index) => planned.set(keys[index], owner))
 const owner = (file, name) => planned.get(`${file}\0${name}`) ?? fallbackOwner(name, shards)
 
 /** `alone` なら、あとに回した試験だけを引き受ける。 */

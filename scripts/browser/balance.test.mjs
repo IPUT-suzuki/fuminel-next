@@ -4,7 +4,7 @@ import { mkdtempSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
-import { assignAll, estimate, fallbackOwner, loads, loadTimes, meanTime, shardCount } from './balance.mjs'
+import { assignAll, estimate, fallbackOwner, loads, loadTimes, meanTime, shardCount, wallTime } from './balance.mjs'
 import { merge, parseLog } from './times.mjs'
 
 const names = Array.from({ length: 50 }, (_, i) => `試験${i}`)
@@ -40,15 +40,30 @@ test('1台だけなら、全部その台', () => {
   assert.deepEqual(new Set(exactlyOnce(names, 1, new Map())), new Set([1]))
 })
 
-test('時間の合計が、どの台もほぼ同じになる（長い試験があっても）', () => {
+test('1つずつ動かす環境では、時間の合計が、どの台もほぼ同じになる', () => {
   // 時間の長さがばらばらな試験を、でたらめな順で見る（決まった種）
   let seed = 7
   const rand = () => (seed = (seed * 48271) % 2147483647) / 2147483647
-  const list = Array.from({ length: 300 }, (_, i) => `試験${i}`)
+  const list = Array.from({ length: 120 }, (_, i) => `試験${i}`)
   const times = new Map(list.map((name) => [name, Math.round((rand() ** 3 * 60 + 1) * 10) / 10]))
   times.set('試験0', 87)
-  const load = loads(list, 8, times)
-  assert.ok(Math.max(...load) - Math.min(...load) <= 5, `${load}`)
+  const load = loads(list, 8, times, 1)
+  assert.ok(Math.max(...load) - Math.min(...load) <= 3, `${load}`)
+})
+
+test('台の中で並べて動かすとき、終わりに長い試験があっても、いちばん遅い台は、長い試験1つぶん＋少し', () => {
+  // 後ろに長い試験が4つ。前に短い試験がたくさん。台の中では5つずつ並べて動くので、長い試験は同じ台でも並んで動ける
+  const list = [...Array.from({ length: 80 }, (_, i) => `短${i}`), '長1', '長2', '長3', '長4']
+  const times = new Map(list.map((name) => [name, name.startsWith('長') ? 60 : 3]))
+  const load = loads(list, 4, times)
+  assert.ok(Math.max(...load) <= 75, `${load}`)
+  exactlyOnce(list, 4, times)
+})
+
+test('台の中の終わる時間は、動かす順に、空いたプロセスから取った結果', () => {
+  assert.equal(wallTime([10, 10, 10, 10], 2), 20)
+  assert.equal(wallTime([1, 1, 1, 30], 3), 31)
+  assert.equal(wallTime([], 5), 0)
 })
 
 test('一覧に無い試験の台は、名前だけで決まり、範囲の中', () => {
