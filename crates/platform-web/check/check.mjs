@@ -290,13 +290,15 @@ await check('前のタブが答えなければ、奪わずに知らせ、前の�
   await takeOver(reader)
   // 止まっていれば、印が古くなる。ならなければ、止める処理が効いていない（落ちたときの手がかり）
   let stopped = 0
+  const series = []
   const watched = Date.now()
   while (Date.now() - watched < 3000 && stopped < 1000) {
     stopped = await age()
+    series.push(`${Date.now() - watched}:${stopped}`)
     await reader.waitForTimeout(100)
   }
   await until(reader, 'read-only').catch(async (error) => {
-    throw new Error(`${error.message}：${JSON.stringify(await state(reader))}、前のタブの印の古さ 頼んで ${Date.now() - watched}ms 後に ${stopped}ms`)
+    throw new Error(`${error.message}：${JSON.stringify(await state(reader))}、前のタブの印の古さ 頼んで ${Date.now() - watched}ms 後に ${stopped}ms（経過:古さ ${series.slice(0, 12).join(' ')}）`)
   })
   assert.equal((await state(reader)).problem, 'TakeOver(NoAnswer)')
   await stuck.end

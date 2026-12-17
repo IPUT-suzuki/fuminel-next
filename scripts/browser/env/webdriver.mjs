@@ -434,6 +434,12 @@ class Page {
         await wait(100)
         continue
       }
+      // ページが移った直後は、台本が答えを返さないことがある。次の区切りでやり直す
+      if (!found) {
+        if (Date.now() >= end) throw new Error(`Timeout ${timeout}ms exceeded.`)
+        await wait(100)
+        continue
+      }
       if (!found.late) return { jsonValue: async () => found.value }
       if (Date.now() >= end) throw new Error(`Timeout ${timeout}ms exceeded.`)
     }
