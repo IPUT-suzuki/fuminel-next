@@ -26,6 +26,9 @@ const SAMPLE = `　吾輩は猫である。名前はまだ無い。
 「え、12月25日!?　それは本当ですか」
 　彼は Rust と gpui で書かれたエディタを、ゆっくりと開いた。「速い……」——そう呟いた。`
 
+/** 候補の位置が、Safari で 1px 以上ずれる（#280）。落ち方まで同じときだけ、既知の失敗として数える。 */
+const SHIFT = { safari: { issue: '#280', like: /・[^：\n]+：-?[\d.]+ -?[\d.]+/ } }
+
 /**
  * 試験ごとに、何も保存していないブラウザで開く。`start` に `launch` を渡すと、閉じて開き直せる。
  *
@@ -33,7 +36,7 @@ const SAMPLE = `　吾輩は猫である。名前はまだ無い。
  * スマホの画面のまね、拡大率、速さの上限は、渡した値から決める。`needs` は、ブラウザの `options` には渡さない。
  */
 const check = (name, run, given, start = borrow, alone = false) => {
-  const { needs: written = [], ...rest } = given && typeof given === 'object' ? given : {}
+  const { needs: written = [], known, ...rest } = given && typeof given === 'object' ? given : {}
   const options = given && typeof given === 'object' ? rest : given
   const needs = [...written]
   if (options?.hasTouch || options?.isMobile) needs.push('phone')
@@ -55,7 +58,7 @@ const check = (name, run, given, start = borrow, alone = false) => {
     } finally {
       await browser.close()
     }
-  }, { alone, needs })
+  }, { alone, needs, known })
 }
 /** 速さの上限を見る試験。ほかの試験と同時に動かさない（suite.mjs）。 */
 const checkSpeed = (name, run, options) => check(name, run, options, borrow, true)
@@ -167,7 +170,7 @@ for (const [name, init] of [['縦書き'], ['横書き', horizontal]]) {
       await screen.settle()
       await follow(screen, ['へ', 'へん', 'へんか', 'へんかの', 'へんかのま', 'へんかのまど'], steps)
     }
-  })
+  }, { known: SHIFT })
 
   // 入力欄の中で字詰めが効くと、直前の字と変換の1文字目の組み合わせで位置がずれる
   await check(`${name}：変換の候補を出す位置が、直前の字との字詰めでずれない`, async ({ open }) => {
@@ -181,7 +184,7 @@ for (const [name, init] of [['縦書き'], ['横書き', horizontal]]) {
         most = Math.max(most, await follow(screen, words, before))
     }
     return `書く向きのずれは最大 ${most.toFixed(2)}px`
-  })
+  }, { known: SHIFT })
 }
 
 for (const scale of [1, 1.25, 1.5, 2]) {

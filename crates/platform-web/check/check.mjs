@@ -39,7 +39,7 @@ let context = await launch(place.path, args)
 
 let works = 0
 /** `needs` は、環境が持たなければ対象外にする機能（scripts/browser/env/index.mjs の `OUT`）。 */
-const check = (name, run, needs = []) =>
+const check = (name, run, needs = [], known) =>
   suite.check(
     name,
     async () => {
@@ -50,7 +50,7 @@ const check = (name, run, needs = []) =>
         for (const page of context.pages().slice(1)) await page.close()
       }
     },
-    { needs },
+    { needs, known },
   )
 const chromium = (name, run, needs) => engine === 'chromium' && check(name, run, needs)
 
@@ -144,7 +144,7 @@ await check('打った直後に、閉じる・移る・再読み込みしても�
       await again.close()
     }
   }
-})
+}, [], { safari: { issue: '#279', like: /\]: close\n[^]*'前' !== '前直後'/ } })
 
 await check('同時に5つのタブで開いても、書けるのは1つだけ', async (work) => {
   const first = await open(context, url, { work })
