@@ -9,6 +9,7 @@
 // `shards`  ブラウザの試験を分ける台の番号。試験が増えたら、台数も増える
 import { execFileSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
+import { loadTimes, shardCount } from './browser/balance.mjs'
 import { AREAS, decideAreas, listTests, otherEnvAreas, selectedTests } from './browser/areas.mjs'
 
 /** crate と、その crate が使うこのリポジトリの crate。あとから依存を足しても、ここは直さなくてよい。 */
@@ -61,15 +62,17 @@ console.log(`areas=${areas ? AREAS.filter((area) => areas.has(area)).join(' ') :
 const other = otherEnvAreas(areas, full)
 console.log(`other_areas=${browser.length ? (other ? AREAS.filter((area) => other.has(area)).join(' ') : 'all') : ''}`)
 
-/** 1台に任せる `check(` の数。この数で、1台あたり2分半ほど（2026-12-16）。 */
-const PER_SHARD = 30
+/** 1台に任せる時間（秒）の目安。台の数は、選ばれた試験の見積もりの合計（scripts/browser/times.json）をこれで割る（#304）。 */
+const TARGET_SECONDS = 150
 /** GitHub で同時に動かせる台数（20）を、ほかの PR と分け合う。 */
 const MOST_SHARDS = 10
-const count = browser.reduce((sum, { crate }) => sum + selectedTests(tests[crate], areas).length, 0)
-const shards = Math.min(MOST_SHARDS, Math.max(1, Math.ceil(count / PER_SHARD)))
+const chromium = loadTimes('chromium')
+const selectedOf = (areas) => browser.flatMap(({ crate }) => selectedTests(tests[crate], areas))
+const shards = shardCount(selectedOf(areas), chromium, TARGET_SECONDS, MOST_SHARDS)
 console.log(`shards=${JSON.stringify(Array.from({ length: shards }, (_, i) => i + 1))}`)
 /** macOS のランナーは、同時に動かせるのが5台まで（リポジトリが公開の間）。ほかの PR と分け合う。 */
 const MOST_SAFARI_SHARDS = 4
-const otherCount = browser.reduce((sum, { crate }) => sum + selectedTests(tests[crate], other).length, 0)
-const safari = Math.min(MOST_SAFARI_SHARDS, Math.max(1, Math.ceil(otherCount / 60)))
+/** Safari は遅く、1台に1つずつ動かすので、目安の秒を長くする（これまでの1台60件ぶんに近い）。 */
+const SAFARI_TARGET_SECONDS = 420
+const safari = shardCount(selectedOf(other), loadTimes('safari'), SAFARI_TARGET_SECONDS, MOST_SAFARI_SHARDS)
 console.log(`safari_shards=${JSON.stringify(Array.from({ length: safari }, (_, i) => i + 1))}`)

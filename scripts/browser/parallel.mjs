@@ -3,10 +3,12 @@
 //
 // どのプロセスも試験を上から順に見ていき、まだ誰も始めていないものだけを引き受ける（suite.mjs）。
 // 速さを測る試験（`alone`）は、ほかの試験に機械を取られると遅く出るので、ほかが終わってから1件ずつ動かす。
-// --shard を渡すと、上から数えて自分の番の試験だけを動かす。全部の台を合わせると、どの試験もちょうど1度動く。
+// --shard を渡すと、自分の台に割り当てた試験だけを動かす。割り当ては、試験を上から見た順に、表（times.json）の時間の
+// 合計がいちばん小さい台へ渡す（balance.mjs、#304）。全部の台を合わせると、どの試験もちょうど1度動く。表が古くても同じ。
 import { fork } from 'node:child_process'
 import { availableParallelism } from 'node:os'
 import { SINGLE, env } from './env/index.mjs'
+import { assignAll, fallbackOwner, loadTimes } from './balance.mjs'
 import { report, summarize } from './suite.mjs'
 
 const args = process.argv.slice(2)
@@ -18,11 +20,33 @@ const limit = process.env.CI ? Infinity : Math.max(1, Math.floor(availableParall
 const count = SINGLE.includes(env.name) ? 1 : Math.min(Number(wanted), limit)
 const facts = {}
 const began = Date.now()
-/** 見た試験と、それが全体の何番目か。どのプロセスも上から順に見るので、番号はどの台でも同じになる。 */
+/** 見た試験。 */
 const seen = new Map(files.map((file) => [file, new Set()]))
 /** あとで1件ずつ動かす試験。 */
 const waiting = new Map(files.map((file) => [file, new Set()]))
 const results = []
+
+/**
+ * 先に、全部の試験の名前を、試験のファイルから集める（`CHECK_LIST`。試験は動かさない）。それを時間の長い順に、いちばん空いている
+ * 台へ渡す（balance.mjs）。集められなかったら、名前から決めた台に渡す。どちらでも、どの試験もちょうど1つの台が持つ。
+ */
+const listed = new Map(files.map((file) => [file, []]))
+await Promise.all(
+  files.map(
+    (file) =>
+      shards === 1 ? undefined : new Promise((done) => {
+        const child = fork(file, { env: { ...process.env, CHECK_LIST: '1' }, stdio: ['ignore', 'ignore', 'inherit', 'ipc'] })
+        child.on('message', ({ listed: name }) => name && listed.get(file).push(name))
+        child.on('close', done)
+      }),
+  ),
+)
+const keys = files.flatMap((file) => listed.get(file).map((name) => `${file}\0${name}`))
+const planned = new Map()
+const times = loadTimes(env.name)
+const timesByKey = new Map(keys.map((key) => [key, times.get(key.split('\0')[1])]).filter(([, time]) => time !== undefined))
+assignAll(keys, shards, timesByKey).forEach((owner, index) => planned.set(keys[index], owner))
+const owner = (file, name) => planned.get(`${file}\0${name}`) ?? fallbackOwner(name, shards)
 
 /** `alone` なら、あとに回した試験だけを引き受ける。 */
 const run = (file, alone = false) =>
@@ -37,7 +61,7 @@ const run = (file, alone = false) =>
       }
       if (!claim) return
       const names = seen.get(file)
-      const mine = !alone && !names.has(claim) && names.size % shards === shard - 1
+      const mine = !alone && !names.has(claim) && owner(file, claim) === shard
       names.add(claim)
       if (mine && speed) waiting.get(file).add(claim)
       const yours = alone ? waiting.get(file).delete(claim) : mine && !speed
@@ -79,5 +103,5 @@ console.log(`${took}秒`)
 const slowest = results.filter(({ time }) => time).sort((a, b) => b.time - a.time).slice(0, 5)
 console.log(`時間のかかった試験\n${slowest.map(({ name, time }) => `　${time}秒　${name}`).join('\n')}`)
 // GitHub では、PR の画面に注意として出る
-if (process.env.CI && took > 300) console.log(`::warning::ブラウザの試験が${took}秒かかった。scripts/changed.mjs の PER_SHARD を減らすか、上の遅い試験を短くする`)
+if (process.env.CI && took > 300) console.log(`::warning::ブラウザの試験が${took}秒かかった。scripts/changed.mjs の TARGET_SECONDS を減らすか、上の遅い試験を短くする。表が古ければ scripts/browser/times.mjs で作り直す`)
 process.exit(results.every(({ ok }) => ok) ? 0 : 1)
