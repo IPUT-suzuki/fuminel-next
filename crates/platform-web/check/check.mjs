@@ -273,8 +273,9 @@ const freeze = async (page, ms) => {
     const { port1, port2 } = new MessageChannel()
     port1.onmessage = () => {
       port1.close()
-      const start = performance.now()
-      while (performance.now() - start < ms);
+      // Safari では、performance.now() を使った待ちが止めてくれなかったので、時刻で待つ（診断：diag-safari.mjs）
+      const end = Date.now() + ms
+      while (Date.now() < end);
     }
     port2.postMessage(0)
   }, ms)

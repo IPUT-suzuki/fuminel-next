@@ -1084,7 +1084,7 @@ await check('編集を渡す途中で変換を終えても、取り消しても�
   await first.commit('た')
   assert.equal(await first.text(), '前愛をけた')
   assert.deepEqual(first.errors, [])
-})
+}, { needs: ['realIme'] })
 
 await check('編集を渡す途中で打った文字が、打った順に入る', async ({ context, open }) => {
   const { first, back } = await handing(context, open, { time: 1200, fail: true }, (first) => first.commit('の'))

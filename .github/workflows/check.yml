@@ -223,6 +223,14 @@ jobs:
           # dev への PR は、入力・保存・組版のうち変えた領域だけ。main への PR、定期の確認は、全部（scripts/changed.mjs の other_areas）
           CHECK_AREAS: ${{ needs.changes.outputs.other_areas }}
         run: CHECK_ENV=safari ./scripts/browser/run.sh --test --shard=${{ matrix.shard }}/${{ strategy.job-total }} ${{ needs.changes.outputs.browser }}
+      # session が途中で終わる失敗の手がかり（クラッシュの記録と、システムの記録）。落ちたときだけ
+      - name: Safari が落ちた記録
+        if: failure()
+        continue-on-error: true
+        run: |
+          find ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports -type f -mmin -90 2>/dev/null | head -20
+          for f in $(find ~/Library/Logs/DiagnosticReports -type f \( -name 'Safari*' -o -name 'com.apple.WebKit*' -o -name 'safaridriver*' \) -mmin -90 2>/dev/null | head -3); do echo "== $f"; head -40 "$f"; done
+          log show --last 80m --style compact --predicate 'process == "safaridriver" OR process == "Safari"' 2>/dev/null | grep -iE 'terminat|crash|exit|invalid session|quit' | head -40 || true
       - name: Safari を片付ける
         if: always()
         run: |
