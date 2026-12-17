@@ -13,8 +13,8 @@ function compose(text) {
   const input = (type, init) =>
     field.dispatchEvent(new InputEvent(type, { bubbles: true, cancelable: type === 'beforeinput', composed: true, ...init }))
   const composition = (type, data) => field.dispatchEvent(new CompositionEvent(type, { bubbles: true, composed: true, data }))
-  // 別の入力欄に替わっていたり、入力欄から焦点が外れていたら、前の変換は終わっている（ブラウザは、外れたときにその字で確定する）
-  if (state.composing && (state.field !== field || document.activeElement !== field)) state.composing = false
+  // 別の入力欄に替わっていたら、前の変換は終わっている
+  if (state.composing && state.field !== field) state.composing = false
   if (!state.composing) {
     state.composing = true
     state.field = field
@@ -22,16 +22,6 @@ function compose(text) {
     state.start = field.selectionStart
     state.end = field.selectionEnd
     composition('compositionstart', '')
-    // ブラウザは、変換の途中に入力欄が外れると、その字で確定して変換を終える
-    field.addEventListener(
-      'blur',
-      () => {
-        if (!state.composing || state.field !== field) return
-        state.composing = false
-        field.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, composed: true, data: state.text }))
-      },
-      { once: true },
-    )
   }
   if (text === '') {
     // 取り消す：途中の文字を消して、変換を終える
@@ -59,7 +49,7 @@ function commit(text) {
   const state = (window.__ime ??= { composing: false, start: 0, end: 0 })
   const input = (type, init) =>
     field.dispatchEvent(new InputEvent(type, { bubbles: true, cancelable: type === 'beforeinput', composed: true, ...init }))
-  if (state.composing && (state.field !== field || document.activeElement !== field)) state.composing = false
+  if (state.composing && state.field !== field) state.composing = false
   if (state.composing) {
     input('beforeinput', { data: text, inputType: 'insertFromComposition', isComposing: true })
     field.setRangeText(text, state.start, state.end, 'end')

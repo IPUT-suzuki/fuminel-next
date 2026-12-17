@@ -847,7 +847,8 @@ await check('保存できていない間だけ、閉じる前に確かめる', a
 await check('データを消さないようブラウザに頼むのは、書いて保存が済んでから1度だけ', async ({ open }) => {
   const screen = await open(() => {
     window.persisted = 0
-    navigator.storage.persist = async () => ++window.persisted > 0
+    // Safari は、`navigator.storage` に代入しても効かない（取るたびに別のものが返る）。持ち主の側を替える
+    StorageManager.prototype.persist = async () => ++window.persisted > 0
   })
   const times = () => screen.page.evaluate(() => window.persisted)
   await screen.saved()

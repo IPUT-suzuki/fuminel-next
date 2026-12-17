@@ -13,6 +13,7 @@ import { join } from 'node:path'
 import { createServer } from 'node:http'
 import { createServer as net } from 'node:net'
 import { Driver } from './driver.mjs'
+import { decode } from './png.mjs'
 
 const out = []
 const say = (title, value) => {
@@ -136,6 +137,46 @@ try {
     say('ホイールを 300 回す', `scrollY ${await run('return scrollY')}`)
   } catch (error) {
     say('ホイールを 300 回す', `失敗：${error.message.split('\n')[0]}`)
+  }
+
+  // --- 画面の写真：キャンバスの中身が写るか ---
+  // アプリは canvas に描く。2D と WebGL と WebGPU の絵が、WebDriver の写真に写るかを、色の数で見る
+  try {
+    await run(`
+      document.body.insertAdjacentHTML('beforeend', '<canvas id="c2" width="100" height="40" style="position:fixed;left:0;top:0"></canvas><canvas id="cg" width="100" height="40" style="position:fixed;left:120px;top:0"></canvas>')
+      const two = document.getElementById('c2').getContext('2d')
+      two.fillStyle = '#d00'; two.fillRect(0, 0, 100, 40)
+      const gl = document.getElementById('cg').getContext('webgl2')
+      if (gl) { gl.clearColor(0, 0.6, 0, 1); gl.clear(gl.COLOR_BUFFER_BIT) }
+      window.hasGl = !!gl
+    `)
+    await wait(300)
+    const png = Buffer.from(await driver.session('GET', '/screenshot'), 'base64')
+    const { width, height, data } = decode(png)
+    const at = (x, y) => [...data.subarray((y * width + x) * 4, (y * width + x) * 4 + 3)].join(',')
+    const scale = width / (await run('return innerWidth'))
+    say('写真に canvas が写るか', `写真 ${width}x${height}（画面の ${scale} 倍）、2D の中 ${at(Math.round(20 * scale), Math.round(20 * scale))}、WebGL の中 ${at(Math.round(140 * scale), Math.round(20 * scale))}（WebGL ${await run('return window.hasGl')}）、WebGPU ${await run('return typeof navigator.gpu')}`)
+  } catch (error) {
+    say('写真に canvas が写るか', `失敗：${error.message}`)
+  }
+
+  // --- 窓をまたぐ止まり方 ---
+  // 1つの窓の処理を止めている間、同じ所を開いた別の窓の命令が通るか（別々の処理で動いているか）
+  try {
+    const first = await driver.session('GET', '/window')
+    const { handle: second } = await driver.session('POST', '/window/new', { type: 'window' })
+    await driver.session('POST', '/window', { handle: second })
+    await driver.session('POST', '/url', { url })
+    await driver.session('POST', '/window', { handle: first })
+    await run('setTimeout(() => { const end = performance.now() + 4000; while (performance.now() < end); }, 0); return 1')
+    await driver.session('POST', '/window', { handle: second })
+    const start = Date.now()
+    await run('return performance.now()')
+    say('止めた窓のほかの窓へ命令が通るまで', `${Date.now() - start}ms（4000ms 近くなら、同じ処理で動いている）`)
+    await driver.session('DELETE', '/window')
+    await driver.session('POST', '/window', { handle: first })
+  } catch (error) {
+    say('止めた窓のほかの窓へ命令が通るまで', `失敗：${error.message}`)
   }
 
   // --- 本物の日本語入力 ---

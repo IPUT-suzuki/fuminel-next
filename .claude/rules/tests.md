@@ -56,7 +56,13 @@ issue の設計に、変える操作ごとの行と、次の4列の表を書く�
 
 - Chromium だけの機能（CDP の変換のまねなど）に頼る試験は、ほかの環境で同じことを確かめる方法を添えるか、`対象外：<理由>` と書く
 - 環境は `CHECK_ENV`（`chromium`・`android`・`safari`・`iphone`・`ipad`。付けなければ `chromium`）で選ぶ。環境ごとの動かし方（起動、変換、文字、指）は `scripts/browser/env/` にあり、試験の本文は `Screen`（`compose`・`commit`・`touch`）だけを使う。`Screen.open` に渡す開く前の台本は、試験のサーバーが `index.html` に差し込む（`addInitScript` を使わない）。Safari とシミュレーターは同時に1つの session しか持てないので、同時に動かす数が1になる
-- Chromium だけの機能に頼る試験は、`check` の `needs` に、要る機能の名前を書く（`scripts/browser/env/index.mjs` の `OUT` にある `cdp`・`touch`・`phone`・`clearCache`・`trace`・`crash`・`quota`・`scale`・`shiftKeys`・`speed`・`throttle`）。環境が持たなければ、黙って飛ばさず、`対象外：<理由>` の結果になり、要約に数が出る。理由の文は `OUT` に1か所だけ書く。スマホの画面のまね、拡大率、速さの上限は、渡した値から自動で決まる
+- Chromium だけの機能に頼る試験は、`check` の `needs` に、要る機能の名前を書く（`scripts/browser/env/index.mjs` の `OUT` にある `cdp`・`touch`・`phone`・`clearCache`・`trace`・`crash`・`quota`・`scale`・`shiftKeys`・`speed`・`throttle`・`outside`・`plainCtrlClick`）。環境が持たなければ、黙って飛ばさず、`対象外：<理由>` の結果になり、要約に数が出る。理由の文は `OUT` に1か所だけ書く。スマホの画面のまね、拡大率、速さの上限は、渡した値から自動で決まる
+- Safari（`CHECK_ENV=safari`）は、`safaridriver` に W3C WebDriver で直接つなぐ（`scripts/browser/env/webdriver.mjs`）。Chromium と違う点：
+  - 変換と文字は、CDP が無いので、ページの中で composition と input の出来事を作って送る（合成。`synthetic.mjs`）。ブラウザの変換の仕組みは通らないので、要約に「変換と文字：合成」と出る。変換の途中で焦点が外れる・押すと、その字で確定して終わる
+  - クリップボードはページの中の試験用のもの（`navigator.clipboard` の代わり）。`Control+V` は貼り付けの出来事に置き換える。本物のクリップボードとの受け渡しは Chromium で見る
+  - ページのエラー・`console.error`・移り変わり・書き出しは、頭に差し込む `collect.js` が貯め、操作のたびに受け取る。Shift を押しながらの特別なキーは、`key` が古い Mac の字になるので、`keyCode` から直してアプリに渡す
+  - session は1つで、命令は同時に1つしか動かない。2つ目以降のタブは別の窓で開き、命令は1つずつ順に動かす。前のタブを止めて別のタブを動かす試験は、止める処理を先に返す
+  - 画面の写真の比べ方は、ページの中の canvas ではなく Node で行う（`crates/web/check/picture.mjs`）。GPU の無い macOS の機械で、canvas の読み出しが落ちるため
 - 結果の要約（仕事の要約 `$GITHUB_STEP_SUMMARY`）には、環境、ランナーの像、OS、ブラウザの版と、成功・失敗・対象外の数が出る
 - 試験やシミュレーターで決めきれないこと（実機でしか出ない入力や速さ）は、オーナー確認待ちの issue で実機の確認を頼む。オーナーの手元にあるのは iPhone と古い Android で、Mac と iPad は無い
 

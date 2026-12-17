@@ -34,21 +34,20 @@ function collect() {
     }
   }
 
-  // 合成した変換（synthetic.mjs）が終わる場面。ブラウザは、変換の途中で入力欄の焦点が外れたり、どこかを押したりすると、
-  // そのときの字で確定して変換を終える。窓に焦点が無いと blur の出来事は起きないので、アプリが呼ぶ `blur()` と、押した出来事で終わらせる
-  const finish = (field) => {
-    const ime = window.__ime
-    if (!ime?.composing || (field && ime.field !== field)) return
-    ime.composing = false
-    ime.field.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, composed: true, data: ime.text ?? '' }))
-  }
-  const blur = HTMLElement.prototype.blur
-  HTMLElement.prototype.blur = function (...args) {
-    finish(this)
-    return blur.apply(this, args)
-  }
-  // 押した処理がすんでから終える（アプリが先に変換の字を確定していれば、二重に入らない）
-  addEventListener('pointerdown', () => setTimeout(() => finish(), 0), true)
+  // 合成した変換（synthetic.mjs）が終わる場面。ブラウザは、変換の途中でどこかを押すと、そのときの字で確定して変換を終える。
+  // 押した処理がすんでから終える（アプリが先に変換の字を確定していれば、二重に入らない）。
+  // 焦点が外れたときは終えない：アプリは、渡す途中などで自分で入力欄の焦点を外すが、Chromium の変換は、そのあとも続く
+  addEventListener(
+    'pointerdown',
+    () =>
+      setTimeout(() => {
+        const ime = window.__ime
+        if (!ime?.composing) return
+        ime.composing = false
+        ime.field.dispatchEvent(new CompositionEvent('compositionend', { bubbles: true, composed: true, data: ime.text ?? '' }))
+      }, 0),
+    true,
+  )
 
   // --- ページの移り変わり（`framenavigated`） ---
   // 前のページが知らせる前に次のページへ移ることがあるので、sessionStorage に貯めて、次のページが読めるようにする

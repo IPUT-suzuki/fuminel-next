@@ -159,7 +159,12 @@ await check('同時に5つのタブで開いても、書けるのは1つだけ',
     const typed = await Promise.all(pages.map((page) => tryType(page, '足')))
     assert.equal(typed.filter(Boolean).length, 1, `読むだけのタブは書けない：${JSON.stringify({ round, access, typed })}`)
     const shown = await Promise.all(pages.map(text))
-    assert.equal(shown.filter((text) => text === '始め' + '足'.repeat(round)).length, 4)
+    // 読むだけのタブは、書いたタブが保存するまで、前の文のまま。保存は0.5秒後で、遅い環境（WebDriver）では、読む前に保存が済むことがある。
+    // そのときは、書いたタブの文と同じになる。どちらでもない文（途中までの文など）は無い
+    const before = '始め' + '足'.repeat(round)
+    const after = before + '足'
+    assert.ok(shown.every((text) => text === before || text === after), `読むだけのタブの文が、前でも後でもない：${JSON.stringify(shown)}`)
+    assert.equal(shown[typed.indexOf(true)], after, '書いたタブに、打った文が出ていない')
     await saved(pages[typed.indexOf(true)])
     await Promise.all(pages.map((page) => page.close()))
   }

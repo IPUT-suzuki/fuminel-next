@@ -98,6 +98,9 @@ const run = async (driver, body, arg) => {
 
 // --- ページ ---
 
+/** `keep` が数える、残した写真の数。 */
+const shots = {}
+
 class Page {
   constructor(context, handle) {
     this.context = context
@@ -520,6 +523,7 @@ class Page {
     return this.act(async () => {
       const base64 = await this.driver.session('GET', '/screenshot')
       let bytes = Buffer.from(base64, 'base64')
+      await this.keep(bytes, clip)
       if (clip) {
         const { crop } = await import('./png.mjs')
         const inner = await this.driver.session('POST', '/execute/sync', { script: 'return [innerWidth, innerHeight]', args: [] })
@@ -528,6 +532,17 @@ class Page {
       if (path) await (await import('node:fs/promises')).writeFile(path, bytes)
       return bytes
     })
+  }
+
+  /** `CHECK_SHOTS` があれば、撮った写真を（切り取る前のまま）そこへ残す。落ちた試験で、何が写っていたかを見るため。 */
+  async keep(bytes, clip) {
+    const folder = process.env.CHECK_SHOTS
+    if (!folder || (shots.count ??= 0) >= 150) return
+    const { mkdir, writeFile, appendFile } = await import('node:fs/promises')
+    const name = `${String(++shots.count).padStart(3, '0')}.png`
+    await mkdir(folder, { recursive: true })
+    await writeFile(`${folder}/${name}`, bytes)
+    await appendFile(`${folder}/index.log`, `${name} ${new Date().toISOString()} clip=${JSON.stringify(clip)} 窓=${JSON.stringify(this.size)}\n`)
   }
 
   bringToFront() {

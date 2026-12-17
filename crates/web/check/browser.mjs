@@ -84,13 +84,25 @@ export const serve = async () => {
       response.writeHead(200, { 'content-type': 'text/javascript', 'cache-control': 'no-store' })
       return response.end(inits.get(Number(script[1])) ?? '')
     }
-    state.raw.push(name)
-    state.asked.push(name.replace(inVersion, ''))
     const headers = {
       'content-type': types[extname(name)] ?? 'application/octet-stream',
       'content-security-policy': policy,
       'cache-control': checked,
     }
+    // 裏の処理を、壊れたまねをするものに替える（`faulty`）。Playwright は `route` で替えるが、WebDriver の環境には無い。
+    // 代わりに、ここで替えて返す。あとから壊す試験もあるので、ブラウザの控えに残さず、毎回ここへ頼ませる。
+    // 控えを使わない分、頼みの記録（`raw`・`asked`）にも入れない（Chromium では、控えがあれば頼まれないため）
+    if (WORKER.test(name) && env.webdriver) {
+      return readFile(join(state.root, name), 'utf8').then(
+        (text) => {
+          response.writeHead(200, { ...headers, 'content-type': 'text/javascript', 'cache-control': 'no-store' })
+          response.end(faults.worker === undefined ? text : brokenWorker(faults.worker))
+        },
+        () => response.writeHead(404).end(),
+      )
+    }
+    state.raw.push(name)
+    state.asked.push(name.replace(inVersion, ''))
     const send = () =>
       createReadStream(join(state.root, name))
         .on('open', () => {
@@ -99,14 +111,6 @@ export const serve = async () => {
         })
         .on('error', () => response.writeHead(404).end())
         .pipe(response)
-    // 裏の処理を、壊れたまねをするものに替える（`faulty`）。WebDriver の環境は、ブラウザのキャッシュを通さず、毎回ここへ頼ませる
-    if (WORKER.test(name) && env.webdriver && faults.worker !== undefined) {
-      response.writeHead(200, { ...headers, 'content-type': 'text/javascript', 'cache-control': 'no-store' })
-      return readFile(join(state.root, name), 'utf8').then(
-        () => response.end(brokenWorker(faults.worker)),
-        () => response.writeHead(404).end(),
-      )
-    }
     const answer = state.answer(name)
     if (name === 'index.html' && answer === undefined) {
       // 台本を読む道具を頭に差し込んで返す

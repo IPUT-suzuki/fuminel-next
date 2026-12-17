@@ -1,8 +1,10 @@
 // 変わったファイルから、CI で回すものを決める。GitHub Actions の出力の形で書き出す。
 // 使い方：node scripts/changed.mjs <前の commit> <後の commit>
+//         node scripts/changed.mjs --all   （main への PR と、夜の確認。変わった場所に関わらず、全部を回す）
 //
 // `code`    文書のほかに変わったものがあれば true
 // `browser` 回すブラウザの試験。無ければ空
+// `safari`  本物の Safari（macOS）を回すか。dev への PR では、画面・入力・保存の場所が変わったときだけ true（#239 のオーナーの決定）
 // `shards`  ブラウザの試験を分ける台の番号。試験が増えたら、台数も増える
 // `safari_shards`  本物の Safari（macOS）の台の番号。Safari は1台に1つの session しか持てず、1件が遅いので、台数で分ける
 import { execFileSync } from 'node:child_process'
@@ -32,12 +34,18 @@ const concerns = ({ crate, crates }, file) => {
   return crates.has(owner) && !['check', 'examples', 'tests'].includes(part)
 }
 
-const files = execFileSync('git', ['diff', '--name-only', '-z', ...process.argv.slice(2, 4)], { encoding: 'utf8' })
-  .split('\0')
-  .filter(Boolean)
-const browser = suites.filter((suite) => files.some((file) => concerns(suite, file)))
-console.log(`code=${files.some((file) => !isText(file))}`)
+const all = process.argv.includes('--all')
+const files = all
+  ? []
+  : execFileSync('git', ['diff', '--name-only', '-z', ...process.argv.slice(2).filter((arg) => !arg.startsWith('--')).slice(0, 2)], { encoding: 'utf8' })
+      .split('\0')
+      .filter(Boolean)
+const browser = all ? suites : suites.filter((suite) => files.some((file) => concerns(suite, file)))
+/** 画面・入力・保存の場所：crate、試験の道具、フォントと配信の設定、組み立て、この仕事を決める workflow。 */
+const screens = (file) => /^(crates|scripts\/browser|assets|deploy|\.github\/workflows)\/|^(Cargo\.(toml|lock)|rust-toolchain\.toml|scripts\/changed\.mjs)$/.test(file)
+console.log(`code=${all || files.some((file) => !isText(file))}`)
 console.log(`browser=${browser.map(({ crate }) => crate).join(' ')}`)
+console.log(`safari=${all || (browser.length > 0 && files.some(screens))}`)
 
 /** 1台に任せる `check(` の数。この数で、1台あたり2分半ほど（2026-12-16）。 */
 const PER_SHARD = 30
