@@ -3,6 +3,7 @@
 //! 1つの作品を開く・書く・保存する（[`Work`]）。端末にある作品の一覧を本棚の記録に持つ（[`Shelf`]）。
 //! 時計とファイルには触らず、時刻は呼ぶ側が渡す。
 
+mod address;
 mod find;
 mod schedule;
 mod shelf;
@@ -11,6 +12,7 @@ mod text;
 mod tree;
 mod work;
 
+pub use address::{with_work, work_in};
 pub use find::{
     Around, Found, FoundKind, ReplaceError, Replaced, Scope, Undo, Undone, around, find, replace,
 };
