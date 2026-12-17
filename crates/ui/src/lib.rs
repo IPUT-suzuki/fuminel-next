@@ -21,7 +21,7 @@ mod swatch;
 mod switch;
 mod theme;
 
-pub use button::{button, danger, filled, hint, hinted, outlined};
+pub use button::{button, danger, filled, hint, hinted, ink, outlined};
 pub use choice::segments;
 pub use color::{contrast, hex};
 pub use dialog::dialog;

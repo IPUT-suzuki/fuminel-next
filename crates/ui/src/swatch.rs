@@ -30,7 +30,7 @@ pub fn swatch(id: &'static str, color: Hsla, selected: bool, window: &Window, cx
             frame(c.line, 1.)
         };
         if selected {
-            shadows.push(shadow(0., 0., 0., 6., c.lift));
+            shadows.insert(0, shadow(0., 0., 0., 6., c.lift));
         }
         button.rounded(px(0.)).m(px(3.)).shadow(shadows)
     } else {

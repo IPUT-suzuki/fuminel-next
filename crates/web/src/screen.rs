@@ -660,7 +660,9 @@ impl Screen {
         let roomy = wide || self.title.is_none();
         let status = self.status(cx).filter(|_| roomy);
         let undo = ui::hinted(
-            ui::button("undo", window, cx).disabled(!can_undo),
+            ui::button("undo", window, cx)
+                .disabled(!can_undo)
+                .when(!wide, |this| this.px(px(12.))),
             "元に戻す（Ctrl+Z）",
             fingers(window),
         )
@@ -670,10 +672,12 @@ impl Screen {
                 .update(cx, |editor, cx| editor.undo(window, cx));
             screen.focus_editor(window, cx);
         }))
-        .child(Icon::Undo.shown(colors.text, 16., cx))
+        .child(Icon::Undo.shown(ui::ink(false, cx), 16., cx))
         .when(wide, |this| this.child("元に戻す"));
         let redo = ui::hinted(
-            ui::button("redo", window, cx).disabled(!can_redo),
+            ui::button("redo", window, cx)
+                .disabled(!can_redo)
+                .when(!wide, |this| this.px(px(12.))),
             "やり直す（Ctrl+Y）",
             fingers(window),
         )
@@ -683,7 +687,7 @@ impl Screen {
                 .update(cx, |editor, cx| editor.redo(window, cx));
             screen.focus_editor(window, cx);
         }))
-        .child(Icon::Redo.shown(colors.text, 16., cx))
+        .child(Icon::Redo.shown(ui::ink(false, cx), 16., cx))
         .when(wide, |this| this.child("やり直す"));
         div()
             .flex_none()
@@ -724,11 +728,11 @@ impl Screen {
     }
 
     fn render_view_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let color = ui::palette(cx).text;
         let trigger = ui::button("view", window, cx)
+            .when(ui::is_narrow(window), |this| this.px(px(12.)))
             // 開いているときに押すと、メニューが閉じて本文に焦点が戻る。そのあとで、このボタンが焦点を取り返さないようにする
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .child(Icon::View.shown(color, 16., cx))
+            .child(Icon::View.shown(ui::ink(false, cx), 16., cx))
             .child("表示");
         let screen = cx.weak_entity();
         let opened = screen.clone();

@@ -57,8 +57,11 @@ pub fn tools(cx: &App) -> Div {
             .border_color(c.line)
             .shadow(vec![shadow(0., 6., 18., 0., black(0.12))]),
         Kind::Dot => {
-            let mut ring = vec![shadow(0., 0., 0., 3., Hsla::white())];
-            ring.push(shadow(0., 0., 0., 6., c.tools));
+            // あとに書いたものが上に描かれる。外のふち（墨）を先に、内のふち（白）を後に
+            let ring = vec![
+                shadow(0., 0., 0., 6., c.tools),
+                shadow(0., 0., 0., 3., Hsla::white()),
+            ];
             base.shadow(ring)
         }
     }
@@ -228,7 +231,8 @@ pub fn menu(cx: &App) -> Div {
             .shadow(lifted(10., 30., 0.16)),
         Kind::Dot => {
             let mut shadows = frame(c.line, 3.);
-            shadows.push(shadow(0., 0., 0., 6., c.background));
+            // 外の地の色を、線の下に敷く（あとに書いたものが上に描かれる）
+            shadows.insert(0, shadow(0., 0., 0., 6., c.background));
             base.shadow(shadows)
         }
     }

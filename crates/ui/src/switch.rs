@@ -8,7 +8,7 @@ use gpui_base::Button;
 
 use crate::{
     button::ring,
-    kit::{frame, key},
+    kit::{self, frame, key},
     look::{Kind, Part, skin},
     motion::{Pace, eased, lerp},
 };
@@ -92,7 +92,7 @@ pub fn switch(id: &'static str, on: bool, window: &Window, cx: &App) -> Button {
                 .child(knob)
         }
         Kind::Morph => {
-            let track_radius = if on { 20. } else { 8. } * skin.rd * zm;
+            let track_radius = 20. * skin.rd * zm;
             let knob = eased(
                 SharedString::from(format!("{id}-knob")),
                 div().absolute().top(px(6. * zm)).size(px(28. * zm)),
@@ -100,17 +100,20 @@ pub fn switch(id: &'static str, on: bool, window: &Window, cx: &App) -> Button {
                 ms,
                 Pace::Out,
                 {
-                    let (ink, yellow, rd) = (c.text, c.yellow, skin.rd);
+                    // 切は白い丸、入は黄色の丸
+                    let (white, yellow, rd) =
+                        (crate::color::hex(crate::color::WHITE), c.yellow, skin.rd);
                     move |knob: Div, v| {
                         knob.left(px(lerp(6., 38., v) * zm))
-                            .rounded(px(lerp(4., 14., v) * rd * zm))
-                            .bg(if v > 0.5 { yellow } else { ink })
+                            .rounded(px(14. * rd * zm))
+                            .shadow(vec![kit::shadow(0., 1., 2., 0., kit::black(0.3))])
+                            .bg(if v > 0.5 { yellow } else { white })
                     }
                 },
             );
             button
                 .rounded(px(track_radius))
-                .bg(if on { c.accent } else { c.soft })
+                .bg(if on { c.accent } else { c.line })
                 .child(knob)
         }
         Kind::Cursor => {

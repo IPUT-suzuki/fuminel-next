@@ -23,6 +23,20 @@ pub(crate) fn ring(color: Hsla) -> Vec<BoxShadow> {
     }]
 }
 
+/// ボタンの中の絵の色。字と同じ色にする（絵は、置いた所の字の色を受け継がない）。
+/// `main` は、いちばん押してほしいボタン（`filled`）。それ以外は、ふつうの字の色。
+pub fn ink(main: bool, cx: &App) -> Hsla {
+    let skin = skin(Part::Button, cx);
+    let c = skin.c;
+    if !main {
+        return c.text;
+    }
+    match skin.kind {
+        Kind::Cursor | Kind::Margin => c.background,
+        _ => c.on_accent,
+    }
+}
+
 /// ボタンの形。
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Variant {
@@ -181,7 +195,7 @@ fn dress(id: &'static str, variant: Variant, window: &Window, cx: &App) -> Butto
             };
             let still = frame(c.line, 3. * skin.zm);
             let with_ring = [dot_key(&skin), ring(ring_color)].concat();
-            let (line, muted) = (c.line, c.muted);
+            let (line, ink) = (c.line, c.text);
             base.px(skin.s(16.))
                 .m(px(3.))
                 .bg(bg)
@@ -201,7 +215,7 @@ fn dress(id: &'static str, variant: Variant, window: &Window, cx: &App) -> Butto
                             .border_2()
                             .border_dashed()
                             .border_color(line)
-                            .text_color(muted)
+                            .text_color(ink)
                             .opacity(0.62)
                             .cursor_not_allowed()
                     })

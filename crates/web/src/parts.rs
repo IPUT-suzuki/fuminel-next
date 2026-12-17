@@ -5,7 +5,7 @@
 use std::cell::{Cell, RefCell};
 
 use gpui::{
-    AnyElement, App, AppContext as _, Context, Entity, FontWeight, InteractiveElement as _,
+    AnyElement, App, AppContext as _, Context, Div, Entity, FontWeight, InteractiveElement as _,
     IntoElement, ParentElement as _, Render, SharedString, StatefulInteractiveElement as _, Styled,
     Window, canvas, div, px,
 };
@@ -23,6 +23,24 @@ const LOOKS: [(Kind, &str); 5] = [
     (Kind::Margin, "余白"),
     (Kind::Dot, "ドット"),
 ];
+
+/// 部品の呼び名。
+fn part_name(part: Part) -> &'static str {
+    match part {
+        Part::Button => "ボタン",
+        Part::Rail => "左の帯",
+        Part::Segments => "切り替え",
+        Part::Row => "一覧の行",
+        Part::Field => "入力欄",
+        Part::Switch => "スイッチ",
+        Part::Swatch => "色",
+        Part::Status => "保存の札",
+        Part::Notice => "知らせ",
+        Part::Tools => "選んだ文の道具",
+        Part::Menu => "メニュー",
+        Part::Dialog => "窓",
+    }
+}
 
 pub struct PartsPage {
     kind: Kind,
@@ -219,32 +237,19 @@ impl PartsPage {
                     });
                 })
             }));
-        let part_names: [(usize, &'static str); 12] =
-            std::array::from_fn(|index| (index, Part::ALL[index].id()));
-        let first = ui::segments(
-            "pick-part-a",
-            &part_names[..6],
-            self.part,
-            self.change(cx, |page, part| page.part = part),
-            window,
-            cx,
-        );
-        let second = ui::segments(
-            "pick-part-b",
-            &part_names[6..],
-            self.part,
-            self.change(cx, |page, part| page.part = part),
-            window,
-            cx,
-        );
+        let parts: Vec<(usize, &'static str)> = Part::ALL
+            .into_iter()
+            .enumerate()
+            .map(|(index, part)| (index, part_name(part)))
+            .collect();
+        let pick_part = self.chips(&parts, self.part, |page, part| page.part = part, window, cx);
         let own = self.tuning.parts[self.part];
         let mut kinds: Vec<(Option<Kind>, &'static str)> = vec![(None, "全体と同じ")];
         kinds.extend(LOOKS.map(|(kind, name)| (Some(kind), name)));
-        let swap = ui::segments(
-            "pick-swap",
+        let swap = self.chips(
             &kinds,
             own,
-            self.change(cx, |page, own| page.tuning.parts[page.part] = own),
+            |page, own| page.tuning.parts[page.part] = own,
             window,
             cx,
         );
@@ -272,13 +277,38 @@ impl PartsPage {
                         .flex()
                         .flex_col()
                         .gap(px(8.))
-                        .child(first)
-                        .child(second)
+                        .child(pick_part)
                         .child(swap)
                         .into_any_element(),
                 ),
             )
             .into_any_element()
+    }
+
+    /// 選ぶ項目を、折り返して並べる。選んでいるものは濃く、ほかは枠だけで出す。
+    fn chips<T: Copy + PartialEq + 'static>(
+        &self,
+        choices: &[(T, &'static str)],
+        current: T,
+        set: fn(&mut Self, T),
+        window: &Window,
+        cx: &Context<Self>,
+    ) -> Div {
+        div()
+            .flex()
+            .flex_wrap()
+            .gap(px(8.))
+            .children(choices.iter().map(|&(value, label)| {
+                let button = if value == current {
+                    ui::filled(label, window, cx)
+                } else {
+                    ui::outlined(label, window, cx)
+                };
+                let change = self.change(cx, set);
+                button
+                    .on_click(move |_, window, cx| change(value, window, cx))
+                    .child(label)
+            }))
     }
 
     fn reset_accent(
@@ -296,7 +326,6 @@ impl PartsPage {
     }
 
     fn buttons(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
-        let colors = palette(cx).clone();
         let row = |items: Vec<AnyElement>| {
             div()
                 .flex()
@@ -322,22 +351,22 @@ impl PartsPage {
                 make(ids[3], ui::danger, label, off),
                 ui::button(ids[4], window, cx)
                     .disabled(off)
-                    .child(Icon::Undo.shown(colors.text, 16., cx))
+                    .child(Icon::Undo.shown(ui::ink(false, cx), 16., cx))
                     .child(suffix)
                     .into_any_element(),
                 ui::outlined(ids[5], window, cx)
                     .disabled(off)
-                    .child(Icon::Plus.shown(colors.text, 16., cx))
+                    .child(Icon::Plus.shown(ui::ink(false, cx), 16., cx))
                     .child(suffix)
                     .into_any_element(),
                 ui::filled(ids[6], window, cx)
                     .disabled(off)
-                    .child(Icon::Search.shown(colors.on_accent, 16., cx))
+                    .child(Icon::Search.shown(ui::ink(true, cx), 16., cx))
                     .child(suffix)
                     .into_any_element(),
                 ui::button(ids[7], window, cx)
                     .disabled(off)
-                    .child(Icon::More.shown(colors.text, 16., cx))
+                    .child(Icon::More.shown(ui::ink(false, cx), 16., cx))
                     .into_any_element(),
             ])
         };
@@ -509,7 +538,6 @@ impl PartsPage {
     }
 
     fn popups(&self, window: &Window, cx: &Context<Self>) -> AnyElement {
-        let colors = palette(cx).clone();
         let tools = ui::tools(cx)
             .child(ui::tools_button("t0", "ルビ", window, cx))
             .child(ui::tools_button("t1", "傍点", window, cx))
@@ -545,7 +573,7 @@ impl PartsPage {
                     cx.notify();
                 });
             })
-            .child(Icon::Close.shown(colors.text, 16., cx))
+            .child(Icon::Close.shown(ui::ink(false, cx), 16., cx))
             .child("窓を開く");
         div()
             .flex()

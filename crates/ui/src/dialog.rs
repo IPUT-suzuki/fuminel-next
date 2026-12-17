@@ -48,7 +48,7 @@ pub fn dialog(
         Kind::Cursor | Kind::Margin => card.rounded(skin.r(16.)).shadow(lifted(18., 50., 0.28)),
         Kind::Dot => {
             let mut shadows = frame(colors.line, 3.);
-            shadows.push(shadow(0., 0., 0., 6., colors.background));
+            shadows.insert(0, shadow(0., 0., 0., 6., colors.background));
             card.shadow(shadows)
         }
     };
