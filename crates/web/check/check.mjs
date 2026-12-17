@@ -2949,6 +2949,12 @@ const IPHONE = {
   userAgent:
     'Mozilla/5.0 (iPhone; CPU iPhone OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
 }
+/** iPad は画面が大きいので `TABLET` を土台にする。幅は縦・横どちらでも 600 を超え、書き方は端末の向きに決められない。 */
+const IPAD = {
+  ...TABLET,
+  userAgent:
+    'Mozilla/5.0 (iPad; CPU OS 18_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/18.0 Mobile/15E148 Safari/604.1',
+}
 const ANDROID = {
   ...PHONE,
   userAgent:
@@ -2987,8 +2993,14 @@ await check('iPhone：キーボードが閉じてフォーカスが残ってい�
   const { caretX, caretY } = await screen.probe()
   assert.ok(await focusedField(screen), '始めにフォーカスが無い')
   const press = [caretX, caretY + 60]
-  // 押すたびに、閉じてフォーカスが残った状態から始める（Chrome の iOS が、閉じてもフォーカスを外さないのと同じ）
-  const from = () => screen.page.evaluate(() => document.querySelector('textarea').focus())
+  // 押すたびに、閉じてフォーカスが残った状態から始める（Chrome の iOS が、閉じてもフォーカスを外さないのと同じ）。
+  // 試験のキーは外付けのキーボードと区別できず、準備の `press` が「外付けのキーで打っている」と見なされるので、一度外して見なしを戻してから付ける（#151）
+  const from = () =>
+    screen.page.evaluate(() => {
+      const field = document.querySelector('textarea')
+      field.blur()
+      field.focus()
+    })
   const tapped = 'pointerdown inputmode=none blur pointerup inputmode=text focus'
   for (let i = 1; i <= 3; i++) {
     await from()
@@ -3039,6 +3051,88 @@ await check('iPhone：キーボードが出ている間は、押しても blur �
   assert.ok(await asksKeyboard(screen))
   assert.deepEqual(screen.errors, [])
 }, IPHONE)
+
+// --- iPad で、外付けのキーボードで打っているとき（#151） ---
+// 試験のブラウザには画面のキーボードが無いので、`press` のキーは、外付けのキーボードのキーと同じ条件で届く。
+
+for (const vertical of [true, false]) {
+  const writing = vertical ? '縦書き' : '横書き'
+  await check(`iPad・${writing}：外付けのキーで打ったあとは、なぞっても長押ししても取り消しても入力欄から外れず、続けて打てる`, async ({ open }) => {
+    const screen = await open(`${TRAIL}; localStorage.setItem('fuminel-direction', '${writing === '縦書き' ? 'vertical' : 'horizontal'}')`)
+    await screen.paste(SAMPLE)
+    await screen.press('Control+Home')
+    await screen.press('a')
+    assert.ok(await focusedField(screen), '始めにフォーカスが無い')
+    // 外付けのキーで打ったら、フォーカスを外さずに続けて打てる。入る字で、打てたことを見る
+    const typed = async (key, what) => {
+      await screen.press(key)
+      await screen.until(async () => true)
+      assert.ok((await screen.text()).includes(key), `${what}のあと、${key} が入らない`)
+      assert.ok(await focusedField(screen), `${what}のあと、フォーカスが無い`)
+    }
+    // なぞる：置いた時に外れない。送る向きは書き方で決まる
+    const panned = await trailed(screen, () => (vertical ? drag(screen, [600, 500], [-120, 0]) : drag(screen, [200, 500], [0, -120])))
+    assert.equal(panned.replace(/ pointermove/g, ''), 'pointerdown pointerup', 'なぞった')
+    await typed('b', 'なぞった')
+    // 長押し：単語を選ぶ。外れない
+    await screen.press('Control+Home')
+    const { caretX, caretY } = await screen.probe()
+    const long = await trailed(screen, async () => {
+      const touch = touching(screen)
+      await touch('touchStart', [caretX, caretY + 60])
+      // 長押しで単語が選ばれるのを待ってから離す
+      await screen.until((now) => now.end > now.start)
+      await touch('touchEnd')
+    })
+    assert.ok(long.startsWith('pointerdown') && !long.includes('blur') && !long.includes('inputmode=none'), `長押し：${long}`)
+    await typed('c', '長押し')
+    // 途中で取り消す
+    const cancelled = await trailed(screen, async () => {
+      const touch = touching(screen)
+      await touch('touchStart', [caretX, caretY + 60])
+      await touch('touchCancel')
+    })
+    assert.equal(cancelled, 'pointerdown pointercancel', '取り消した')
+    await typed('d', '取り消し')
+    assert.deepEqual(screen.errors, [])
+  }, IPAD)
+}
+
+await check('iPad：画面のキーボードで打ったときは、閉じたあと押すと今までどおり blur して focus し直す', async ({ open }) => {
+  const screen = await open(`${TRAIL};${SPLIT}`)
+  await screen.paste(SAMPLE)
+  await screen.press('Control+Home')
+  const { caretX, caretY } = await screen.probe()
+  const press = [caretX, caretY + 60]
+  await tap(screen, ...press)
+  // 準備のキーを外付けと見なしていないように、いちど外してから付ける。そのあと、キーボードが出ている間に打つ
+  await screen.page.evaluate(() => {
+    const field = document.querySelector('textarea')
+    field.blur()
+    field.focus()
+  })
+  await keyboard(screen, KEYBOARD)
+  await screen.press('a')
+  await keyboard(screen, 0)
+  assert.equal(await trailed(screen, () => tap(screen, ...press)), 'pointerdown inputmode=none blur pointerup inputmode=text focus')
+  assert.ok(await asksKeyboard(screen))
+  assert.deepEqual(screen.errors, [])
+}, IPAD)
+
+await check('iPad：外付けのキーで打ったあと入力欄から外れたら（「完了」）、見なしをやめて、今までどおり押すと blur する', async ({ open }) => {
+  const screen = await open(TRAIL)
+  await screen.paste(SAMPLE)
+  await screen.press('Control+Home')
+  await screen.press('a')
+  await screen.page.evaluate(() => {
+    const field = document.querySelector('textarea')
+    field.blur()
+    field.focus()
+  })
+  const panned = await trailed(screen, () => drag(screen, [200, 500], [0, -120]))
+  assert.equal(panned.replace(/ pointermove/g, ''), 'pointerdown inputmode=none blur pointerup')
+  assert.deepEqual(screen.errors, [])
+}, IPAD)
 
 await check('Android：押すと、今までどおり、離した処理の中で blur → focus。置いた時には blur しない', async ({ open }) => {
   const screen = await open(TRAIL)
