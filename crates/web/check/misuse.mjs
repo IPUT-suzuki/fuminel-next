@@ -60,15 +60,17 @@ export const hand = (screen, env) => {
     /**
      * 人がいちばん速く連打するよりも速く（0.06秒おきに）`count` 回押す。
      * これより速く送ると、ブラウザが続けて来る押しの一部を取りこぼす（人の手では起きない）。
+     * `gap` を広げて、「2回押して単語を選ぶ」のような、間が決まった押しにも使う。どれも、返事を待たずに送るので、
+     * 混んだ機械で画面が止まっても、間は開かない（待つと、2回目が、続けて押した扱いの時間を過ぎて届く）。
      */
-    mash: async ([x, y], count) => {
+    mash: async ([x, y], count, gap = 60) => {
       // 返事を待たずに送る。混んだ機械で画面が止まっても、押しは順に溜まり、続けて届く（返事を待つと、止まった間に間が開き、連打でなくなる）
       const sent = []
       for (let i = 0; i < count; i++) {
         const one = env.phone ? Promise.all([touch('touchStart', [x, y]), touch('touchEnd')]) : mouse.click(x, y)
         one.catch(() => {})
         sent.push(one)
-        await wait(60)
+        await wait(gap)
       }
       // 開き直しで画面が入れ替わる最中は、ブラウザが押しの返事を返さないことがある。押しは届いたものとして、次へ進む
       await Promise.race([Promise.allSettled(sent), wait(2000 * slack)])
@@ -558,7 +560,7 @@ export const checkMisuse = async ({ check, server }) => {
       const applySpot = (now) => [now.toolsX + 4 + 150 + 29, now.toolsY + 4 + height / 2]
       // 「付ける」を、0.12秒おきに2回、0.06秒おきに10回押す
       for (const [name, press] of [
-        ['2回', async (spot) => (await tap(...spot), await wait(120), await tap(...spot))],
+        ['2回', (spot) => mash(spot, 2, 120)],
         ['10回', (spot) => mash(spot, 10)],
       ]) {
         const opened = await open(true)
@@ -569,12 +571,17 @@ export const checkMisuse = async ({ check, server }) => {
         assert.equal(await clipboard(), sentinel, `「付ける」を${name}押して、コピーか切り取りが効いた`)
         assert.deepEqual(screen.errors, [], name)
         // 連打が止まって0.4秒たてば、道具は今までどおり1回で効く
-        await screen.until((now) => now.toolsX !== undefined)
-        await wait(500)
-        const settled = await screen.probe()
+        // 受けない間は、画面が教える（`swapBusy`）。決まった時間を待つと、遅い機械で、数え直した分だけ足りなくなる
+        const settled = await screen.until((now) => now.tool2X !== undefined && !now.swapBusy)
         await tap(settled.tool2X, settled.tool2Y)
         await calm(screen)
-        await copied(clipboard, '吾輩', `${name}のあと、「コピー」が効かない`)
+        try {
+          await copied(clipboard, '吾輩', `${name}のあと、「コピー」が効かない`)
+        } catch (error) {
+          const { toolsX, tool2X, tool2Y, swapBusy, toast, copied: shown, start, end } = await screen.probe()
+          error.message += ` ${JSON.stringify({ settled: [settled.tool2X, settled.tool2Y], now: { toolsX, tool2X, tool2Y, swapBusy, toast, shown, start, end } })}`
+          throw error
+        }
         await tap(...env.undo)
         await calm(screen)
         assert.equal((await screen.probe()).marks, '', `${name}：戻せない`)
@@ -593,9 +600,7 @@ export const checkMisuse = async ({ check, server }) => {
         now = await screen.probe()
         assert.equal(now.toolCount, 3, '読みの欄に「外す」が出ない')
         const remove = [now.tool2X, now.tool2Y]
-        await tap(...remove)
-        await wait(120)
-        await tap(...remove)
+        await mash(remove, 2, 120)
         await calm(screen)
         assert.equal(await screen.text(), SAMPLE, '「外す」を続けて押して、本文が変わった')
         assert.equal((await screen.probe()).marks, '', '「外す」を続けて押して、ルビが残った・傍点が付いた')
@@ -605,9 +610,7 @@ export const checkMisuse = async ({ check, server }) => {
       {
         const now = await choose(screen, env, true)
         const spot = toolSpot(now, env, 0)
-        await tap(...spot)
-        await wait(120)
-        await tap(...spot)
+        await mash(spot, 2, 120)
         await calm(screen)
         assert.equal(await screen.text(), SAMPLE, '「ルビ」を続けて押して、本文が変わった')
         assert.equal((await screen.probe()).marks, '', '「ルビ」を続けて押して、ルビか傍点が付いた')
@@ -870,17 +873,12 @@ export const checkMisuse = async ({ check, server }) => {
         return SAMPLE.slice(start, end)
       }
       // 2回で単語、3回で段落。間は0.12秒
-      await tap(bandX, bandY)
-      await wait(120)
-      await tap(bandX, bandY)
+      await mash([bandX, bandY], 2, 120)
       await calm(screen)
       assert.equal(await chosen(), '吾輩', '2回押して、単語が選ばれない')
       await tap(...BLANK)
       await quiet(screen, 600)
-      for (let i = 0; i < 3; i++) {
-        await tap(bandX, bandY)
-        await wait(120)
-      }
+      await mash([bandX, bandY], 3, 120)
       await calm(screen)
       assert.equal(await chosen(), SAMPLE.split('\n')[0], '3回押して、段落が選ばれない')
       // なぞって選ぶ（パソコンはドラッグ、スマホは長押ししてから、そのままなぞる）。本文は変わらない

@@ -38,7 +38,7 @@ pub use fontset::{
 pub use glide::{Glide, Mark};
 pub use icon::Icon;
 pub use look::{Corner, Kind, Look, Motion, Part, Size, Skin, Tuning, apply, look, skin};
-pub use motion::{Pace, Tween, ease_out, eased, lerp, reduced_motion};
+pub use motion::{Pace, Tween, ease_out, eased, lerp, reduced_motion, starts};
 pub use popup::{
     menu, menu_item, notice, toast, tools, tools_button, tools_button_height, tools_button_width,
     tools_frame,
