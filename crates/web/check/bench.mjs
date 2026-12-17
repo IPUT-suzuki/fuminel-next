@@ -31,4 +31,53 @@ for (const vertical of [true, false]) {
   }
 }
 await close()
+
+// 本棚（#219）：300冊を初めて出すまでの時間と、送る1コマの時間。CI では測らない。手元で、ほかの仕事が動いていないときに測る
+{
+  const { context, close } = await launch({ viewport: { width: 1000, height: 640 } })
+  const shelf = await Screen.openShelf(context, server.url)
+  const books = Array.from({ length: 300 }, (_, k) => ({
+    title: `本棚の試験の題名${k}　${'あいうえお'.repeat(k % 4)}`,
+    count: 1000 + k * 137,
+    changed: Date.now() * 1000 - k * 3_600_000_000,
+    excerpt: k === 0 ? 'どこで生れたかとんと見当がつかぬ。何でも薄暗いじめじめした所で泣いていた事だけは記憶している。' : '',
+    place: k === 0 ? '第一章' : '',
+    horizontal: false,
+  }))
+  const first = await shelf.page.evaluate(async (books) => {
+    const start = performance.now()
+    window.fuminel.seed_shelf(books)
+    for (;;) {
+      await new Promise((done) => requestAnimationFrame(done))
+      const now = JSON.parse(window.fuminel.probe())
+      if (now.books?.length === books.length && now.books[0]?.box) return performance.now() - start
+    }
+  }, books)
+  console.log(`本棚　300冊を初めて出すまで　${first.toFixed(0)} ミリ秒（入れてから、先頭の本を描くまで）`)
+  await shelf.until((now) => now.titleFont)
+  const { left, right, top, bottom } = await shelf.probe().then((now) => now.shelfView)
+  await shelf.page.mouse.move((left + right) / 2, (top + bottom) / 2)
+  const frames = shelf.page.evaluate(
+    () =>
+      new Promise((done) => {
+        const gaps = []
+        let before = performance.now()
+        const tick = (now) => {
+          gaps.push(now - before)
+          before = now
+          if (gaps.length < 120) requestAnimationFrame(tick)
+          else done(gaps)
+        }
+        requestAnimationFrame(tick)
+      }),
+  )
+  for (let i = 0; i < 100; i++) {
+    await shelf.page.mouse.wheel(0, 120)
+    await new Promise((done) => setTimeout(done, 16))
+  }
+  const gaps = (await frames).sort((a, b) => a - b)
+  const at = (rate) => gaps[Math.min(gaps.length - 1, Math.floor(gaps.length * rate))].toFixed(1)
+  console.log(`本棚　送る1コマ　中央 ${at(0.5)} / 95% ${at(0.95)} / 最大 ${at(1)} ミリ秒（コマの間隔。60コマなら16.7）`)
+  await close()
+}
 server.close()
