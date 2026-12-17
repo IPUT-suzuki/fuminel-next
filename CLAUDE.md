@@ -11,7 +11,7 @@
 | 目的 | コマンド |
 |---|---|
 | 整形 | `cargo fmt` |
-| 変えた crate の試験 | `cargo test -p <crate>`（1つだけなら `cargo test -p <crate> <試験の名前>`） |
+| 変えた crate の試験 | `cargo nextest run -p <crate>`（1つだけなら `cargo nextest run -p <crate> <試験の名前>`）と、doctest のある crate は `cargo test --doc -p <crate>` |
 | Web 版を作る（手元） | `./scripts/heavy.sh ./crates/web/build.sh`（`dist/` に出る。既定は LTO なしの fast。配信と速さの測定だけ `env PROFILE=release`） |
 | 画面の試験を1つ回す | `cd crates/web/check && ../../../scripts/heavy.sh node check.mjs <試験の名前の一部>`（先に `build.sh`。初回は `pnpm install`。押す動きは `SLOW=4` でも） |
 | 保存の試験を1つ回す | `cd crates/platform-web/check && ../../../scripts/heavy.sh sh -c './build.sh && node check.mjs <試験の名前の一部>'`（強制終了は `pnpm run kill 100`） |
@@ -24,7 +24,7 @@
 
 組み立てと画面・保存の試験は重いので、`scripts/heavy.sh <コマンド>` で包む。VM 全体で1つずつ順に動き、待つ間は鍵を持つ側を1行で出す（入れ子と CI では待たない）。`flock` や `pgrep` で自分で待たない。
 
-要るもの：Rust（版は `rust-toolchain.toml`）、`wasm-bindgen-cli`（`Cargo.lock` の `wasm-bindgen` と同じ版）。`CARGO_TARGET_DIR` を scratch に作らない（毎回一から組むことになる）。組んだ crate は VM の sccache で worktree の間で使い回している（当たりは `sccache --show-stats`、設定は `docs/operations.md`）。
+要るもの：Rust（版は `rust-toolchain.toml`）、`cargo-nextest`（公式の GitHub Releases から入れ、SHA-256 を照らす。CI の版は `check.yml`）、`wasm-bindgen-cli`（`Cargo.lock` の `wasm-bindgen` と同じ版）。`CARGO_TARGET_DIR` を scratch に作らない（毎回一から組むことになる）。組んだ crate は VM の sccache で worktree の間で使い回している（当たりは `sccache --show-stats`、設定は `docs/operations.md`）。
 
 ## 構成
 
