@@ -1,16 +1,24 @@
 // 試験で使うサーバーとブラウザ。
 import { createReadStream } from 'node:fs'
-import { mkdtemp, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { tmpdir } from 'node:os'
 import { extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import * as playwright from 'playwright'
+import { collectScript } from '../../../scripts/browser/env/collect.mjs'
 import { backend, env } from '../../../scripts/browser/env/index.mjs'
 import { describe } from '../../../scripts/browser/suite.mjs'
 
 const target = process.env.CARGO_TARGET_DIR ?? fileURLToPath(new URL('../../../target', import.meta.url))
 const types = { '.html': 'text/html', '.js': 'text/javascript', '.wasm': 'application/wasm' }
+
+/** BROWSER に firefox か webkit を渡すと、Chromium の代わりに使う。 */
+export const engine = process.env.BROWSER ?? 'chromium'
+/** 環境（`CHECK_ENV`）ごとの動かし方。Playwright の Chromium 以外（Firefox・WebKit）を使うときは持たない。 */
+const driver = engine === 'chromium' ? await backend(playwright, env.name) : undefined
+// 使った版を、要約に書く
+describe({ ブラウザ: driver ? driver.version() : engine, ...driver?.notes })
 
 /** `tell` は、ページが /tell に送ったものを受け取る。 */
 export const serve = async (tell) => {
@@ -21,6 +29,14 @@ export const serve = async (tell) => {
       return response.writeHead(204).end()
     }
     const name = pathname === '/' ? 'index.html' : pathname.slice(1)
+    // WebDriver の環境は、エラーなどを貯める台本を頭に差し込む（scripts/browser/env/collect.mjs）
+    if (name === '__check/collect.js') return response.writeHead(200, { 'content-type': 'text/javascript' }).end(collectScript)
+    if (driver?.webdriver && name === 'index.html') {
+      return readFile(join(target, 'platform-web', name), 'utf8').then(
+        (html) => response.writeHead(200, { 'content-type': types['.html'] }).end(html.replace(/(<html[^>]*>)/, '$1<script src="/__check/collect.js"></script>')),
+        () => response.writeHead(404).end(),
+      )
+    }
     createReadStream(join(target, 'platform-web', name))
       .on('open', () => response.writeHead(200, { 'content-type': types[extname(name)] }))
       .on('error', () => response.writeHead(404).end())
@@ -36,13 +52,11 @@ export const profile = async () => {
   return { path, remove: () => rm(path, { recursive: true, force: true, maxRetries: 10, retryDelay: 100 }) }
 }
 
-/** BROWSER に firefox か webkit を渡すと、Chromium の代わりに使う。 */
-export const engine = process.env.BROWSER ?? 'chromium'
-// 使った版を、要約に書く
-describe({ ブラウザ: engine === 'chromium' ? (await backend(playwright, env.name)).version() : engine })
-
+/** `path` は、保存を残す場所。WebDriver の環境は、ブラウザの中に残るので使わない（同じ `path` なら、前の session を使い回す）。 */
 export const launch = (path, args = []) =>
-  playwright[engine].launchPersistentContext(path, engine === 'chromium' ? { channel: 'chromium', args } : {})
+  driver?.launchKept
+    ? driver.launchKept(path)
+    : playwright[engine].launchPersistentContext(path, engine === 'chromium' ? { channel: 'chromium', args } : {})
 
 const states = (page) => page.evaluate(() => window.app.state())
 

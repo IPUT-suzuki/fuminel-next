@@ -7,6 +7,7 @@ import assert from 'node:assert/strict'
 import { setTimeout as wait } from 'node:timers/promises'
 import { slack } from '../../../scripts/browser/suite.mjs'
 import { eventually, fakeKeyboard, faulty, keyboard, killable, tell } from './browser.mjs'
+import { gap as gapOf } from './picture.mjs'
 
 export const SAMPLE = `　吾輩は猫である。名前はまだ無い。
 　どこで生れたかとんと見当がつかぬ。何でも薄暗いじめじめした所でニャーニャー泣いていた事だけは記憶している。吾輩はここで始めて人間というものを見た。
@@ -180,24 +181,7 @@ const item = (env, name) => {
 }
 
 /** 2枚の絵の、色が違う画素の数。 */
-const gap = (screen, a, b) =>
-  screen.page.evaluate(
-    async (images) => {
-      const read = async (image) => {
-        const bytes = Uint8Array.from(atob(image), (letter) => letter.charCodeAt(0))
-        const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }))
-        const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')
-        context.drawImage(bitmap, 0, 0)
-        return context.getImageData(0, 0, bitmap.width, bitmap.height).data
-      }
-      const [x, y] = await Promise.all(images.map(read))
-      let pixels = 0
-      for (let i = 0; i < x.length; i += 4)
-        if (Math.max(...[0, 1, 2].map((c) => Math.abs(x[i + c] - y[i + c]))) > 40) pixels++
-      return pixels
-    },
-    [a.toString('base64'), b.toString('base64')],
-  )
+const gap = async (screen, a, b) => gapOf(a, b)
 /**
  * 「表示」のメニューが開いているか。メニューのある所の絵が、閉じているときと違うかで見る。
  * `menuOpen(screen, env, true)` で、閉じているときの絵を覚える（そのあいだ、本文の字は同じにしておく）。

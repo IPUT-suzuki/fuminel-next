@@ -3,6 +3,7 @@ import assert from 'node:assert/strict'
 import { setTimeout as wait } from 'node:timers/promises'
 import { slack } from '../../../scripts/browser/suite.mjs'
 import { channel, eventually, faulty, launch, TITLE_AT, tell } from './browser.mjs'
+import { difference as differenceOf } from './picture.mjs'
 
 /** 核に無い字（第2水準・人名用・異体字）を、7個の部品から使う。 */
 const RARE = `　鬱蒼とした森の奥で、朧な灯りが揺れていた。
@@ -46,28 +47,8 @@ const shoot = async (screen) => {
   return Object.fromEntries(await Promise.all(Object.entries(AREAS).map(take)))
 }
 
-/** 2枚の絵の、違う画素の数と、色の差の最大。画面の CSP の外で比べるよう、空のページで行う。 */
-const difference = (blank, a, b) =>
-  blank.evaluate(
-    async (images) => {
-      const read = async (image) => {
-        const bitmap = await createImageBitmap(await (await fetch(`data:image/png;base64,${image}`)).blob())
-        const context = new OffscreenCanvas(bitmap.width, bitmap.height).getContext('2d')
-        context.drawImage(bitmap, 0, 0)
-        return context.getImageData(0, 0, bitmap.width, bitmap.height).data
-      }
-      const [x, y] = await Promise.all(images.map(read))
-      let pixels = 0
-      let most = 0
-      for (let i = 0; i < x.length; i += 4) {
-        const gap = Math.max(...[0, 1, 2, 3].map((c) => Math.abs(x[i + c] - y[i + c])))
-        if (gap) pixels++
-        most = Math.max(most, gap)
-      }
-      return { pixels, most }
-    },
-    [a.toString('base64'), b.toString('base64')],
-  )
+/** 2枚の絵の、違う画素の数と、色の差の最大。写真は Node で読む（picture.mjs）。`blank` は、ページの中で比べていた頃の名残で、使わない。 */
+const difference = async (blank, a, b) => differenceOf(a, b)
 const compare = async (context, a, b) => {
   const blank = await context.newPage()
   const gaps = {}

@@ -226,12 +226,27 @@ export const checkRescue = async ({ check, server }) => {
       assert.equal(await screen.text(), `${BODY}${WORD}`)
       await screen.press('Control+End')
       await screen.commit('続き')
+      const shown = await screen.text()
+      assert.equal(
+        shown,
+        `${BODY}${WORD}続き`,
+        `「作品を開く」のあと、打った字が本文に入っていない（画面の文の終わり ${JSON.stringify(shown.slice(-8))}）：${JSON.stringify(
+          await screen.page.evaluate(() => {
+            const field = document.querySelector('textarea')
+            return { active: document.activeElement?.tagName, focus: document.hasFocus(), selection: field && [field.selectionStart, field.selectionEnd], tail: field?.value.slice(-8), url: location.search, mode: window.fuminel?.probe && JSON.parse(window.fuminel.probe()).mode }
+          }),
+        )}`,
+      )
       await screen.saved()
       await screen.page.reload()
       await screen.ready()
       assert.equal(await screen.text(), `${BODY}${WORD}続き`)
       assert.equal((await screen.probe()).title, '霧笛')
-    }, env.options)
+    }, {
+      ...env.options,
+      // 同じタブで別のページへ移ると、Safari は前のページを残し、前のページの書く権利が放されず、読むだけで開く（#281）
+      known: { safari: { issue: '#281', like: /打った字が本文に入っていない[^\n]*"mode":"ReadOnly"/ } },
+    })
   }
 
   await check('止まったとき：ファイル名は、使えない字を _ にし、40字で切り、題名が空なら「無題の作品」にする', async ({ open }) => {

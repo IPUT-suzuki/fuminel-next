@@ -2,8 +2,9 @@
 // 使い方：../build.sh && pnpm install && pnpm run check [試験の名前の一部]
 import assert from 'node:assert/strict'
 import * as suite from '../../../scripts/browser/suite.mjs'
-import { borrow, channel, eventually, fakeKeyboard, faulty, keyboard, killable, launchScaled, Screen, serve, tell, TITLE_AT } from './browser.mjs'
+import { borrow, channel, eventually, fakeKeyboard, faulty, healthy, keyboard, killable, launchScaled, Screen, serve, tell, TITLE_AT } from './browser.mjs'
 import { checkFingerTools } from './finger-tools.mjs'
+import { inked as inkOf } from './picture.mjs'
 import { checkFling } from './fling.mjs'
 import { checkFonts } from './fonts.mjs'
 import { checkLooks } from './looks.mjs'
@@ -31,6 +32,9 @@ const SAMPLE = `　吾輩は猫である。名前はまだ無い。
 「え、12月25日!?　それは本当ですか」
 　彼は Rust と gpui で書かれたエディタを、ゆっくりと開いた。「速い……」——そう呟いた。`
 
+/** 候補の位置が、Safari で 1px 以上ずれる（#280）。落ち方まで同じときだけ、既知の失敗として数える。 */
+const SHIFT = { safari: { issue: '#280', like: /・[^：\n]+：-?[\d.]+ -?[\d.]+/ } }
+
 /**
  * 試験ごとに、何も保存していないブラウザで開く。`start` に `launch` を渡すと、閉じて開き直せる。
  *
@@ -40,7 +44,7 @@ const SAMPLE = `　吾輩は猫である。名前はまだ無い。
  */
 const check = (name, run, given, start = borrow, alone = false) => {
   if (speed && !alone) return
-  const { needs: written = [], ...rest } = given && typeof given === 'object' ? given : {}
+  const { needs: written = [], known, ...rest } = given && typeof given === 'object' ? given : {}
   const options = given && typeof given === 'object' ? rest : given
   const needs = [...written]
   if (options?.hasTouch || options?.isMobile) needs.push('phone')
@@ -62,7 +66,7 @@ const check = (name, run, given, start = borrow, alone = false) => {
     } finally {
       await browser.close()
     }
-  }, { alone: alone && Boolean(speed), needs })
+  }, { alone: alone && Boolean(speed), needs, known })
 }
 /** 速さを測る試験。CI では上限で判定せず、固まらず最後まで動くことだけを見る。上限は `fast()`（bench のときだけ判定する）。 */
 const checkSpeed = (name, run, options) => check(name, run, options, borrow, true)
@@ -174,7 +178,7 @@ for (const [name, init] of [['縦書き'], ['横書き', horizontal]]) {
       await screen.settle()
       await follow(screen, ['へ', 'へん', 'へんか', 'へんかの', 'へんかのま', 'へんかのまど'], steps)
     }
-  })
+  }, { known: SHIFT })
 
   // 入力欄の中で字詰めが効くと、直前の字と変換の1文字目の組み合わせで位置がずれる
   await check(`${name}：変換の候補を出す位置が、直前の字との字詰めでずれない`, async ({ open }) => {
@@ -192,7 +196,7 @@ for (const [name, init] of [['縦書き'], ['横書き', horizontal]]) {
         most = Math.max(most, await follow(screen, words, before))
     }
     return `書く向きのずれは最大 ${most.toFixed(2)}px`
-  })
+  }, { known: SHIFT })
 }
 
 // 両端の1倍と2倍だけ。途中の倍率は、同じ計算の値違い（#287）
@@ -370,7 +374,7 @@ await check('ドラッグで選び、端の外まで動かすと続きを送る'
   const { length } = far
   await screen.press('Backspace')
   assert.equal((await screen.probe()).length, length - (far.end - far.start))
-})
+}, { needs: ['outside'] })
 
 /** 本文の中の word の最初の文字を count 回押し、選ばれた文字を返す。 */
 const press = async (screen, word, count) => {
@@ -563,36 +567,41 @@ for (const [name, key] of [['メニューキー', 'ContextMenu'], ['Shift+F10', 
   })
 }
 
-await check('Mac では、Ctrl を押しながらのクリックで本文のメニューが開く。Windows では、ふつうのクリック', async ({ open }) => {
-  for (const mac of [true, false]) {
-    const screen = await open(`Object.defineProperty(navigator, 'platform', { get: () => '${mac ? 'MacIntel' : 'Win32'}' })`)
-    await screen.press('Control+a', 'Delete')
-    await sample(screen, 1)
-    const { page } = screen
-    const [x, y] = [834, 200]
-    await page.keyboard.down('Control')
-    await page.mouse.move(x, y)
-    await page.mouse.down()
-    // ボタンより先に Ctrl を離しても、選び始めたり、閉じたりしない
-    await page.keyboard.up('Control')
-    await page.mouse.up()
-    await page.mouse.move(x, y + 100)
-    await screen.settle()
-    const now = await screen.probe()
-    assert.deepEqual([now.menuX, now.start === now.end], [mac ? x : undefined, true])
-    if (mac) {
-      await choose(screen, 3)
-      const all = await screen.probe()
-      assert.deepEqual([all.start, all.end], [0, all.length])
-    }
-    await wait(500) // 残す：続けて押すと、2回押しになる。押しの間を空けること自体が試験の前提
-    await page.mouse.click(x, y)
-    await page.keyboard.type('z')
-    assert.equal((await screen.text()).length, SAMPLE.length + 1)
-    assert.deepEqual(screen.errors, [])
-    await page.close()
-  }
-})
+// Mac の OS は、Ctrl を押しながらのクリックを右クリックにする。Windows のふるまいは、Mac の上では確かめられない
+for (const mac of [true, false]) {
+  await check(
+    mac ? 'Mac では、Ctrl を押しながらのクリックで本文のメニューが開く' : 'Windows では、Ctrl を押しながらのクリックは、ふつうのクリック',
+    async ({ open }) => {
+      const screen = await open(`Object.defineProperty(navigator, 'platform', { get: () => '${mac ? 'MacIntel' : 'Win32'}' })`)
+      await screen.press('Control+a', 'Delete')
+      await sample(screen, 1)
+      const { page } = screen
+      const [x, y] = [834, 200]
+      await page.keyboard.down('Control')
+      await page.mouse.move(x, y)
+      await page.mouse.down()
+      // ボタンより先に Ctrl を離しても、選び始めたり、閉じたりしない
+      await page.keyboard.up('Control')
+      await page.mouse.up()
+      await page.mouse.move(x, y + 100)
+      await screen.settle()
+      const now = await screen.probe()
+      assert.deepEqual([now.menuX, now.start === now.end], [mac ? x : undefined, true])
+      if (mac) {
+        await choose(screen, 3)
+        const all = await screen.probe()
+        assert.deepEqual([all.start, all.end], [0, all.length])
+      }
+      await wait(500) // 残す：続けて押すと、2回押しになる。押しの間を空けること自体が試験の前提
+      await page.mouse.click(x, y)
+      await page.keyboard.type('z')
+      assert.equal((await screen.text()).length, SAMPLE.length + 1)
+      assert.deepEqual(screen.errors, [])
+      await page.close()
+    },
+    mac ? {} : { needs: ['plainCtrlClick'] },
+  )
+}
 
 await check('読むだけのときは、右クリックのメニューから切り取りと貼り付けを選べない', async ({ open }) => {
   const first = await open()
@@ -876,7 +885,8 @@ await check('保存できていない間だけ、閉じる前に確かめる', a
 await check('データを消さないようブラウザに頼むのは、書いて保存が済んでから1度だけ', async ({ open }) => {
   const screen = await open(() => {
     window.persisted = 0
-    navigator.storage.persist = async () => ++window.persisted > 0
+    // Safari は、`navigator.storage` に代入しても効かない（取るたびに別のものが返る）。持ち主の側を替える
+    StorageManager.prototype.persist = async () => ++window.persisted > 0
   })
   const times = () => screen.page.evaluate(() => window.persisted)
   await screen.saved()
@@ -885,7 +895,8 @@ await check('データを消さないようブラウザに頼むのは、書い�
   await screen.commit('あ')
   await screen.saved()
   await screen.until((now) => now.status === '保存済み')
-  assert.equal(await times(), 1)
+  const seen = await screen.page.evaluate(() => [String(navigator.storage.persist).slice(0, 50), window.persisted, location.href])
+  assert.equal(await times(), 1, `頼んでいない：${JSON.stringify(seen)}`)
   await screen.commit('い')
   await screen.saved()
   assert.equal(await times(), 1)
@@ -987,31 +998,6 @@ for (const [name, init] of [['縦書き']]) {
   })
 }
 
-await check('編集を頼んだタブがすぐ閉じても、その間に打った文字を捨てない', async ({ open }) => {
-  const first = await open()
-  await sample(first)
-  await first.saved()
-  let text = SAMPLE
-  const modes = new Set()
-  for (let round = 0; round < 4; round++) {
-    const second = await open()
-    await second.page.mouse.click(820, 72)
-    const closing = second.page.close()
-    for (let i = 0; i < 25; i++) {
-      await first.page.keyboard.type('a')
-      if (i === 12) await first.press('Enter')
-      modes.add(JSON.parse(await first.page.evaluate(() => window.fuminel.probe())).mode)
-    }
-    await closing
-    await first.until((now) => now.mode === 'Writable')
-    text = `${'a'.repeat(13)}\n${'a'.repeat(12)}${text}`
-    assert.equal(await first.text(), text, `${round + 1}回目`)
-    await first.press('Control+Home')
-  }
-  assert.deepEqual(first.errors, [])
-  return `途中の状態：${[...modes].join('、')}`
-})
-
 // 書き込みを遅らせて、編集を渡す途中を長くする。`fail` なら書けなかったことにするので、渡すのを断る
 const slow = `${channel}
   let slow = { time: 0 }
@@ -1023,6 +1009,35 @@ const slow = `${channel}
     if (slow.fail) throw new DOMException('試験', 'QuotaExceededError')
     return write.apply(this, rest)
   }`
+await check('編集を頼んだタブがすぐ閉じても、その間に打った文字を捨てない', async ({ open }) => {
+  const first = await open()
+  await sample(first)
+  await first.saved()
+  let text = SAMPLE
+  const modes = new Set()
+  for (let round = 0; round < 4; round++) {
+    const second = await open()
+    await second.page.mouse.click(820, 72)
+    const closing = second.page.close()
+    const trail = []
+    for (let i = 0; i < 25; i++) {
+      await first.page.keyboard.type('a')
+      if (i === 12) await first.press('Enter')
+      const now = JSON.parse(await first.page.evaluate(() => window.fuminel.probe()))
+      modes.add(now.mode)
+      trail.push(now.mode[0] + (await first.page.evaluate(() => (document.querySelector('textarea')?.readOnly ? 'r' : '-'))))
+    }
+    await closing
+    await first.until((now) => now.mode === 'Writable')
+    text = `${'a'.repeat(13)}\n${'a'.repeat(12)}${text}`
+    const where = await first.page.evaluate(() => ({ focus: document.hasFocus(), active: document.activeElement?.tagName, visible: document.visibilityState }))
+    assert.equal(await first.text(), text, `${round + 1}回目：${JSON.stringify({ ...where, modes: [...modes], trail: trail.join(' ') })}`)
+    await first.press('Control+Home')
+  }
+  assert.deepEqual(first.errors, [])
+  return `途中の状態：${[...modes].join('、')}`
+}, { needs: ['fastClose'] })
+
 const TAKE = [820, 72]
 
 /** 渡す途中から、どうやって書けるように戻るか。 */
@@ -1099,7 +1114,7 @@ await check('編集を渡す途中で変換を終えても、取り消しても�
   await first.commit('た')
   assert.equal(await first.text(), '前愛をけた')
   assert.deepEqual(first.errors, [])
-})
+}, { needs: ['realIme'] })
 
 await check('編集を渡す途中で打った文字が、打った順に入る', async ({ context, open }) => {
   const { first, back } = await handing(context, open, { time: 1200, fail: true }, (first) => first.commit('の'))
@@ -1184,7 +1199,7 @@ await check('編集を渡す途中で打った題名は、欄に残して知ら�
   await first.press('Enter')
   const kept = await first.until((now) => now.mode === 'ReadOnly')
   await tell(first, { time: 0 })
-  assert.deepEqual([kept.title, kept.titleField], ['灯台', '灯台守'])
+  assert.deepEqual([kept.title, kept.titleField], ['灯台', '灯台守'], JSON.stringify(kept))
   assert.match(kept.notice, /題名を保存できていません/)
   assert.equal(await asks(first), true)
   await second.until((now) => now.mode === 'Writable')
@@ -1203,7 +1218,8 @@ await check('編集を移せずに戻っても、題名の続きを打てる', a
   })
   await first.commit('守')
   await back()
-  assert.equal((await first.probe()).titleField, '灯台守')
+  const field = await first.probe()
+  assert.equal(field.titleField, '灯台守', JSON.stringify(field))
   await first.commit('の娘')
   await first.press('Enter')
   const now = await first.probe()
@@ -1488,7 +1504,7 @@ await check('保存した文章が壊れていたら、新しい作品として�
   await reopens(broken, () => broken.press('Tab', 'Enter'))
   assert.equal((await broken.probe()).dialog, '文章を読めませんでした')
   await broken.page.close()
-  await context.unroute('**/worker.js')
+  await healthy(context)
   assert.equal(await (await open()).text(), '大事な文')
 })
 
@@ -1869,22 +1885,8 @@ for (const vertical of [true, false]) {
   }, vertical ? NARROW : PHONE)
 }
 
-/** 画面の `box` の中で、地の色と違う点の数。 */
-const inked = async (screen, box) => {
-  const picture = await screen.page.screenshot({ clip: box })
-  return screen.page.evaluate(async (base64) => {
-    const bytes = Uint8Array.from(atob(base64), (letter) => letter.charCodeAt(0))
-    const bitmap = await createImageBitmap(new Blob([bytes], { type: 'image/png' }))
-    const canvas = new OffscreenCanvas(bitmap.width, bitmap.height)
-    const context = canvas.getContext('2d')
-    context.drawImage(bitmap, 0, 0)
-    const { data } = context.getImageData(0, 0, bitmap.width, bitmap.height)
-    let count = 0
-    for (let i = 4; i < data.length; i += 4)
-      if (Math.abs(data[i] - data[0]) + Math.abs(data[i + 1] - data[1]) + Math.abs(data[i + 2] - data[2]) > 90) count++
-    return count
-  }, picture.toString('base64'))
-}
+/** 画面の `box` の中で、地の色と違う点の数。写真は Node で読む（picture.mjs）。 */
+const inked = async (screen, box) => inkOf(await screen.page.screenshot({ clip: box }))
 
 for (const vertical of [true, false]) {
   const name = vertical ? '狭い窓・縦書き' : 'スマホ・横書き'

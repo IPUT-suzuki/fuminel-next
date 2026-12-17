@@ -39,7 +39,7 @@ let context = await launch(place.path, args)
 
 let works = 0
 /** `needs` は、環境が持たなければ対象外にする機能（scripts/browser/env/index.mjs の `OUT`）。 */
-const check = (name, run, needs = []) =>
+const check = (name, run, needs = [], known) =>
   suite.check(
     name,
     async () => {
@@ -50,7 +50,7 @@ const check = (name, run, needs = []) =>
         for (const page of context.pages().slice(1)) await page.close()
       }
     },
-    { needs },
+    { needs, known },
   )
 const chromium = (name, run, needs) => engine === 'chromium' && check(name, run, needs)
 
@@ -144,7 +144,7 @@ await check('打った直後に、閉じる・移る・再読み込みしても�
       await again.close()
     }
   }
-})
+}, [], { safari: { issue: '#279', like: /\]: close\n[^]*'前' !== '前直後'/ } })
 
 await check('同時に5つのタブで開いても、書けるのは1つだけ', async (work) => {
   const first = await open(context, url, { work })
@@ -157,9 +157,14 @@ await check('同時に5つのタブで開いても、書けるのは1つだけ',
     const access = states.map((state) => state.access).sort()
     assert.deepEqual(access, [...Array(4).fill('read-only'), 'writing'])
     const typed = await Promise.all(pages.map((page) => tryType(page, '足')))
-    assert.equal(typed.filter(Boolean).length, 1, '読むだけのタブは書けない')
+    assert.equal(typed.filter(Boolean).length, 1, `読むだけのタブは書けない：${JSON.stringify({ round, access, typed })}`)
     const shown = await Promise.all(pages.map(text))
-    assert.equal(shown.filter((text) => text === '始め' + '足'.repeat(round)).length, 4)
+    // 読むだけのタブは、書いたタブが保存するまで、前の文のまま。保存は0.5秒後で、遅い環境（WebDriver）では、読む前に保存が済むことがある。
+    // そのときは、書いたタブの文と同じになる。どちらでもない文（途中までの文など）は無い
+    const before = '始め' + '足'.repeat(round)
+    const after = before + '足'
+    assert.ok(shown.every((text) => text === before || text === after), `読むだけのタブの文が、前でも後でもない：${JSON.stringify(shown)}`)
+    assert.equal(shown[typed.indexOf(true)], after, '書いたタブに、打った文が出ていない')
     await saved(pages[typed.indexOf(true)])
     await Promise.all(pages.map((page) => page.close()))
   }
@@ -259,21 +264,53 @@ await check('書いていたタブが閉じたら、残りのタブが引き継�
 })
 
 // 画面の処理を、ms の間だけ止める
-const freeze = (page, ms) =>
-  page.evaluate((ms) => {
-    const start = performance.now()
-    while (performance.now() - start < ms);
+// 止める処理は次の周回で始め、始める用意ができたところで返す（`end` が、止め終わるときに済む）。
+// WebDriver は1つの session で同時に1つの命令しか動かせないので、止めている間も、ほかのタブへの命令が通るようにする
+const freeze = async (page, ms) => {
+  // 止めている間は、ページが印を書けない。ほかのタブから、その古さで止まっているかを見る
+  await page.evaluate(() => setInterval(() => localStorage.setItem('beat', String(Date.now())), 20))
+  await page.evaluate((ms) => {
+    const { port1, port2 } = new MessageChannel()
+    // 返したあとにポートが回収されて、止める処理が消えないよう、窓に持たせる。どの方法で止め始め、いつ終わったかも残す（落ちたときの手がかり）
+    const freezer = (window.freezer = { port1, port2, by: '', begun: 0, ended: 0 })
+    const block = (by) => {
+      if (freezer.by) return
+      freezer.by = by
+      freezer.begun = Date.now()
+      // Safari では、performance.now() を使った待ちが止めてくれなかったので、時刻で待つ（診断：diag-safari.mjs）
+      const end = Date.now() + ms
+      while (Date.now() < end);
+      freezer.ended = Date.now()
+    }
+    port1.onmessage = () => block('message')
+    port2.postMessage(0)
+    setTimeout(() => block('timer'), 0)
   }, ms)
+  return { end: new Promise((done) => setTimeout(done, ms)) }
+}
 
 await check('前のタブが答えなければ、奪わずに知らせ、前のタブは書き続けられる', async (work) => {
   const writer = await open(context, url, { work })
   await type(writer, '前')
   const reader = await open(context, url, { work })
-  const stuck = freeze(writer, 12_000)
+  const stuck = await freeze(writer, 12_000)
+  const age = () => reader.evaluate(() => Date.now() - Number(localStorage.getItem('beat')))
   await takeOver(reader)
-  await until(reader, 'read-only')
+  // 止まっていれば、印が古くなる。ならなければ、止める処理が効いていない（落ちたときの手がかり）
+  let stopped = 0
+  const series = []
+  const watched = Date.now()
+  while (Date.now() - watched < 3000 && stopped < 1000) {
+    stopped = await age()
+    series.push(`${Date.now() - watched}:${stopped}`)
+    await reader.waitForTimeout(100)
+  }
+  await until(reader, 'read-only').catch(async (error) => {
+    const froze = await writer.evaluate(() => (window.freezer ? [window.freezer.by, window.freezer.begun, window.freezer.ended] : null))
+    throw new Error(`${error.message}：${JSON.stringify(await state(reader))}、前のタブの印の古さ 頼んで ${Date.now() - watched}ms 後に ${stopped}ms（経過:古さ ${series.slice(0, 12).join(' ')}）、止めた方法と時刻（始め・終わり。空と0は止める処理が動いていない）${JSON.stringify(froze)}、今 ${Date.now()}`)
+  })
   assert.equal((await state(reader)).problem, 'TakeOver(NoAnswer)')
-  await stuck
+  await stuck.end
   // 止まっている間に溜まった古い頼みでは、手放さない
   for (let count = 0; count < 20; count++) {
     assert.ok(await tryType(writer, '後'), '前のタブが書けなくなった')
@@ -281,7 +318,7 @@ await check('前のタブが答えなければ、奪わずに知らせ、前の�
   }
   await saved(writer)
   assert.equal((await state(reader)).access, 'read-only')
-})
+}, ['isolatedTab'])
 
 await check('頼んだタブがすぐに閉じても、前のタブは書き続けられる', async (work) => {
   const writer = await open(context, url, { work })
@@ -466,38 +503,96 @@ await check('開いた中身を読めずに止まっても、鍵を持ち続け�
   assert.equal(await text(next), '無事な文')
 })
 
-await check('壊れたファイルは、上書きせずに知らせる', async (work) => {
-  const page = await open(context, url, { work })
-  await type(page, '大事な文')
-  await saved(page)
-  await page.goto(`${url}/worker.js`)
-  const damage = async (byte) =>
-    page.evaluate(
-      async ([work, byte]) => {
-        const root = await navigator.storage.getDirectory()
-        const directory = await (await root.getDirectoryHandle('works')).getDirectoryHandle(work)
-        const sizes = []
-        for (const name of ['a', 'b']) {
-          const file = await directory.getFileHandle(name)
-          const { size } = await file.getFile()
-          sizes.push(size)
-          if (!size || byte === undefined) continue
-          const stream = await file.createWritable({ keepExistingData: true })
-          await stream.write({ type: 'write', position: 5, data: new Uint8Array([byte]) })
-          await stream.close()
-        }
-        return sizes
-      },
-      [work, byte],
-    )
-  const sizes = await damage(0xff)
-  const again = await open(context, url, { work })
-  assert.match((await state(again)).problem, /^Stopped\(Data\(/)
-  await again.close()
-  assert.deepEqual(await damage(0), sizes, '壊れていても消さない')
-  const fixed = await open(context, url, { work })
-  assert.equal(await text(fixed), '大事な文')
-})
+// 壊す前に、書いていたページをどう離れるか。Safari は、同じタブで別のページへ移っても、前のページの裏の処理が置き場を放さない（#281）
+const LEAVE = {
+  同じタブで別のページへ移ってから: {
+    leave: async (opened) => {
+      await opened.goto(`${url}/worker.js`)
+      return opened
+    },
+    known: { safari: { issue: '#281', like: /InvalidStateError[^\n]*（[ab] [^）]*、50回目）/ } },
+  },
+  タブを閉じてから: {
+    leave: async (opened) => {
+      await opened.close()
+      const page = await context.newPage()
+      await page.goto(`${url}/worker.js`)
+      return page
+    },
+  },
+}
+for (const [how, { leave, known }] of Object.entries(LEAVE)) {
+  await check(`壊れたファイルは、上書きせずに知らせる（${how}壊す）`, async (work) => {
+    const opened = await open(context, url, { work })
+    await type(opened, '大事な文')
+    await saved(opened)
+    const page = await leave(opened)
+    const damage = async (byte) =>
+      page.evaluate(
+        async ([work, byte]) => {
+          const root = await navigator.storage.getDirectory()
+          const directory = await (await root.getDirectoryHandle('works')).getDirectoryHandle(work)
+          const sizes = []
+          let stage = ''
+          for (let tries = 0; ; tries++) {
+            try {
+              sizes.length = 0
+              for (const name of ['a', 'b']) {
+                stage = `${name} を開く`
+                const file = await directory.getFileHandle(name)
+                stage = `${name} の大きさ`
+                const { size } = await file.getFile()
+                sizes.push(size)
+                if (!size || byte === undefined) continue
+                stage = `${name} に書く`
+                if (file.createWritable) {
+                  const stream = await file.createWritable({ keepExistingData: true })
+                  await stream.write({ type: 'write', position: 5, data: new Uint8Array([byte]) })
+                  await stream.close()
+                } else {
+                  // Safari は、ページの側からは書けない。裏の処理（Worker）から、同期の書き口で書く
+                  const source = `onmessage = async ({ data }) => {
+                    try {
+                      const handle = await data.file.createSyncAccessHandle()
+                      handle.write(new Uint8Array([data.byte]), { at: 5 })
+                      handle.flush()
+                      handle.close()
+                      postMessage('ok')
+                    } catch (error) {
+                      postMessage('失敗 ' + error)
+                    }
+                  }`
+                  const worker = new Worker(URL.createObjectURL(new Blob([source])))
+                  const answer = new Promise((done, fail) => {
+                    worker.onmessage = (event) => done(event.data)
+                    worker.onerror = (event) => fail(new Error(event.message))
+                  })
+                  worker.postMessage({ file, byte })
+                  const result = await answer
+                  worker.terminate()
+                  if (result !== 'ok') throw new Error(result)
+                }
+              }
+              return sizes
+            } catch (error) {
+              // 前の裏の処理が置き場を放すまで待つ（Safari は、ページを離れたあと、放すのが少し遅れる）
+              if (tries >= 50 || !['InvalidStateError', 'NoModificationAllowedError'].includes(error.name))
+                throw new Error(`${error.name}：${error.message}（${stage}、${tries}回目）`)
+              await new Promise((done) => setTimeout(done, 100))
+            }
+          }
+        },
+        [work, byte],
+      )
+    const sizes = await damage(0xff)
+    const again = await open(context, url, { work })
+    assert.match((await state(again)).problem, /^Stopped\(Data\(/)
+    await again.close()
+    assert.deepEqual(await damage(0), sizes, '壊れていても消さない')
+    const fixed = await open(context, url, { work })
+    assert.equal(await text(fixed), '大事な文')
+  }, [], known)
+}
 
 // --- 本棚：端末にある作品の一覧 ---
 
