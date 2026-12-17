@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # 整形・lint・単体試験・Web 版のビルド。CI と同じものを手元で回す。
-# 引数は cargo test に渡す。--no-run なら、試験を組み立てるだけで動かさない。
+# 引数は cargo nextest run と cargo test --doc に渡す。--no-run なら、試験を組み立てるだけで動かさない。
+# 試験は cargo-nextest（回し直しなし）と、nextest が回さない doctest の2段。
 # 途中の段が落ちても最後まで続け、落ちた段の名前を最後にまとめて出す。
 set -uo pipefail
 cd "$(dirname "$0")/.."
@@ -20,7 +21,15 @@ step() {
 step "整形（cargo fmt）" cargo fmt --all --check
 step "lint（clippy、ネイティブ）" cargo clippy --workspace --all-targets --locked -- -D warnings
 step "lint（clippy、wasm32）" cargo clippy --workspace --locked --target wasm32-unknown-unknown -- -D warnings
-step "試験（cargo test）" cargo test --workspace --locked --no-fail-fast "$@"
+# doctest は組み立てだけにできず、nextest は --no-run と --no-fail-fast を同時に受け付けない。
+# --no-run のときは、nextest は組み立てだけにして、doctest は飛ばす
+case " $* " in
+*" --no-run "*) step "試験（cargo nextest、組み立てだけ）" cargo nextest run --workspace --locked "$@" ;;
+*)
+	step "試験（cargo nextest）" cargo nextest run --workspace --locked --no-fail-fast "$@"
+	step "試験（doctest）" cargo test --doc --workspace --locked --no-fail-fast "$@"
+	;;
+esac
 # 画面の試験の領域と、変えたファイルから回すものを決める処理
 step "画面の試験の領域（areas.test.mjs）" node --test scripts/browser/areas.test.mjs
 step "ブラウザの試験の道具（環境を選ぶ層、対象外の数え方）" node --test scripts/browser/suite.test.mjs scripts/browser/env/webdriver.test.mjs
