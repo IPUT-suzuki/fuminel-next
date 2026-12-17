@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict'
 import { setTimeout as wait } from 'node:timers/promises'
 import { slack } from '../../../scripts/browser/suite.mjs'
-import { fakeKeyboard, faulty, keyboard, killable, tell } from './browser.mjs'
+import { eventually, fakeKeyboard, faulty, keyboard, killable, tell } from './browser.mjs'
 
 export const SAMPLE = `　吾輩は猫である。名前はまだ無い。
 　どこで生れたかとんと見当がつかぬ。何でも薄暗いじめじめした所でニャーニャー泣いていた事だけは記憶している。吾輩はここで始めて人間というものを見た。
@@ -32,8 +32,10 @@ export const ENVS = [
   undo: env.phone ? [256, 24] : [672, 24],
   redo: env.phone ? [292, 24] : [770, 24],
   view: env.phone ? [350, 24] : [852, 24],
-  // 題名が1字だけのときは、ボタンが小さくなるので、左の端を押す
-  title: [20, 24],
+  // 題名が1字だけのときは、ボタンが小さくなるので、左の端を押す。パソコンは左の帯（幅72）の右、スマホは「本棚へ」の右
+  title: env.phone ? [70, 24] : [92, 24],
+  // 題名が1字のときの、ボタン（幅44）の右の端。スマホは「本棚へ」（幅56）の、パソコンは左の帯（幅72）の右から数える
+  titleEdge: env.phone ? [106, 24] : [122, 24],
   take: env.phone ? [321, 76] : [831, 72],
   // 新しい版の案内の「開き直す」
   renew: env.phone ? [341, 76] : [850, 72],
@@ -43,11 +45,16 @@ export const ENVS = [
   confirm: env.phone ? { discard: [210, 406], back: [323, 406] } : { discard: [486, 355], back: [599, 355] },
 }))
 
+/**
+ * 書き方で動きが変わらない操作（本棚、行き来、止まったとき、見た目の部品、記録）を動かす端末。
+ * パソコン1通りと、スマホの指1通り。縦書きと横書きは分けない（tests.md の「端末と書き方を増やす基準」、#287）。
+ */
+export const ONCE = [ENVS[0], ENVS[2]]
+
 /** 道具のボタン1つの高さ。 */
 const bar = (env) => (env.phone ? 40 : 34)
 export const direction = (env) => `localStorage.setItem('fuminel-direction', '${env.vertical ? 'vertical' : 'horizontal'}')`
-export const touching = (screen) => (type, ...points) =>
-  screen.cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y]) => ({ x, y })) })
+export const touching = (screen) => (type, ...points) => screen.touch(type, points)
 
 /** パソコンはマウス、スマホは指で押す。待たずに続けて送れる。 */
 export const hand = (screen, env) => {
@@ -59,29 +66,31 @@ export const hand = (screen, env) => {
     /**
      * 人がいちばん速く連打するよりも速く（0.06秒おきに）`count` 回押す。
      * これより速く送ると、ブラウザが続けて来る押しの一部を取りこぼす（人の手では起きない）。
+     * `gap` を広げて、「2回押して単語を選ぶ」のような、間が決まった押しにも使う。どれも、返事を待たずに送るので、
+     * 混んだ機械で画面が止まっても、間は開かない（待つと、2回目が、続けて押した扱いの時間を過ぎて届く）。
      */
-    mash: async ([x, y], count) => {
+    mash: async ([x, y], count, gap = 60) => {
       // 返事を待たずに送る。混んだ機械で画面が止まっても、押しは順に溜まり、続けて届く（返事を待つと、止まった間に間が開き、連打でなくなる）
       const sent = []
       for (let i = 0; i < count; i++) {
         const one = env.phone ? Promise.all([touch('touchStart', [x, y]), touch('touchEnd')]) : mouse.click(x, y)
         one.catch(() => {})
         sent.push(one)
-        await wait(60)
+        await wait(gap) // 残す：連打の間隔。何ミリ秒おきに押すかが試験の入力
       }
       // 開き直しで画面が入れ替わる最中は、ブラウザが押しの返事を返さないことがある。押しは届いたものとして、次へ進む
-      await Promise.race([Promise.allSettled(sent), wait(2000 * slack)])
+      await Promise.race([Promise.allSettled(sent), wait(2000 * slack)]) // 待つ上限（返事が来ないときに先へ進む）
     },
     /** 押したまま `ms` ミリ秒待ち、離す。 */
     hold: async (x, y, ms = 700) => {
       if (env.phone) {
         await touch('touchStart', [x, y])
-        await wait(ms)
+        await wait(ms) // 残す：押している長さそのものが試験の入力
         await touch('touchEnd')
       } else {
         await mouse.move(x, y)
         await mouse.down()
-        await wait(ms)
+        await wait(ms) // 残す：押している長さそのものが試験の入力
         await mouse.up()
       }
     },
@@ -207,13 +216,20 @@ const count = (text, part) => text.split(part).length - 1
 /** クリップボードへの書き込みは、押したあとで遅れて済む。済むまで待つ。 */
 const copied = async (clipboard, expected, message) => {
   const end = Date.now() + 5000 * slack
-  while ((await clipboard()) !== expected && Date.now() < end) await wait(50)
+  while ((await clipboard()) !== expected && Date.now() < end) await wait(50) // 状態を見直す間隔
   assert.equal(await clipboard(), expected, message)
 }
-export const calm = async (screen) => {
-  await wait(150)
+/**
+ * 画面の時計で `ms` ミリ秒待つ。画面が止まっていた間に溜まった押しも、先に処理される。
+ * 試験側の時計で待つと、画面が止まった間に、前の押しと次の押しが続けて届き、連打に数えられる。
+ */
+export const quiet = async (screen, ms) => {
+  await screen.page.evaluate((ms) => new Promise((done) => setTimeout(done, ms)), ms)
   await screen.settle()
 }
+/** 押したあとの画面が落ち着くまで待つ。描くのが150ミリ秒止まれば、落ち着いたと見なす。 */
+export const calm = (screen) => screen.quiet(150)
+
 /** 押したものを数えるため、裏の処理へ送った頼みを、置き場の名前（作品か、本棚か）と一緒に記録する。 */
 const SENT = `(() => {
   window.sent = []
@@ -236,6 +252,8 @@ const sent = (screen, kind) =>
 
 export const checkMisuse = async ({ check, server }) => {
   for (const env of ENVS) {
+    // 書き方で変わらない操作（帯・読み込み中・描き直しの遅さ）は、ONCE の2通りだけ（#287）
+    const once = (name, run, options) => (ONCE.includes(env) ? check(name, run, options) : undefined)
     const init = (extra = '') => `${env.phone && extra === 'keyboard' ? `(${fakeKeyboard})();` : ''}${direction(env)}`
 
     const undoRedo = async (screen) => {
@@ -308,11 +326,25 @@ export const checkMisuse = async ({ check, server }) => {
         const under = (x) => ({ x: Math.max(0, Math.min(width - 240, x - 120)), y: 50, width: 240, height: 60 })
         for (const [name, [x, y]] of [['題名', env.title], ['元に戻す', env.undo], ['やり直す', env.redo]]) {
           await screen.page.mouse.move(...BLANK)
-          await wait(300)
-          const away = await screen.page.screenshot({ clip: under(x) })
+          // 前の説明が消えて、絵が変わらなくなるまで待つ
+          const shot = () => screen.page.screenshot({ clip: under(x) })
+          let away = await shot()
+          let still = Date.now()
+          await eventually(
+            async () => {
+              const now = await shot()
+              if ((await gap(screen, away, now)) > 0) [away, still] = [now, Date.now()]
+              return Date.now() - still
+            },
+            (span) => span >= 300,
+            `${name}：マウスを外しても、前の説明が消えない。絵が変わらなくなるまでの時間`,
+          )
           await screen.page.mouse.move(x, y)
-          await wait(1500)
-          assert.ok((await gap(screen, away, await screen.page.screenshot({ clip: under(x) }))) > 100, `${name}：マウスを乗せても説明が出ない`)
+          await eventually(
+            async () => gap(screen, away, await shot()),
+            (pixels) => pixels > 100,
+            `${name}：マウスを乗せても説明が出ない。変わった画素の数`,
+          )
         }
       }
       await ordinary(screen, env)
@@ -323,7 +355,7 @@ export const checkMisuse = async ({ check, server }) => {
       // スマホの空の作品では、本文を2回押すと「貼り付け」の帯が出る（#163）。メニューの絵と混ざらないよう、もう1回押して消す
       const dropBar = async () => {
         if (!(await screen.probe()).toolCount) return
-        await wait(600)
+        await quiet(screen, 600) // 残す：前の押しと続けて数えない。押しの間が、続けた押しと見なされる長さより空いていること自体が前提
         await tap(...BLANK)
         assert.equal((await screen.probe()).toolCount, 0, '帯が消えない')
       }
@@ -452,8 +484,7 @@ export const checkMisuse = async ({ check, server }) => {
       // 「コピー」を10回押しても、本文も選んだ所も変わらず、中身は選んだ文
       await mash(toolSpot(now, env, 2), 10)
       await calm(screen)
-      await wait(150)
-      assert.equal(await clipboard(), '吾輩')
+      await copied(clipboard, '吾輩', 'コピーの中身')
       assert.equal(await screen.text(), SAMPLE, 'コピーで本文が変わった')
       now = await screen.probe()
       assert.deepEqual([now.start, now.end], chosen, 'コピーで選んだ所が変わった')
@@ -478,11 +509,11 @@ export const checkMisuse = async ({ check, server }) => {
       // 「切り取り」を10回押しても、切り取るのは1回だけ
       now = await choose(screen, env)
       await mash(toolSpot(now, env, 3), 10)
-      await calm(screen)
-      await wait(150)
       const cut = SAMPLE.replace('吾輩', '')
+      await screen.until((now) => now.length === cut.length)
+      await calm(screen)
       assert.equal(await screen.text(), cut, '切り取りが2回以上効いた、または効かない')
-      assert.equal(await clipboard(), '吾輩')
+      await copied(clipboard, '吾輩', '切り取りの中身')
       // クリップボードに書けないときは、知らせて、本文を消さない
       await screen.page.evaluate(() =>
         Object.defineProperty(navigator, 'clipboard', {
@@ -549,23 +580,38 @@ export const checkMisuse = async ({ check, server }) => {
       const applySpot = (now) => [now.toolsX + 4 + 150 + 29, now.toolsY + 4 + height / 2]
       // 「付ける」を、0.12秒おきに2回、0.06秒おきに10回押す
       for (const [name, press] of [
-        ['2回', async (spot) => (await tap(...spot), await wait(120), await tap(...spot))],
+        ['2回', (spot) => mash(spot, 2, 120)],
         ['10回', (spot) => mash(spot, 10)],
       ]) {
         const opened = await open(true)
         await press(applySpot(opened))
         await calm(screen)
-        assert.equal(await screen.text(), SAMPLE, `「付ける」を${name}押して、本文が変わった`)
-        assert.equal((await screen.probe()).marks, '吾輩《わがはい》', `「付ける」を${name}押して、ルビだけが付かない`)
-        assert.equal(await clipboard(), sentinel, `「付ける」を${name}押して、コピーか切り取りが効いた`)
+        // 落ちたとき、どのボタンが押されたかが分かるよう、帯・受けない間・クリップボードの状態を、失敗の文に載せる
+        try {
+          assert.equal(await screen.text(), SAMPLE, `「付ける」を${name}押して、本文が変わった`)
+          assert.equal((await screen.probe()).marks, '吾輩《わがはい》', `「付ける」を${name}押して、ルビだけが付かない`)
+          assert.equal(await clipboard(), sentinel, `「付ける」を${name}押して、コピーか切り取りが効いた`)
+        } catch (error) {
+          const { toolsX, toolCount, swapBusy, toast, copied: shown, start, end, length, marks } = await screen.probe()
+          const state = { opened: [opened.toolsX, opened.toolsY], now: { toolsX, toolCount, swapBusy, toast, shown, start, end, length, marks }, text: (await screen.text()).slice(0, 12), clipboard: await clipboard() }
+          throw new Error(`${error.message} ${JSON.stringify(state)}`, { cause: error })
+        }
         assert.deepEqual(screen.errors, [], name)
         // 連打が止まって0.4秒たてば、道具は今までどおり1回で効く
-        await screen.until((now) => now.toolsX !== undefined)
-        await wait(500)
-        const settled = await screen.probe()
+        // 受けない間は、画面が教える（`swapBusy`）。決まった時間を待つと、遅い機械で、数え直した分だけ足りなくなる
+        const settled = await screen.until((now) => now.tool2X !== undefined && !now.swapBusy)
         await tap(settled.tool2X, settled.tool2Y)
         await calm(screen)
-        await copied(clipboard, '吾輩', `${name}のあと、「コピー」が効かない`)
+        try {
+          await copied(clipboard, '吾輩', `${name}のあと、「コピー」が効かない`)
+        } catch (error) {
+          const { toolsX, tool2X, tool2Y, swapBusy, toast, copied: shown, start, end, toolCount } = await screen.probe()
+          // 落ちたときの状態は、メッセージを書き換えても表示に出ないので、新しい Error に載せて投げる。
+          // 入力先が背面だと、ブラウザがクリップボードへの書き込みを断るので、前面かも出す
+          const front = await screen.page.evaluate(() => document.hasFocus()).catch(() => '不明')
+          const state = { settled: [settled.tool2X, settled.tool2Y], now: { toolsX, tool2X, tool2Y, toolCount, swapBusy, toast, shown, start, end }, front }
+          throw new Error(`${error.message} ${JSON.stringify(state)}`, { cause: error })
+        }
         await tap(...env.undo)
         await calm(screen)
         assert.equal((await screen.probe()).marks, '', `${name}：戻せない`)
@@ -577,16 +623,14 @@ export const checkMisuse = async ({ check, server }) => {
         await tap(...applySpot(now))
         await calm(screen)
         await screen.until((now) => now.toolsX !== undefined)
-        await wait(500)
+        await quiet(screen, 500) // 残す：前の押しと続けて数えない。押しの間が、続けた押しと見なされる長さより空いていること自体が前提
         now = await screen.probe()
         await tap(now.tool0X, now.tool0Y)
         await calm(screen)
         now = await screen.probe()
         assert.equal(now.toolCount, 3, '読みの欄に「外す」が出ない')
         const remove = [now.tool2X, now.tool2Y]
-        await tap(...remove)
-        await wait(120)
-        await tap(...remove)
+        await mash(remove, 2, 120)
         await calm(screen)
         assert.equal(await screen.text(), SAMPLE, '「外す」を続けて押して、本文が変わった')
         assert.equal((await screen.probe()).marks, '', '「外す」を続けて押して、ルビが残った・傍点が付いた')
@@ -596,9 +640,7 @@ export const checkMisuse = async ({ check, server }) => {
       {
         const now = await choose(screen, env, true)
         const spot = toolSpot(now, env, 0)
-        await tap(...spot)
-        await wait(120)
-        await tap(...spot)
+        await mash(spot, 2, 120)
         await calm(screen)
         assert.equal(await screen.text(), SAMPLE, '「ルビ」を続けて押して、本文が変わった')
         assert.equal((await screen.probe()).marks, '', '「ルビ」を続けて押して、ルビか傍点が付いた')
@@ -651,11 +693,11 @@ export const checkMisuse = async ({ check, server }) => {
         ['とても長い文', '長'.repeat(3000), '長'.repeat(3000)],
       ]
       const body = await screen.text()
-      // 題名が1字でも、ボタンは幅が44ピクセル以上ある（左の端から8ピクセルあと、44ピクセルの右の端を押す。#184）
+      // 題名が1字でも、ボタンは幅が44ピクセル以上ある（左の端から、44ピクセルの右の端を押す。#184）
       await edit('一')
       await confirm()
       assert.equal((await screen.probe()).title, '一')
-      await tap(50, 24)
+      await tap(...env.titleEdge)
       await calm(screen)
       assert.equal((await screen.probe()).titleField, '一', '題名が1字のとき、ボタンの右の端が押せない')
       await confirm()
@@ -805,8 +847,7 @@ export const checkMisuse = async ({ check, server }) => {
       const { height } = screen.page.viewportSize()
       const turned = env.phone ? { width: height, height: width } : { width: 600, height: 420 }
       if (!(await menuOpen(screen, env))) await tap(...env.view)
-      await screen.page.setViewportSize(turned)
-      await calm(screen)
+      await screen.repainted(() => screen.page.setViewportSize(turned))
       // 横長（幅 600 以上）になると、スマホでもパソコンと同じ大きさの並びになる
       const now2 = { phone: false, width: turned.width }
       const size = (await screen.probe()).size
@@ -814,22 +855,19 @@ export const checkMisuse = async ({ check, server }) => {
       await calm(screen)
       assert.notEqual((await screen.probe()).size, size, '向きを変えたあと、メニューの項目が押せない')
       await tap(...item(now2, '中'))
-      await screen.page.setViewportSize({ width, height })
-      await calm(screen)
+      await screen.repainted(() => screen.page.setViewportSize({ width, height }))
       assert.equal((await screen.probe()).size, 18)
       assert.equal(await menuOpen(screen, env), true, '元の向きに戻したら、メニューが消えた')
       await tap(...BLANK)
       // 3. 道具を出したまま向きを変えても、道具は画面の中にある
       now = await choose(screen, env)
-      await screen.page.setViewportSize(turned)
-      await calm(screen)
+      await screen.repainted(() => screen.page.setViewportSize(turned))
       const turnedTools = await screen.probe()
       if (turnedTools.toolsX !== undefined) {
         assert.ok(turnedTools.toolsX >= 0 && turnedTools.toolsX < turned.width - 40, `道具が画面の外 ${turnedTools.toolsX}`)
         assert.ok(turnedTools.toolsY >= 0 && turnedTools.toolsY < turned.height - 20, `道具が画面の外 ${turnedTools.toolsY}`)
       }
-      await screen.page.setViewportSize({ width, height })
-      await calm(screen)
+      await screen.repainted(() => screen.page.setViewportSize({ width, height }))
       assert.equal(await screen.text(), SAMPLE)
       // 4. 「表示」を開いたまま、キーボードを出す。メニューは上に付いたまま、押せる（スマホ）
       if (env.phone) {
@@ -861,27 +899,22 @@ export const checkMisuse = async ({ check, server }) => {
         return SAMPLE.slice(start, end)
       }
       // 2回で単語、3回で段落。間は0.12秒
-      await tap(bandX, bandY)
-      await wait(120)
-      await tap(bandX, bandY)
+      await mash([bandX, bandY], 2, 120)
       await calm(screen)
       assert.equal(await chosen(), '吾輩', '2回押して、単語が選ばれない')
       await tap(...BLANK)
-      await wait(600)
-      for (let i = 0; i < 3; i++) {
-        await tap(bandX, bandY)
-        await wait(120)
-      }
+      await quiet(screen, 600)
+      await mash([bandX, bandY], 3, 120)
       await calm(screen)
       assert.equal(await chosen(), SAMPLE.split('\n')[0], '3回押して、段落が選ばれない')
       // なぞって選ぶ（パソコンはドラッグ、スマホは長押ししてから、そのままなぞる）。本文は変わらない
       await tap(...BLANK)
-      await wait(600)
+      await quiet(screen, 600)
       const along = env.vertical ? [0, 1] : [1, 0]
       if (env.phone) {
         const touch = touching(screen)
         await touch('touchStart', [bandX, bandY])
-        await wait(700)
+        await wait(700) // 残す：長押しと見なされる長さ。置いたまま待ってからなぞること自体が試験の入力
         for (let i = 1; i <= 8; i++) await touch('touchMove', [bandX + along[0] * i * 12, bandY + along[1] * i * 12])
         await touch('touchEnd')
       } else {
@@ -893,7 +926,7 @@ export const checkMisuse = async ({ check, server }) => {
       assert.equal(await screen.text(), SAMPLE)
       // 10回押しても、本文は変わらず、選んだ所は本文の中にある
       await tap(...BLANK)
-      await wait(600)
+      await quiet(screen, 600)
       await mash([bandX, bandY], 10)
       await calm(screen)
       const now = await screen.probe()
@@ -907,13 +940,12 @@ export const checkMisuse = async ({ check, server }) => {
       // 出る・閉じるを30ミリ秒おきに8回。そのあいだに、本文と「元に戻す」を押す
       for (let i = 0; i < 8; i++) {
         await set(i % 2 === 0 ? 300 : 0)
-        await wait(30)
+        await wait(30) // 残す：出し入れの間隔。30ミリ秒おきに出し入れしながら押すこと自体が試験の入力
         await tap(...(i % 3 === 0 ? BLANK : env.undo))
-        await wait(30)
+        await wait(30) // 残す：出し入れの間隔
       }
-      await set(0)
-      await wait(400)
-      await screen.settle()
+      // 閉じたあとの組み直しを待つ
+      await screen.repainted(() => set(0))
       let now = await screen.probe()
       assert.equal(now.roomHeight, undefined, '閉じたのに、狭いまま')
       assert.equal(now.split, 0, '閉じたのに、分かれたまま')
@@ -921,10 +953,8 @@ export const checkMisuse = async ({ check, server }) => {
       // 出したまま横長にして、戻す。書いている所が画面の中にある
       await keyboard(screen, 300)
       const { width, height } = screen.page.viewportSize()
-      await screen.page.setViewportSize({ width: height, height: width })
-      await calm(screen)
-      await screen.page.setViewportSize({ width, height })
-      await calm(screen)
+      await screen.repainted(() => screen.page.setViewportSize({ width: height, height: width }))
+      await screen.repainted(() => screen.page.setViewportSize({ width, height }))
       await keyboard(screen, 0)
       now = await screen.probe()
       assert.equal(now.roomHeight, undefined)
@@ -948,7 +978,7 @@ export const checkMisuse = async ({ check, server }) => {
       }, env.options)
     }
 
-    await check(`変な操作：「表示」のメニューの連打と、道具との重なり、向きの変更、キーボード・${env.name}`, async ({ open }) => {
+    await once(`変な操作：「表示」のメニューの連打と、道具との重なり、向きの変更、キーボード・${env.name}`, async ({ open }) => {
       const screen = await open(init('keyboard'))
       await viewMenu(screen)
       await screen.press('Control+a')
@@ -957,7 +987,7 @@ export const checkMisuse = async ({ check, server }) => {
       if (env.phone) await keyboardStorm(screen)
     }, env.options)
 
-    await check(`変な操作：帯の「元に戻す」「やり直す」と題名を0.7秒押す。パソコンは説明が出る・${env.name}`, async ({ open }) => {
+    await once(`変な操作：帯の「元に戻す」「やり直す」と題名を0.7秒押す。パソコンは説明が出る・${env.name}`, async ({ open }) => {
       await longPress(await open(init()))
     }, env.options)
 
@@ -1052,7 +1082,7 @@ export const checkMisuse = async ({ check, server }) => {
         // 押したまま外へずらして離すと、コピーされない
         await slide(env.rescue.copy, BLANK)
         await calm(screen)
-        await wait(150)
+        await wait(150) // 残す：何も起きないことを、時間をおいて見る間。クリップボードの書き込みが遅れて済んでも、書き換わらないこと
         assert.equal(await clipboard(), sentinel, 'ずらして離したのにコピーされた')
         // 窓の後ろの「表示」と本文は、押しても動かない
         await tap(...env.view)
@@ -1063,11 +1093,9 @@ export const checkMisuse = async ({ check, server }) => {
         assert.deepEqual([behind.size, behind.dialog, behind.start, behind.end], [18, '保存できなくなりました', 9, 9], '窓の後ろが動いた')
         // 窓を開いたまま向きを変える（パソコンは窓の大きさを変える）。窓は出たまま、元の大きさに戻すとボタンが同じ所に戻る
         const { width, height } = screen.page.viewportSize()
-        await screen.page.setViewportSize(env.phone ? { width: height, height: width } : { width: 600, height: 420 })
-        await calm(screen)
+        await screen.repainted(() => screen.page.setViewportSize(env.phone ? { width: height, height: width } : { width: 600, height: 420 }))
         assert.equal((await screen.probe()).dialog, '保存できなくなりました', '向きを変えたら窓が消えた')
-        await screen.page.setViewportSize({ width, height })
-        await calm(screen)
+        await screen.repainted(() => screen.page.setViewportSize({ width, height }))
         // 「コピーせずに開き直す」の確かめる窓。続けて押しても、捨てない（「開き直す」の場所に、確かめる窓の「戻る」が来る）
         await mash(env.rescue.reopen, 10)
         await calm(screen)
@@ -1085,15 +1113,14 @@ export const checkMisuse = async ({ check, server }) => {
         assert.equal((await screen.probe()).dialog, '保存できなくなりました')
         // 「全文をコピー」を10回押しても、コピーするのは同じ全文
         await mash(env.rescue.copy, 10)
-        await wait(150)
-        assert.equal(await clipboard(), '保存した文まだの文')
+        await copied(clipboard, '保存した文まだの文', '全文コピーの中身')
         assert.equal(await screen.text(), '保存した文まだの文')
         // コピーしたあとの「開き直す」は10回押しても、開き直すのは1回で、保存した所から続く
         await screen.page.evaluate(() => (window.before = true))
         await mash(env.rescue.reopen, 10)
         await screen.page.waitForFunction(() => !window.before && window.fuminel, undefined, { timeout: 15000 })
         await screen.ready()
-        await wait(800)
+        await wait(800) // 残す：開き直しが1度で止まること。時間が過ぎても増えないのを確かめる間
         assert.equal(navigations.length, 1, `開き直しが ${navigations.length} 回`)
         assert.equal(await screen.text(), '保存した文')
         // 内部のエラーで止まった窓（捨てる文が無い）。「開き直す」を10回押しても、開き直すのは1回
@@ -1104,7 +1131,7 @@ export const checkMisuse = async ({ check, server }) => {
         await mash(env.reopen, 10)
         await screen.page.waitForFunction(() => !window.before && window.fuminel, undefined, { timeout: 15000 })
         await screen.ready()
-        await wait(800)
+        await wait(800) // 残す：開き直しが1度で止まること。時間が過ぎても増えないのを確かめる間
         assert.equal(navigations.length, 2, `開き直しが ${navigations.length - 1} 回`)
         assert.equal(await screen.text(), '保存した文')
         await ordinary(screen, env)
@@ -1127,7 +1154,7 @@ export const checkMisuse = async ({ check, server }) => {
         await hand(screen, env).mash(env.renew, 10)
         await screen.page.waitForFunction(() => !window.before && window.fuminel, undefined, { timeout: 15000 })
         await screen.ready()
-        await wait(800)
+        await wait(800) // 残す：開き直しが1度で止まること。時間が過ぎても増えないのを確かめる間
         assert.equal(navigations.length, 1, `開き直しが ${navigations.length} 回`)
         assert.equal(await screen.text(), '前の文。鬱蒼たる竈')
         // 部品が無いふりをして出た、読み込みの失敗の記録は、開き直す前の分
@@ -1160,7 +1187,7 @@ export const checkMisuse = async ({ check, server }) => {
     }
 
     // --- 読み込み中 ---
-    await check(`変な操作：読み込み中の画面を続けて押しても、開き終えたらすぐ打てる・${env.name}`, async ({ open }) => {
+    await once(`変な操作：読み込み中の画面を続けて押しても、開き終えたらすぐ打てる・${env.name}`, async ({ open }) => {
       // 読み込み中の画面が消えるまで、描き直しを0.6秒ずつ待たせる
       const slow = `(() => {
         const request = window.requestAnimationFrame.bind(window)
@@ -1179,7 +1206,7 @@ export const checkMisuse = async ({ check, server }) => {
     }, env.options)
 
     // --- 描き直しの遅い端末 ---
-    await check(`変な操作：描き直しが遅い端末で、消えたはずのメニューや帯を続けて押しても、効くのは1回だけ・${env.name}`, async ({ open }) => {
+    await once(`変な操作：描き直しが遅い端末で、消えたはずのメニューや帯を続けて押しても、効くのは1回だけ・${env.name}`, async ({ open }) => {
       // 次の描き直しまで、`window.slow` ミリ秒待たせる
       const slow = `(() => {
         window.slow = 0
@@ -1195,11 +1222,11 @@ export const checkMisuse = async ({ check, server }) => {
         await lag(700)
         for (let i = 0; i < times; i++) {
           await tap(...spot)
-          await wait(100)
+          await wait(100) // 残す：押す間隔。描き直しが遅れている間に、0.1秒おきに押すこと自体が試験の入力
         }
         await lag(0)
-        await wait(900)
-        await calm(screen)
+        // 遅らせていた描き直しが出尽くすまで、遅れの長さ（700ms）より長く、描かれないのを待つ
+        await screen.quiet(800)
       }
       await screen.page.evaluate(() => navigator.clipboard.writeText('貼る字'))
       const pasted = SAMPLE.replace('吾輩', '貼る字')
@@ -1251,7 +1278,7 @@ export const checkMisuse = async ({ check, server }) => {
         await calm(screen)
         for (let i = 1; i < 10; i++) {
           await right(300 + i * 10, 400)
-          await wait(60)
+          await wait(60) // 残す：連打の間隔
         }
         await screen.settle()
         let now = await screen.probe()
@@ -1267,7 +1294,7 @@ export const checkMisuse = async ({ check, server }) => {
           // 最後だけ、前のメニューが描かれてから押す。描き直す前は、もう無いメニューの上を押したことになる
           if (i === 9) await calm(screen)
           await right(...places[i % 2])
-          await wait(i % 3 === 0 ? 0 : 60)
+          await wait(i % 3 === 0 ? 0 : 60) // 残す：連打の間隔
         }
         await calm(screen)
         now = await screen.probe()
@@ -1297,13 +1324,16 @@ export const checkMisuse = async ({ check, server }) => {
           assert.deepEqual([now.menuX, now.menuY], at, `選んだ文のメニューのあと、${at}を右クリック ${first}`)
         }
         await screen.press('Escape')
+        await calm(screen)
+        assert.equal((await screen.probe()).menuX, undefined, '閉じたはずのメニューが残った')
         // 「貼り付け」を10回押しても、貼るのは1回
         await screen.page.evaluate(() => navigator.clipboard.writeText('貼る字'))
         await right(...MIDDLE)
         await calm(screen)
+        assert.equal((await screen.probe()).start, (await screen.probe()).end, '字の無い所の右クリックで、選びが残った')
         await mash(await spot(2), 10)
+        await screen.until((now) => now.length > SAMPLE.length)
         await calm(screen)
-        await wait(150)
         const pasted = await screen.text()
         assert.equal(count(pasted, '貼る字'), 1, `貼り付けが ${count(pasted, '貼る字')} 回`)
         assert.equal(pasted.length, SAMPLE.length + 3)
@@ -1312,10 +1342,10 @@ export const checkMisuse = async ({ check, server }) => {
         await right(now.bandX, now.bandY)
         await calm(screen)
         await mash(await spot(0), 10)
+        await screen.until((now) => now.length < pasted.length)
         await calm(screen)
-        await wait(150)
         assert.equal(await screen.text(), pasted.replace('吾輩', ''), '切り取りが2回以上効いた、または効かない')
-        assert.equal(await clipboard(), '吾輩')
+        await copied(clipboard, '吾輩', '切り取りの中身')
         // 「表示」のメニューと右クリックのメニューは、同時には開かない
         await menuOpen(screen, env, true)
         await tap(...env.view)
@@ -1331,12 +1361,10 @@ export const checkMisuse = async ({ check, server }) => {
         await tap(...BLANK)
         // 右クリックのメニューを開いたまま窓の大きさを変えても、押せて、閉じられる
         await right(...MIDDLE)
-        await screen.page.setViewportSize({ width: 500, height: 420 })
-        await calm(screen)
+        await screen.repainted(() => screen.page.setViewportSize({ width: 500, height: 420 }))
         assert.notEqual((await screen.probe()).menuX, undefined)
         await screen.press('Escape')
-        await screen.page.setViewportSize({ width: 900, height: 640 })
-        await calm(screen)
+        await screen.repainted(() => screen.page.setViewportSize({ width: 900, height: 640 }))
         assert.equal((await screen.probe()).menuX, undefined)
         await ordinary(screen, env)
       }, env.options)

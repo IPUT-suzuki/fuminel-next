@@ -5,7 +5,7 @@ description: Fuminel の画面を実際に動かして確かめる手順と道�
 
 # 画面を動かして確かめる
 
-1. **組む**：`PROFILE=fast ./crates/web/build.sh`。初めての worktree では `pnpm --dir crates/web/check install --frozen-lockfile` も要る
+1. **組む**：`./scripts/heavy.sh ./crates/web/build.sh`（既定が fast）。初めての worktree では `pnpm --dir crates/web/check install --frozen-lockfile` も要る
 2. **選ぶ**：`git diff --name-only origin/dev...` を見て、下の表から当てはまる行を全部選ぶ。当てはまらない行は試さない
 3. **動かす**：選んだ行の操作を台本に書き、`drive.mjs` で流す。パソコンとスマホ、縦書きと横書きの4通りで、同じ操作が順に動く
 
@@ -18,7 +18,7 @@ description: Fuminel の画面を実際に動かして確かめる手順と道�
    }
    ```
 
-   `node .claude/skills/verify/drive.mjs <台本> <写真のフォルダ> [名前の一部]`
+   `./scripts/heavy.sh node .claude/skills/verify/drive.mjs <台本> <写真のフォルダ> [名前の一部]`
 4. **見る**：写真を1枚ずつ開き、初めて使う作家の目で、迷う所・手間・見た目の粗を書き出す。粗は直すか、報告の先頭に書く
 5. **残す**：見つけた不具合は `.claude/rules/tests.md` に従って試験にする。PR の「確認したこと」に、`動かした：<選んだ行と結果>` か `動かしていない：<理由>` を必ず1行書く
 

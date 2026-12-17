@@ -234,7 +234,8 @@ pub fn shelf_mirror(name: &str, wrote: bool, force: bool) -> bool {
     with(|work| {
         shelf(|session| {
             work.read(|work| {
-                session.update(|shelf, now| shelf.mirror(name, work, wrote, force, now, wall()))
+                session
+                    .update(|shelf, now| shelf.mirror(name, work, None, wrote, force, now, wall()))
             })
         })
     })
@@ -262,7 +263,7 @@ fn done(result: Result<(), app::ShelfError>) -> String {
 
 #[wasm_bindgen]
 pub fn shelf_trash(name: &str) -> String {
-    shelf(|session| done(session.update(|shelf, now| shelf.trash(name, now))))
+    shelf(|session| done(session.update(|shelf, now| shelf.trash(name, now, wall()))))
 }
 
 #[wasm_bindgen]

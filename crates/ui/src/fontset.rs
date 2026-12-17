@@ -1,7 +1,11 @@
 //! 見た目ごとの書体。画面を出す前に読むのは、選んだ見た目の文言用だけ。
 //! 題名用と数字用は、画面が出たあとに読む。届くまでは、ほかの書体で出す。
 
-use std::{borrow::Cow, cell::RefCell, collections::HashMap, collections::HashSet};
+use std::{
+    borrow::Cow,
+    cell::{Cell, RefCell},
+    collections::{HashMap, HashSet},
+};
 
 use gpui::App;
 
@@ -36,13 +40,40 @@ type Loaded = HashMap<(Kind, Role), Option<HashSet<char>>>;
 
 thread_local! {
     static LOADED: RefCell<Loaded> = RefCell::new(HashMap::new());
+    /// 題名用の書体のバイト列。縦書きの題名を組むのに使う
+    static TITLES: RefCell<HashMap<Kind, &'static [u8]>> = RefCell::new(HashMap::new());
+    /// 本文の明朝の核
+    static BODY_CORE: Cell<Option<&'static [u8]>> = const { Cell::new(None) };
+}
+
+/// 本文の明朝の核を覚える。画面を作るとき、本文の書体を登録したあとで1度呼ぶ。
+/// 本棚の縦書きの題名と文の続きを、本文と同じ組版で組むのに使う。
+pub fn set_body_font(core: &'static [u8]) {
+    BODY_CORE.set(Some(core));
+}
+
+pub(crate) fn body_core() -> Option<&'static [u8]> {
+    BODY_CORE.get()
+}
+
+/// この見た目の題名用の書体のバイト列。登録していなければ `None`。
+pub fn title_bytes(kind: Kind) -> Option<&'static [u8]> {
+    TITLES.with_borrow(|titles| titles.get(&kind).copied())
 }
 
 /// 書体を登録する。登録したあとは、画面を描き直す。
 pub fn register(kind: Kind, role: Role, bytes: Vec<u8>, cx: &mut App) -> Result<(), String> {
     let coverage = (role == Role::Title).then(|| covered(&bytes));
+    let font = if role == Role::Title {
+        // 題名用は、縦書きの組版にも使うので、画面が終わるまで持つ。gpui にも同じものを渡して、写しを作らない
+        let bytes: &'static [u8] = bytes.leak();
+        TITLES.with_borrow_mut(|titles| titles.insert(kind, bytes));
+        Cow::Borrowed(bytes)
+    } else {
+        Cow::Owned(bytes)
+    };
     cx.text_system()
-        .add_fonts(vec![Cow::Owned(bytes)])
+        .add_fonts(vec![font])
         .map_err(|error| format!("{error:#}"))?;
     LOADED.with_borrow_mut(|loaded| loaded.insert((kind, role), coverage.flatten()));
     cx.refresh_windows();

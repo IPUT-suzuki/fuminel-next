@@ -11,10 +11,10 @@ use model::Style;
 use platform_web::Session;
 use wasm_bindgen::{JsCast, prelude::*};
 
-use crate::{
-    book::{DEVICE, work_in_address},
-    messages,
-};
+use crate::{address, book::DEVICE, messages};
+
+/// アドレスに `?work=` が無いときに取り出す作品。本棚が無かった頃に書いた作品の名前。
+const LEGACY: &str = "work";
 
 /// 取り出す文章の書き方。ルビは `｜親文字《よみ》`、傍点は `《《文字》》`
 const OPTIONS: ExportOptions = ExportOptions {
@@ -52,7 +52,13 @@ pub fn rescue(worker: String, ready: Function) {
             }
         }
     };
-    match Session::open(&worker, &work_in_address(), DEVICE, changed, |_| {}) {
+    match Session::open(
+        &worker,
+        &address::current().unwrap_or_else(|| LEGACY.to_owned()),
+        DEVICE,
+        changed,
+        |_| {},
+    ) {
         Ok(opened) => *session.borrow_mut() = Some(opened),
         Err(error) => {
             if let Some(reply) = finish.take() {

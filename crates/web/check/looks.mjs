@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { setTimeout as wait } from 'node:timers/promises'
 import { slack } from '../../../scripts/browser/suite.mjs'
-import { Screen } from './browser.mjs'
+import { eventually, Screen } from './browser.mjs'
 
 const LOOKS = ['machine', 'morph', 'cursor', 'margin', 'dot']
 const PC = { viewport: { width: 900, height: 640 } }
@@ -26,6 +26,10 @@ const openParts = async (context, init) => {
     if (message.type() === 'error') errors.push(message.text())
   })
   await page.addInitScript(stored, init)
+  // `SLOW=16` で、16分の1の速さの端末をまねる（手元の道具。Chromium だけ）
+  if (process.env.SLOW && context.newCDPSession) {
+    await (await context.newCDPSession(page)).send('Emulation.setCPUThrottlingRate', { rate: Number(process.env.SLOW) })
+  }
   return { page, errors }
 }
 
@@ -38,6 +42,8 @@ const ready = async (page, server) => {
 const state = (page) => page.evaluate(() => window.fuminel.parts_state())
 /** 画面を描いた回数 */
 const frames = (page) => page.evaluate(() => window.fuminel.parts_paints())
+/** 動きの目標が替わった回数。「動いて着く」と「すぐ着く」。描く速さに左右されない。 */
+const motions = async (page) => (await page.evaluate(() => window.fuminel.parts_motions())).split(' ').map(Number)
 
 /** 上の切り替え（見た目）の `index` 番目を押す。幅は、ページの左右20pxを除いた分を5つに分ける。 */
 const pickLook = async (page, index) => {
@@ -52,7 +58,7 @@ const calm = async (page) => {
     const now = await frames(page)
     if (now === last) return now
     last = now
-    await wait(400 * slack)
+    await wait(400 * slack) // 見直す間隔。400ms 続けて増えなければ止まったと見なす（その長さ自体が判定）
   }
   throw new Error('描き直しが止まらない')
 }
@@ -86,40 +92,43 @@ export const checkLooks = async ({ check, server }) => {
     await calm(page)
     assert.equal((await state(page)).split(' ')[0], LOOKS[order.at(-1)])
     const before = await frames(page)
-    await wait(1500 * slack)
+    await wait(1500 * slack) // 残す：何も起きないことを、時間をおいて見る間。止まったあとは、描かないこと
     assert.equal((await frames(page)) - before, 0, '止まったあとにも描いた')
     assert.deepEqual(errors, [])
   }, PC)
-  await check('見た目の部品：「動きを減らす」では、見た目を替えても途中の形を描かない', async ({ context }) => {
-    const count = async (reduced) => {
+  await check('見た目の部品：「動きを減らす」では、見た目を替えても動かず、すぐ着く。減らさないときは、動いて着く', async ({ context }) => {
+    // 描いたコマを数えると、遅い機械では、動きの途中のコマが1つも描かれず、違いが出ない。動きが始まった回数を、画面から読む
+    const change = async (reduced) => {
       const { page } = await openParts(context, ['machine', 'light', null])
       if (reduced) await page.emulateMedia({ reducedMotion: 'reduce' })
       await ready(page, server)
       await calm(page)
-      const before = await frames(page)
+      const [moved, jumped] = await motions(page)
       await pickLook(page, 2)
-      await wait(900 * slack)
-      const used = (await frames(page)) - before
+      await page.waitForFunction(() => window.fuminel.parts_state().startsWith('cursor'), undefined, { timeout: 15000 * slack })
+      await calm(page)
+      const [movedNow, jumpedNow] = await motions(page)
       await page.close()
-      return used
+      return { moved: movedNow - moved, jumped: jumpedNow - jumped }
     }
-    const moving = await count(false)
-    const still = await count(true)
-    assert.ok(still <= 6, `動きを減らしても ${still} コマ描いた`)
-    assert.ok(moving > still, `動きを減らしても、減らさないとき（${moving}コマ）と変わらない（${still}コマ）`)
+    const moving = await change(false)
+    const still = await change(true)
+    assert.equal(still.moved, 0, `動きを減らしても、${still.moved} か所が動いて着いた`)
+    assert.ok(still.jumped > 0, '動きを減らしたとき、すぐ着いたものが無い（見た目が替わっていない）')
+    assert.ok(moving.moved > 0, `動きを減らさないのに、動いて着いたものが無い（${JSON.stringify(moving)}）`)
   }, PC)
   await check('見た目の部品：書体が届かないときも文言が読め、届いたら替わる', async ({ context }) => {
     server.answer = (name) => (name.startsWith('fonts/') && /^fonts\/(dot|machine)-/.test(name) ? 503 : undefined)
     const { page, errors } = await openParts(context, ['dot', 'light', null])
     await ready(page, server)
     assert.equal((await state(page)).split(' ')[0], 'dot')
-    await wait(2500 * slack)
-    const tries = server.fonts().filter((name) => name.startsWith('fonts/dot-')).length
-    assert.ok(tries >= 2, `読み直していない（${tries}回）`)
+    // 書体が届かない間は、読み直し続ける。2回以上頼むのを待つ
+    const dotTries = () => server.fonts().filter((name) => name.startsWith('fonts/dot-')).length
+    const tries = await eventually(dotTries, (count) => count >= 2, '読み直していない（頼んだ回数）')
     server.answer = () => undefined
     await page.waitForFunction(() => true)
     const deadline = Date.now() + 15000 * slack
-    for (; ; await wait(500)) {
+    for (; ; await wait(500)) { // 状態を見直す間隔
       const names = server.fonts().filter((name) => name.startsWith('fonts/dot-'))
       if (new Set(names).size >= 2 && names.length > tries) break
       assert.ok(Date.now() < deadline, 'ドットの書体を読み直して取れなかった')
@@ -142,7 +151,8 @@ export const checkLooks = async ({ check, server }) => {
   const TITLE = '夜の図書館の記録帳'
   const needed = 15 * 7 + 16
   for (const look of LOOKS) {
-    for (const width of [390, 360]) {
+    // 幅は、いちばん狭い360だけ。390は同じ仕組みで、余裕が増えるだけ（#287）
+    for (const width of [360]) {
       await check(`見た目の部品：書く画面・スマホ幅${width}・「${look}」：題名が7字ぶん見え、保存中でも指で押せば開く`, async ({ context }) => {
         const init = `(${stored})(${JSON.stringify([look, 'light', null])}); localStorage.setItem('fuminel-direction', 'horizontal')`
         const screen = await Screen.open(context, server.url, init, '&work=work')

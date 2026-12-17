@@ -327,8 +327,7 @@ export const session = async ({ context, url, device }) => {
   await attach(await open())
 
   // --- 指とマウス ---
-  const touch = (type, ...points) =>
-    env.screen.cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y]) => ({ x, y })) })
+  const touch = (type, ...points) => env.screen.touch(type, points)
   const gesture = async (step) => {
     const { page } = env.screen
     const { at, path = [], ms = 0, second, repeat = 1, gap = 0 } = step
@@ -339,21 +338,21 @@ export const session = async ({ context, url, device }) => {
         await touch('touchStart', ...points(at))
         for (const p of path) {
           await touch('touchMove', ...points(p))
-          await pause(16)
+          await pause(16) // 残す：指の動きの間隔
         }
-        if (ms) await pause(ms)
+        if (ms) await pause(ms) // 残す：押している長さそのものが入力
         await touch(cancel ? 'touchCancel' : 'touchEnd')
       } else {
         await page.mouse.move(...at)
         await page.mouse.down()
         for (const p of path) {
           await page.mouse.move(...p, { steps: 3 })
-          await pause(16)
+          await pause(16) // 残す：指の動きの間隔
         }
-        if (ms) await pause(ms)
+        if (ms) await pause(ms) // 残す：押している長さそのものが入力
         await page.mouse.up()
       }
-      if (gap) await pause(gap)
+      if (gap) await pause(gap) // 残す：次の操作までの間隔そのものが入力
     }
   }
   const tap = (at) => gesture({ at })
@@ -467,7 +466,7 @@ export const session = async ({ context, url, device }) => {
         if (env.menu !== false) env.menu = null
         return { maybe: true }
       case 'wait':
-        await pause(step.ms)
+        await pause(step.ms) // 残す：待つ長さそのものが入力（でたらめな順の1つ）
         return {}
       case 'key':
         if (env.menu === true) env.menu = null
@@ -503,10 +502,9 @@ export const session = async ({ context, url, device }) => {
       case 'rotate': {
         const rotated = env.size.width > env.size.height
         const next = rotated ? device.options.viewport : ROTATED
-        await screen.page.setViewportSize(next)
+        await screen.repainted(() => screen.page.setViewportSize(next))
         env.size = next
         env.menu = null
-        await pause(300)
         // 向きを替えると、キーボードの高さも替わる。横長では、見える高さを残す
         if (env.hidden > 0) {
           env.hidden = Math.min(env.hidden, Math.max(0, next.height - MIN_SEEN))
@@ -585,7 +583,7 @@ export const session = async ({ context, url, device }) => {
     const until = Date.now() + 30000 * slack
     let { paints } = await env.screen.probe()
     for (;;) {
-      await pause(120)
+      await pause(120) // 状態を見直す間隔
       const now = (await env.screen.probe()).paints
       if (now === paints) return
       found(Date.now() < until, '描き続ける', '勢いが止まらず、描き続けている')
@@ -613,7 +611,7 @@ export const session = async ({ context, url, device }) => {
       }
       // 位置が落ち着くまで待つ。待ったあとに動いたら、それは不具合
       now = await screen.until((state) => !state.gliding)
-      await pause(150)
+      await pause(150) // 残す：待ったあとに動いたら、それは不具合。何も起きないことを、時間をおいて見る間
       now = await refresh()
       const [from, to, text] = [now.start, now.end, env.text]
       await screen.commit('x')
@@ -648,7 +646,7 @@ export const session = async ({ context, url, device }) => {
       let paints = (await screen.probe()).paints
       while (Date.now() - calm < 1500) {
         found(Date.now() < until, '描き続ける', '操作をやめても、描き続けている')
-        await pause(100)
+        await pause(100) // 状態を見直す間隔
         const now = (await screen.probe()).paints
         if (now !== paints) [paints, calm] = [now, Date.now()]
       }

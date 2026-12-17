@@ -21,6 +21,7 @@ jobs:
     timeout-minutes: 5
     outputs:
       code: ${{ steps.changes.outputs.code }}
+      areas: ${{ steps.changes.outputs.areas }}
       browser: ${{ steps.changes.outputs.browser }}
       shards: ${{ steps.changes.outputs.shards }}
     steps:
@@ -110,8 +111,12 @@ jobs:
   browser:
     needs: [changes, web]
     if: github.event_name == 'pull_request' && needs.changes.outputs.browser != ''
-    runs-on: ubuntu-24.04
+    # 試験の環境は最新の版で回す（.claude/rules/tests.md の「環境の版」）。使った版は、仕事の要約に出る
+    runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      # 回す領域（scripts/browser/areas.mjs）。main への PR は、領域に関わらず全部
+      CHECK_AREAS: ${{ github.base_ref == 'main' && 'all' || needs.changes.outputs.areas }}
     strategy:
       fail-fast: false
       matrix:
@@ -127,6 +132,7 @@ jobs:
       - run: |
           tar -xf built.tar
           npm install --global pnpm@12.26.0
+          # CHECK_ENV を付けないので、Chromium（パソコンとスマホのまね）で回す
           ./scripts/browser/run.sh --test --shard=${{ matrix.shard }}/${{ strategy.job-total }} ${{ needs.changes.outputs.browser }}
 
   # 必須の試験は、この check だけ。要らない仕事は飛ばしてよいが、落ちたものや止めたものがあれば通さない

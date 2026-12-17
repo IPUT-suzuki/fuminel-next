@@ -21,7 +21,9 @@ step "整形（cargo fmt）" cargo fmt --all --check
 step "lint（clippy、ネイティブ）" cargo clippy --workspace --all-targets --locked -- -D warnings
 step "lint（clippy、wasm32）" cargo clippy --workspace --locked --target wasm32-unknown-unknown -- -D warnings
 step "試験（cargo test）" cargo test --workspace --locked --no-fail-fast "$@"
-
+# 画面の試験の領域と、変えたファイルから回すものを決める処理
+step "画面の試験の領域（areas.test.mjs）" node --test scripts/browser/areas.test.mjs
+step "ブラウザの試験の道具（suite.test.mjs）" node --test scripts/browser/suite.test.mjs
 # ブラウザの試験（scripts/browser/run.sh）が使うものと同じ設定で組む。CI では、別の機械が組むときに飛ばす
 if [ -z "${SKIP_WEB:-}" ]; then
 	step "Web 版の組み立て（web）" cargo build --profile fast -p web --locked --target wasm32-unknown-unknown

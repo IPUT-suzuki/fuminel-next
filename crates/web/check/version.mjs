@@ -42,7 +42,7 @@ export const checkVersion = async ({ check, server, SAMPLE }) => {
     const screen = new Screen(page)
     screen.navigations = 0
     page.on('framenavigated', (frame) => frame === page.mainFrame() && (screen.navigations += 1))
-    await page.goto(`${server.url}/?check${query}`)
+    await page.goto(`${server.url}/?check${query}&work=work`)
     return screen
   }
   const opened = async (screen) => {
@@ -52,7 +52,7 @@ export const checkVersion = async ({ check, server, SAMPLE }) => {
   /** 案内が出て、そのあとしばらく、また開き直さないのを待つ。 */
   const told = async (screen) => {
     await screen.page.waitForFunction((text) => document.getElementById('status')?.textContent === text, MESSAGE, { timeout: 15_000 * slack })
-    await new Promise((done) => setTimeout(done, 1000))
+    await new Promise((done) => setTimeout(done, 1000)) // 残す：何も起きないことを、時間をおいて見る間。案内が出たあと、勝手に開き直さないこと
   }
   const lines = (server, from) => server.raw.slice(from).filter((name) => name.startsWith('v/'))
   const versionOf = (name) => name.split('/')[1]
@@ -68,7 +68,8 @@ export const checkVersion = async ({ check, server, SAMPLE }) => {
     await blank.close()
   }
 
-  for (const file of ['app.css', 'main.js', 'fonts.js', 'web.js', 'web_bg.wasm', 'worker.js', 'storage-worker.js', 'storage-worker_bg.wasm']) {
+  // 入口（boot.js、下の試験）と、版のフォルダの中（wasm）の2つだけ。ほかのファイルは、同じ頼み方・同じ入れ替わりの扱いで、頼む先の名前しか違わない（#287）
+  for (const file of ['web_bg.wasm']) {
     await check(`配信の版：${file} を頼む前に版が入れ替わっても、自動で1回だけ開き直し、新しい版だけで開く。前に書いた文章が残っている`, async ({ open, context }) => {
       await written(open, context)
       const old = current(server)
@@ -92,7 +93,7 @@ export const checkVersion = async ({ check, server, SAMPLE }) => {
       assert.ok(after.length > 0 && after.every((name) => versionOf(name) === NEXT), `開き直したあとに前の版を頼んだ：${after}`)
       assert.equal(await screen.page.evaluate((key) => sessionStorage.getItem(key), KEY), NEXT)
       return `最後の index.html のあとに頼んだ ${after.length}個、すべて新しい版`
-    })
+    }, { needs: ['clearCache'] })
   }
 
   await check('配信の版：index.html が読む boot.js の ?v= が、dist/boot.js の SHA-256 の頭16文字と同じ', async () => {
@@ -122,7 +123,7 @@ export const checkVersion = async ({ check, server, SAMPLE }) => {
     assert.ok(after.length > 0 && after.every((name) => versionOf(name) === NEXT), `開き直したあとに前の版を頼んだ：${after}`)
     assert.equal(await screen.page.evaluate((key) => sessionStorage.getItem(key), KEY), NEXT)
     return `旧 ${old}、最後の index.html のあとに頼んだ ${after.length}個、すべて新しい版`
-  })
+  }, { needs: ['clearCache'] })
 
   await check('配信の版：入れ替わっていないのに読めないときは、開き直さずに案内を出す。押して開き直しても、また案内を出す', async ({ context }) => {
     server.answer = (name) => (name.endsWith('/web.js') ? 404 : undefined)
@@ -179,7 +180,7 @@ export const checkVersion = async ({ check, server, SAMPLE }) => {
     const screen = await load(context, { init: denied })
     await told(screen)
     assert.equal(screen.navigations, 1)
-  })
+  }, { needs: ['clearCache'] })
 
   await check('配信の版：同じ版を2度目に開くとき、頼むのは index.html だけ（boot.js も v/ のファイルも頼まない）', async ({ context, open }) => {
     const first = await open()

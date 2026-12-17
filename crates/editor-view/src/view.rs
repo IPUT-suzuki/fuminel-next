@@ -372,6 +372,11 @@ impl EditorView {
         self.can_type() && self.editor.can_redo()
     }
 
+    /// 変換の途中の文字があるか。
+    pub fn is_composing(&self) -> bool {
+        self.editor.marked().is_some()
+    }
+
     pub fn mode(&self) -> Mode {
         self.mode
     }
@@ -1480,6 +1485,10 @@ impl EditorView {
         let gone = matches!(self.tools.copied, Some(Copied::Gone));
         set("copyGone", gone.into());
         set("dragging", self.is_dragging().into());
+        set(
+            "swapBusy",
+            self.tools.swap.is_busy_at(Instant::now()).into(),
+        );
         if let Some(size) = self.tools.size {
             set("toolsW", f32::from(size.width).into());
             set("toolsH", f32::from(size.height).into());

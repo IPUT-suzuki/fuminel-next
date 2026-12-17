@@ -20,7 +20,7 @@ RUN --mount=type=secret,id=FUMINEL_GPUI_DEPLOY_KEY,env=FUMINEL_GPUI_DEPLOY_KEY \
     --mount=type=cache,target=/usr/local/cargo/git \
     --mount=type=cache,target=/src/target \
     ./scripts/private-deps.sh \
-    && ./crates/web/build.sh \
+    && PROFILE=release ./crates/web/build.sh \
     && ./spikes/crypto-bench/build.sh \
     && cp -r target/crypto-bench/full measure \
     && find dist measure -type f -size +1k -exec brotli -q 11 -k {} + \

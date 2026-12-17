@@ -8,6 +8,7 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { slack } from '../../../scripts/browser/suite.mjs'
+import { eventually, steady, TITLE_AT } from './browser.mjs'
 import { choose, direction, ENVS, hand, toolSpot } from './misuse.mjs'
 
 const WORD = 'ここで止まる'
@@ -105,7 +106,7 @@ export const checkRescue = async ({ check, server }) => {
     await screen.commit('わがはい')
     await screen.press('Enter')
     assert.equal((await screen.probe()).marks, '吾輩《わがはい》')
-    await wait(500)
+    await screen.quiet(500)
     const next = env.vertical ? 'ArrowDown' : 'ArrowRight'
     await screen.press('Control+Home', ...Array(4).fill(next), `Shift+${next}`)
     await tap(...toolSpot(await screen.until((now) => now.toolsX !== undefined), env, 1))
@@ -121,7 +122,7 @@ export const checkRescue = async ({ check, server }) => {
     const screen = await open(`${direction(env)};${init};${CRASHING}`)
     await screen.paste(body)
     if (title) {
-      await screen.page.mouse.click(40, 24)
+      await screen.page.mouse.click(...TITLE_AT)
       await screen.settle()
       await screen.press('Control+a')
       await screen.commit(title)
@@ -166,7 +167,7 @@ export const checkRescue = async ({ check, server }) => {
       })
       const errors = screen.errors.length
       const mark = await take(screen, env)
-      assert.equal(await screen.page.evaluate(() => location.search), '?check&rescue')
+      assert.equal(await screen.page.evaluate(() => location.search), '?check&work=work&rescue')
       assert.equal(await screen.page.locator('#loading').count(), 0)
       assert.equal(await screen.page.textContent('#rescue-title'), '文章を取り出す')
       assert.equal(await screen.page.textContent('#rescue-text'), `『霧笛』　全${inline(count)}字`)
@@ -190,7 +191,8 @@ export const checkRescue = async ({ check, server }) => {
       return `全${count}字、${expected.length}字をコピー`
     }, env.options)
 
-    for (const [title, name] of [['霧笛/の夜', '霧笛_の夜.txt'], ['', '無題の作品.txt']]) {
+    // ファイルの中身は、押す道具で変わらない。パソコンだけ（#287）
+    for (const [title, name] of env.phone ? [] : [['霧笛/の夜', '霧笛_の夜.txt'], ['', '無題の作品.txt']]) {
       await check(`止まったとき：「ファイルに書き出す」で、${title ? '題名に / があっても' : '題名が空でも'}、UTF-8（BOM なし）のファイルが取れる・${env.name}`, async ({ open }) => {
         const { screen, expected, count } = await reach({ open, env, title })
         await take(screen, env)
@@ -206,20 +208,20 @@ export const checkRescue = async ({ check, server }) => {
     await check(`止まったとき：取り出しても、保存した記録は1つも増えず、「作品を開く」でふつうに開いて書ける・${env.name}`, async ({ open }) => {
       const { screen } = await reach({ open, env, title: '霧笛' })
       // 止まった画面の裏の処理が、本棚への写しを書き終えるまで待ってから、記録を控える
-      await wait(2500 * slack)
+      await steady(() => files(screen), 1500, '本棚への写しが書き終わらない。保存先の中身')
       const before = await files(screen)
       await take(screen, env)
       await press(screen, env, '#rescue-copy')
       await screen.page.waitForFunction(() => document.getElementById('rescue-result').textContent !== '', undefined, { timeout })
       await download(screen, env)
-      await wait(1500 * slack)
+      await wait(1500 * slack) // 残す：何も起きないことを、時間をおいて見る間。取り出すだけで、保存した記録が増えない・変わらないこと
       assert.deepEqual(await files(screen), before, '取り出すだけで、保存した記録が変わった')
       // 止まる仕掛けを外し、「作品を開く」でふつうに開く
       await screen.page.evaluate(() => sessionStorage.setItem('no-crash', '1'))
       await press(screen, env, '#rescue-open')
       await screen.page.waitForFunction(() => window.fuminel && !document.getElementById('loading'), undefined, { timeout })
       await screen.ready()
-      assert.equal(await screen.page.evaluate(() => location.search), '?check')
+      assert.equal(await screen.page.evaluate(() => location.search), '?check&work=work')
       assert.equal(await screen.page.locator('#rescue:not([hidden])').count(), 0)
       assert.equal(await screen.text(), `${BODY}${WORD}`)
       await screen.press('Control+End')
@@ -298,22 +300,21 @@ export const checkRescue = async ({ check, server }) => {
       await screen.page.mouse.move(x, y + 200)
       await screen.page.mouse.up()
     }
-    await wait(400)
+    await wait(400) // 残す：何も起きないことを、時間をおいて見る間。押したまま外へずらして離しても、効かないこと
     assert.equal(await result(screen), '')
     assert.equal(downloads, 0)
     await mouse.mash(await center(screen, '#rescue-copy'), 10)
     await screen.page.waitForFunction(() => document.getElementById('rescue-result').textContent !== '', undefined, { timeout })
-    await wait(300)
-    assert.equal(await result(screen), COPIED)
-    assert.equal(await clipboard(screen), expected)
+    await eventually(() => result(screen), (text) => text === COPIED, '10回押しても、「コピーしました」に替わらない')
+    await eventually(() => clipboard(screen), (text) => text === expected, '10回押しても、クリップボードに取り出した文が入らない')
     await mouse.mash(await center(screen, '#rescue-save'), 10)
-    await wait(1500 * slack)
+    await eventually(() => downloads, (count) => count >= 1, '10回押しても、ファイルができない')
+    await wait(1500 * slack) // 残す：2つ目のファイルができないこと。時間が過ぎても増えないのを確かめる間
     assert.equal(downloads, 1, `ファイルが ${downloads}個できた`)
     assert.equal(await result(screen), WRITTEN)
     // そのあとも、ふつうに押せる
     await mouse.tap(...(await center(screen, '#rescue-copy')))
-    await wait(300)
-    assert.equal(await result(screen), COPIED)
+    await eventually(() => result(screen), (text) => text === COPIED, 'そのあとの押しで、「コピーしました」に替わらない')
   })
 
   for (const [name, refuse] of [
