@@ -2,6 +2,7 @@
 //!
 //! 使う前に [`init`] を呼ぶ。文言に使う字を足したら `tools/fonts/ui.py` でフォントを作り直す。
 
+mod book;
 mod button;
 mod choice;
 mod color;
@@ -23,6 +24,9 @@ mod switch;
 mod theme;
 pub mod typeset;
 
+pub use book::{
+    Marks, Open, Spine, book_kind, open_book, open_excerpt, open_title, spine, spine_fit,
+};
 pub use button::{button, danger, filled, hint, hinted, ink, outlined};
 pub use choice::segments;
 pub use color::{contrast, hex};

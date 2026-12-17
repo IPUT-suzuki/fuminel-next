@@ -9,6 +9,7 @@ import { checkFonts } from './fonts.mjs'
 import { checkLooks } from './looks.mjs'
 import { checkMisuse } from './misuse.mjs'
 import { checkPlaces } from './places.mjs'
+import { checkShelf } from './shelf.mjs'
 import { checkRandom } from './random.mjs'
 import { checkRecord } from './record.mjs'
 import { checkRescue } from './rescue.mjs'
@@ -3245,5 +3246,6 @@ await checkVersion({ check, server, SAMPLE })
 await checkRescue({ check, server })
 await checkLooks({ check, server })
 await checkPlaces({ check, server })
+await checkShelf({ check, server })
 
 suite.finish()
