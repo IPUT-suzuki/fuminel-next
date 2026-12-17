@@ -1013,7 +1013,7 @@ impl Render for Screen {
             .flex()
             .flex_col()
             .text_color(colors.text)
-            .font_family(ui::FONT)
+            .font_family(ui::font(cx))
             .font_weight(FontWeight::NORMAL)
             .text_size(ui::TEXT)
             .on_action(cx.listener(|screen, _: &Save, _, _| screen.book.save_now()))

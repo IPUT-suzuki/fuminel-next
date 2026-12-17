@@ -177,30 +177,6 @@ impl Glide {
     }
 }
 
-/// 端末の設定が「動きを減らす」か。
-#[cfg(target_family = "wasm")]
-fn reduced_motion() -> bool {
-    use js_sys::{Function, Reflect};
-    use wasm_bindgen::JsCast as _;
-    let global = js_sys::global();
-    let ask = Reflect::get(&global, &"matchMedia".into())
-        .ok()
-        .and_then(|found| found.dyn_into::<Function>().ok());
-    let Some(ask) = ask else {
-        return false;
-    };
-    ask.call1(&global, &"(prefers-reduced-motion: reduce)".into())
-        .ok()
-        .and_then(|found| Reflect::get(&found, &"matches".into()).ok())
-        .and_then(|matches| matches.as_bool())
-        .unwrap_or(false)
-}
-
-#[cfg(not(target_family = "wasm"))]
-fn reduced_motion() -> bool {
-    false
-}
-
 /// 答えが来るまで押し直しを断る時間。これを過ぎたら、答えが来なくても押し直せる
 const ASKING: Duration = Duration::from_secs(3);
 
@@ -338,7 +314,7 @@ impl EditorView {
         let focus = cx.focus_handle();
         let blurred = cx.on_blur(&focus, window, Self::on_blur);
         let page = Page::new(Bounds::default(), style.vertical, style.font_size, false);
-        let typesetter = Typesetter::new(font, page.metrics()).expect("同梱のフォントを読める");
+        let typesetter = Typesetter::new(font, page.metrics()).expect("本文のフォントを読める");
         Self {
             manuscript: Box::new(manuscript),
             editor: Editor::new(&[], typesetter),
@@ -1205,7 +1181,7 @@ impl EditorView {
     /// 位置が `block`・`inline` だけ動いた。見えていた所から今の所へ寄せる。寄せている途中なら、今見えている所から続ける。
     fn glide_from(&mut self, block: f32, inline: f32) {
         let same = block == 0. && inline == 0.;
-        if same || self.pull_base.is_none() || reduced_motion() {
+        if same || self.pull_base.is_none() || ui::reduced_motion() {
             return;
         }
         // 今見えている所は、前の動きの途中にある。そこからのずれにする
