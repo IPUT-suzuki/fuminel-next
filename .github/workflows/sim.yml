@@ -40,7 +40,8 @@ jobs:
 
   sim:
     needs: web
-    runs-on: macos-15
+    # OS は固定しない（オーナー決定 2026-12-17）：ランナーは最新、Xcode とシミュレーターは入っている中で一番新しい安定版
+    runs-on: macos-latest
     timeout-minutes: 45
     env:
       # pnpm で入れた Appium は、置き場所をこのフォルダにすると npm でドライバーを入れられない
@@ -68,9 +69,9 @@ jobs:
           npm install --global pnpm@12.26.0
           pnpm install --frozen-lockfile
           pnpm exec appium driver install xcuitest@13.11.1
-          # いちばん新しい iOS のシミュレーターに合わせ、いちばん新しい Xcode を使う
-          ls -d /Applications/Xcode*.app
-          sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
+          # 入っている中で一番新しい安定版の Xcode を使う（beta・RC は名前に付くので外れる）。端末は keyboard.mjs が、
+          # その Xcode の一番新しい iOS から選ぶ
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | grep -E '/Xcode_[0-9.]+\.app$' | sort -V | tail -1)"
           xcodebuild -version
           xcrun simctl list devices available
       - name: Appium を起動する

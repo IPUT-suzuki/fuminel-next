@@ -81,16 +81,25 @@ const driver = await remote({
     'appium:simulatorStartupTimeout': 10 * 60 * 1000,
     'appium:newCommandTimeout': 600,
     'appium:safariInitialUrl': url,
+    'appium:webviewConnectTimeout': 120 * 1000,
   },
 })
 
 const wait = (ms) => new Promise((done) => setTimeout(done, ms))
 const native = () => driver.switchAppiumContext('NATIVE_APP')
+// Safari は、見えていないページも持っている。開いた URL のページを選ぶ
+let page = null
 const web = async () => {
-  const contexts = await driver.getAppiumContexts()
-  const view = contexts.map(String).find((name) => name.startsWith('WEBVIEW'))
-  if (!view) throw new Error(`Safari のページが見えない：${contexts}`)
-  await driver.switchAppiumContext(view)
+  if (!page) {
+    for (let i = 0; !page; i++) {
+      const contexts = await driver.execute('mobile: getContexts', { waitForWebviewMs: 5000 })
+      page = contexts.find((context) => String(context.url ?? '').includes('/?check'))?.id
+      if (!page && i > 20) throw new Error(`Safari のページが見えない：${JSON.stringify(contexts)}`)
+      if (!page) await wait(1000)
+    }
+    console.log(`ページ：${page}`)
+  }
+  await driver.switchAppiumContext(page)
 }
 
 /** ページの中の状態。本文、入力先、見えている範囲の高さ、ページが受けた出来事。 */
@@ -123,8 +132,10 @@ const record = async (step, extra = {}) => {
 let failed = false
 try {
   // 読み終えるまで待ち、出来事を記録する仕掛けと、なぞれるだけの本文を入れる
+  // 初めの URL は見えないページに読まれることがあるので、見えるタブで開き直す
+  await native()
+  await driver.execute('mobile: deepLink', { url, bundleId: 'com.apple.mobilesafari' })
   await web()
-  if ((await driver.getUrl()) !== url) await driver.url(url)
   for (let i = 0; ; i++) {
     if (await driver.execute(() => !!window.fuminel && !document.getElementById('loading'))) break
     if (i > 600) throw new Error('ページが読み終わらない')
@@ -168,8 +179,10 @@ try {
   // 指の操作は、Safari の外から XCTest で送る。ページには本物の指の出来事として届く
   await native()
   // Safari には表示の面がいくつかある。いちばん大きいものがページ
-  const views = await driver.$$('-ios class chain:**/XCUIElementTypeWebView')
-  const rects = await Promise.all(views.map((view) => driver.getElementRect(view.elementId)))
+  const rects = []
+  for (const view of await driver.findElements('-ios class chain', '**/XCUIElementTypeWebView')) {
+    rects.push(await driver.getElementRect(view['element-6066-11e4-a52e-4f735466cecf'] ?? view.ELEMENT))
+  }
   const rect = rects.sort((a, b) => b.width * b.height - a.width * a.height)[0]
   console.log(`ページの面：${JSON.stringify(rects)}`)
   const center = { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) }
