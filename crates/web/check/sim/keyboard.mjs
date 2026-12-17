@@ -165,7 +165,11 @@ try {
   await driver.execute('mobile: deepLink', { url, bundleId: 'com.apple.mobilesafari' })
   await web()
   for (let i = 0; ; i++) {
-    if (await driver.execute(() => !!window.fuminel && !document.getElementById('loading'))) break
+    // 入力欄と、大きさの決まった canvas ができるまで待つ（早すぎると canvas が 1x1 で入力欄がまだ無い）
+    const ready = () =>
+      !!window.fuminel && !document.getElementById('loading') && !!document.querySelector('textarea') &&
+      [...document.querySelectorAll('canvas')].some((canvas) => canvas.width > 1)
+    if (await driver.execute(ready)) break
     if (i > 600) throw new Error('ページが読み終わらない')
     await wait(100)
   }
@@ -277,7 +281,8 @@ try {
     await wait(700)
   }
   // 打った字が本文に入ったか。前の回の字が残っていてもよいよう、数が増えたかで見る。キーの処理が遅れるので4秒まで待つ
-  const count = (text, letters) => text.split(letters).length - 1
+  // iOS は外付けのキーボードの字も、文の始めで大文字にするので、大文字と小文字を分けずに数える
+  const count = (text, letters) => text.toLowerCase().split(letters).length - 1
   const text = async () => {
     await web()
     return driver.execute(() => window.fuminel.text())
