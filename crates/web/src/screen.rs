@@ -150,7 +150,8 @@ impl Screen {
         let book = Book::open(worker, move || changed(()), closing);
         let manuscript = book.clone();
         let editor = cx.new(|cx| {
-            EditorView::new(fonts.core().to_vec(), manuscript, settings.style(false), cx)
+            let style = settings.style(false);
+            EditorView::new(fonts.core().to_vec(), manuscript, style, window, cx)
         });
         let edited = cx.subscribe_in(&editor, window, Self::on_editor_event);
         editor.update(cx, |editor, cx| editor.focus(window, cx));
