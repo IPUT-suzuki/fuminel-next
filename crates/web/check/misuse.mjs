@@ -566,9 +566,16 @@ export const checkMisuse = async ({ check, server }) => {
         const opened = await open(true)
         await press(applySpot(opened))
         await calm(screen)
-        assert.equal(await screen.text(), SAMPLE, `「付ける」を${name}押して、本文が変わった`)
-        assert.equal((await screen.probe()).marks, '吾輩《わがはい》', `「付ける」を${name}押して、ルビだけが付かない`)
-        assert.equal(await clipboard(), sentinel, `「付ける」を${name}押して、コピーか切り取りが効いた`)
+        // 落ちたとき、どのボタンが押されたかが分かるよう、帯・受けない間・クリップボードの状態を、失敗の文に載せる
+        try {
+          assert.equal(await screen.text(), SAMPLE, `「付ける」を${name}押して、本文が変わった`)
+          assert.equal((await screen.probe()).marks, '吾輩《わがはい》', `「付ける」を${name}押して、ルビだけが付かない`)
+          assert.equal(await clipboard(), sentinel, `「付ける」を${name}押して、コピーか切り取りが効いた`)
+        } catch (error) {
+          const { toolsX, toolCount, swapBusy, toast, copied: shown, start, end, length, marks } = await screen.probe()
+          const state = { opened: [opened.toolsX, opened.toolsY], now: { toolsX, toolCount, swapBusy, toast, shown, start, end, length, marks }, text: (await screen.text()).slice(0, 12), clipboard: await clipboard() }
+          throw new Error(`${error.message} ${JSON.stringify(state)}`, { cause: error })
+        }
         assert.deepEqual(screen.errors, [], name)
         // 連打が止まって0.4秒たてば、道具は今までどおり1回で効く
         // 受けない間は、画面が教える（`swapBusy`）。決まった時間を待つと、遅い機械で、数え直した分だけ足りなくなる
