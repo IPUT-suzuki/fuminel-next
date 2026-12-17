@@ -55,6 +55,9 @@ pub struct Palette {
     pub tools_text: Hsla,
     /// 道具の帯のボタンが「入っている」ときの地
     pub tools_on: Hsla,
+    /// 本の背の地。作品の名前で1色を選ぶ。変形とドットだけが使い、明るい画面と暗い画面で変えない。
+    /// ほかの見た目は使わないので、浮かせる面の地を入れておく
+    pub spines: [Hsla; 4],
 }
 
 /// 見た目ごとの、元の色。
@@ -240,6 +243,11 @@ impl Palette {
             Kind::Margin => (lift, hex(raw.ink)),
             Kind::Dot => (hex(0x14152b), hex(WHITE)),
         };
+        let spines = match kind {
+            Kind::Morph => [0xffd43b, 0xff9ec7, 0x9be7c4, 0xc3ccff].map(hex),
+            Kind::Dot => [0x2f5fd0, 0x1e7a4c, 0x6a3fb0, 0xa8431f].map(hex),
+            _ => [lift; 4],
+        };
         let mut palette = Self {
             dark,
             background: paper,
@@ -277,6 +285,7 @@ impl Palette {
             } else {
                 mix(tools, tools_text, 0.22)
             },
+            spines,
         };
         palette.fix();
         if matches!(kind, Kind::Machine) {

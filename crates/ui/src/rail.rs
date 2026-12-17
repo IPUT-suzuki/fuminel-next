@@ -43,17 +43,29 @@ pub fn rail(id: &'static str, selected: Option<usize>, cx: &App) -> Rail {
     }
 }
 
+/// 左の帯の幅（大きさの倍率を掛ける前）。
+pub fn rail_width(kind: Kind) -> f32 {
+    match kind {
+        Kind::Machine => 74.,
+        Kind::Morph => 80.,
+        Kind::Cursor => 72.,
+        Kind::Margin => 64.,
+        Kind::Dot => 80.,
+    }
+}
+
 impl Rail {
     /// 帯の箱。項目（[`Rail::item`]）を、上から並べる。
     pub fn view(&self, items: Vec<AnyElement>, window: &Window, cx: &App) -> Div {
         let skin = skin(Part::Rail, cx);
         let c = skin.c;
-        let (width, gap, pad) = match skin.kind {
-            Kind::Machine => (74., 4., 7.),
-            Kind::Morph => (80., 8., 8.),
-            Kind::Cursor => (72., 2., 6.),
-            Kind::Margin => (64., 2., 6.),
-            Kind::Dot => (80., 11., 9.),
+        let width = rail_width(skin.kind);
+        let (gap, pad) = match skin.kind {
+            Kind::Machine => (4., 7.),
+            Kind::Morph => (8., 8.),
+            Kind::Cursor => (2., 6.),
+            Kind::Margin => (2., 6.),
+            Kind::Dot => (11., 9.),
         };
         let _ = window;
         let background = match skin.kind {

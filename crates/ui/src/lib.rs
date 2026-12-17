@@ -16,17 +16,21 @@ mod motion;
 mod popup;
 mod rail;
 mod rows;
+mod shelf;
 mod status;
 mod swatch;
 mod switch;
 mod theme;
+pub mod vertical;
 
 pub use button::{button, danger, filled, hint, hinted, ink, outlined};
 pub use choice::segments;
 pub use color::{contrast, hex};
 pub use dialog::dialog;
 pub use field::field;
-pub use fontset::{Role, is_loaded, number_font, register as register_font, title_font};
+pub use fontset::{
+    Role, is_loaded, number_font, register as register_font, set_body_font, title_bytes, title_font,
+};
 pub use glide::{Glide, Mark};
 pub use icon::Icon;
 pub use look::{Corner, Kind, Look, Motion, Part, Size, Skin, Tuning, apply, look, skin};
@@ -35,8 +39,12 @@ pub use popup::{
     menu, menu_item, notice, toast, tools, tools_button, tools_button_height, tools_button_width,
     tools_frame,
 };
-pub use rail::{Rail, rail};
+pub use rail::{Rail, rail, rail_width};
 pub use rows::{Entry, Rows, rows};
+pub use shelf::{
+    Dims, Length, TITLE_LINES, TITLE_PITCH, Titling, UNTITLED, count_label, dims, is_untitled,
+    length, open_title_size, pack, shown_title, spine_color, spine_title, spine_width,
+};
 pub use status::{State, lamp, status};
 pub use swatch::swatch;
 pub use switch::switch;
