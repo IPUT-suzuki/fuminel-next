@@ -6,7 +6,7 @@ on:
   push:
     # dev のキャッシュを作る。PR からは dev のキャッシュを読める
     branches: [dev]
-    paths: [Cargo.lock, rust-toolchain.toml, .github/workflows/check.yml]
+    paths: [Cargo.lock, rust-toolchain.toml, '.github/workflows/check.yml', 'crates/*/check/pnpm-lock.yaml']
 
 concurrency:
   group: check-${{ github.ref }}
@@ -113,6 +113,25 @@ jobs:
           path: built.tar
           retention-days: 1
 
+  # PR が読む Chromium のキャッシュを、dev に作る。PR のキャッシュは、ほかの PR から読めないため（#305）。
+  # 版は pnpm-lock.yaml（Playwright）が決める。ここで落ちても、PR は Chromium を取り直すだけ
+  chromium-cache:
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('crates/*/check/pnpm-lock.yaml') }}
+      - run: |
+          npm install --global pnpm@12.26.0
+          pnpm --dir crates/web/check install --frozen-lockfile
+          pnpm --dir crates/web/check exec playwright install --no-shell chromium
+
   browser:
     needs: [changes, web]
     if: github.event_name == 'pull_request' && needs.changes.outputs.browser != ''
@@ -134,6 +153,11 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: built
+      # Playwright の Chromium（取るのに約14秒、戻すのに約2秒）。作るのは dev への push の chromium-cache（#305）
+      - uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('crates/*/check/pnpm-lock.yaml') }}
       - run: |
           tar -xf built.tar
           npm install --global pnpm@12.26.0

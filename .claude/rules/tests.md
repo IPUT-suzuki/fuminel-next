@@ -82,6 +82,7 @@ issue の設計に、変える操作ごとの行と4列（パソコン・縦書�
 - 手元の重い処理（組み立て、`node check.mjs`）は `scripts/heavy.sh <コマンド>` で包む。VM 全体で1つずつ順に動き、待つ間は鍵を持つ側を1行で出す。`CI` があるとき・入れ子のときは待たない。`flock` や `pgrep` で自分で待たない。手元で並べる画面の試験の数は、`parallel.mjs` がコア数の半分までに抑える
 - 手元で全部を回さない。CI で落ちたら、落ちた試験だけを手元で回して直す
 - 手元の Web 版は既定の fast で組む（`heavy.sh ./crates/web/build.sh`。配信と速さの測定だけ `PROFILE=release`）。`CARGO_TARGET_DIR` を scratch に作らない
+- CI のキャッシュ：rust と web は Swatinem/rust-cache（dev への push が作る）。画面の試験の台は Playwright の Chromium を `actions/cache` に置く（鍵は pnpm-lock.yaml。PR が読めるよう dev への push の `chromium-cache` が作る。定期の回は自分で作る）。sccache（GitHub のキャッシュ）は rust-cache より遅かったので使わない（#305）。dev と main で各 約1.8GB（rust 約0.9・web 約0.7・Chromium 約0.2）で約3.6GB。古い Cargo.lock の分は、使われないまま10GB に近づくと古い順に消える
 - 揺れた試験は回し直して通さない。原因を直す。すぐ直せないときは、その試験を定期の回だけに移して issue を立て、PR は止めない。定期の回でも直らなければ消して、理由を issue に書く
 - 定期の回だけに移すには、`scripts/browser/schedule-only.txt` に試験の名前の一部を1行で書き、`#` のあとに理由の issue 番号を書く。定期の回と、main への PR のときだけ動き、それ以外は「対象外」と数え、名前を1行ずつ出す（手元で動かすときは `CHECK_SCHEDULED=1`）
 
