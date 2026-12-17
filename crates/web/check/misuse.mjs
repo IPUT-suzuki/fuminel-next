@@ -578,9 +578,12 @@ export const checkMisuse = async ({ check, server }) => {
         try {
           await copied(clipboard, '吾輩', `${name}のあと、「コピー」が効かない`)
         } catch (error) {
-          const { toolsX, tool2X, tool2Y, swapBusy, toast, copied: shown, start, end } = await screen.probe()
-          error.message += ` ${JSON.stringify({ settled: [settled.tool2X, settled.tool2Y], now: { toolsX, tool2X, tool2Y, swapBusy, toast, shown, start, end } })}`
-          throw error
+          const { toolsX, tool2X, tool2Y, swapBusy, toast, copied: shown, start, end, toolCount } = await screen.probe()
+          // 落ちたときの状態は、メッセージを書き換えても表示に出ないので、新しい Error に載せて投げる。
+          // 入力先が背面だと、ブラウザがクリップボードへの書き込みを断るので、前面かも出す
+          const front = await screen.page.evaluate(() => document.hasFocus()).catch(() => '不明')
+          const state = { settled: [settled.tool2X, settled.tool2Y], now: { toolsX, tool2X, tool2Y, toolCount, swapBusy, toast, shown, start, end }, front }
+          throw new Error(`${error.message} ${JSON.stringify(state)}`, { cause: error })
         }
         await tap(...env.undo)
         await calm(screen)
