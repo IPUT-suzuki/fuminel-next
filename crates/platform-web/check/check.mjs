@@ -485,80 +485,96 @@ await check('開いた中身を読めずに止まっても、鍵を持ち続け�
   assert.equal(await text(next), '無事な文')
 })
 
-await check('壊れたファイルは、上書きせずに知らせる', async (work) => {
-  const opened = await open(context, url, { work })
-  await type(opened, '大事な文')
-  await saved(opened)
-  // 同じタブで別のページへ移ると、Safari は前のページを残し、裏の処理が置き場を放さない（診断：diag-safari.mjs）。
-  // 閉じて、別のタブで作業する
-  await opened.close()
-  const page = await context.newPage()
-  await page.goto(`${url}/worker.js`)
-  const damage = async (byte) =>
-    page.evaluate(
-      async ([work, byte]) => {
-        const root = await navigator.storage.getDirectory()
-        const directory = await (await root.getDirectoryHandle('works')).getDirectoryHandle(work)
-        const sizes = []
-        let stage = ''
-        for (let tries = 0; ; tries++) {
-          try {
-            sizes.length = 0
-            for (const name of ['a', 'b']) {
-              stage = `${name} を開く`
-              const file = await directory.getFileHandle(name)
-              stage = `${name} の大きさ`
-              const { size } = await file.getFile()
-              sizes.push(size)
-              if (!size || byte === undefined) continue
-              stage = `${name} に書く`
-              if (file.createWritable) {
-                const stream = await file.createWritable({ keepExistingData: true })
-                await stream.write({ type: 'write', position: 5, data: new Uint8Array([byte]) })
-                await stream.close()
-              } else {
-                // Safari は、ページの側からは書けない。裏の処理（Worker）から、同期の書き口で書く
-                const source = `onmessage = async ({ data }) => {
-                  try {
-                    const handle = await data.file.createSyncAccessHandle()
-                    handle.write(new Uint8Array([data.byte]), { at: 5 })
-                    handle.flush()
-                    handle.close()
-                    postMessage('ok')
-                  } catch (error) {
-                    postMessage('失敗 ' + error)
-                  }
-                }`
-                const worker = new Worker(URL.createObjectURL(new Blob([source])))
-                const answer = new Promise((done, fail) => {
-                  worker.onmessage = (event) => done(event.data)
-                  worker.onerror = (event) => fail(new Error(event.message))
-                })
-                worker.postMessage({ file, byte })
-                const result = await answer
-                worker.terminate()
-                if (result !== 'ok') throw new Error(result)
+// 壊す前に、書いていたページをどう離れるか。Safari は、同じタブで別のページへ移っても、前のページの裏の処理が置き場を放さない（#281）
+const LEAVE = {
+  同じタブで別のページへ移ってから: {
+    leave: async (opened) => {
+      await opened.goto(`${url}/worker.js`)
+      return opened
+    },
+    known: { safari: { issue: '#281', like: /InvalidStateError[^\n]*（[ab] [^）]*、50回目）/ } },
+  },
+  タブを閉じてから: {
+    leave: async (opened) => {
+      await opened.close()
+      const page = await context.newPage()
+      await page.goto(`${url}/worker.js`)
+      return page
+    },
+  },
+}
+for (const [how, { leave, known }] of Object.entries(LEAVE)) {
+  await check(`壊れたファイルは、上書きせずに知らせる（${how}壊す）`, async (work) => {
+    const opened = await open(context, url, { work })
+    await type(opened, '大事な文')
+    await saved(opened)
+    const page = await leave(opened)
+    const damage = async (byte) =>
+      page.evaluate(
+        async ([work, byte]) => {
+          const root = await navigator.storage.getDirectory()
+          const directory = await (await root.getDirectoryHandle('works')).getDirectoryHandle(work)
+          const sizes = []
+          let stage = ''
+          for (let tries = 0; ; tries++) {
+            try {
+              sizes.length = 0
+              for (const name of ['a', 'b']) {
+                stage = `${name} を開く`
+                const file = await directory.getFileHandle(name)
+                stage = `${name} の大きさ`
+                const { size } = await file.getFile()
+                sizes.push(size)
+                if (!size || byte === undefined) continue
+                stage = `${name} に書く`
+                if (file.createWritable) {
+                  const stream = await file.createWritable({ keepExistingData: true })
+                  await stream.write({ type: 'write', position: 5, data: new Uint8Array([byte]) })
+                  await stream.close()
+                } else {
+                  // Safari は、ページの側からは書けない。裏の処理（Worker）から、同期の書き口で書く
+                  const source = `onmessage = async ({ data }) => {
+                    try {
+                      const handle = await data.file.createSyncAccessHandle()
+                      handle.write(new Uint8Array([data.byte]), { at: 5 })
+                      handle.flush()
+                      handle.close()
+                      postMessage('ok')
+                    } catch (error) {
+                      postMessage('失敗 ' + error)
+                    }
+                  }`
+                  const worker = new Worker(URL.createObjectURL(new Blob([source])))
+                  const answer = new Promise((done, fail) => {
+                    worker.onmessage = (event) => done(event.data)
+                    worker.onerror = (event) => fail(new Error(event.message))
+                  })
+                  worker.postMessage({ file, byte })
+                  const result = await answer
+                  worker.terminate()
+                  if (result !== 'ok') throw new Error(result)
+                }
               }
+              return sizes
+            } catch (error) {
+              // 前の裏の処理が置き場を放すまで待つ（Safari は、ページを離れたあと、放すのが少し遅れる）
+              if (tries >= 50 || !['InvalidStateError', 'NoModificationAllowedError'].includes(error.name))
+                throw new Error(`${error.name}：${error.message}（${stage}、${tries}回目）`)
+              await new Promise((done) => setTimeout(done, 100))
             }
-            return sizes
-          } catch (error) {
-            // 前の裏の処理が置き場を放すまで待つ（Safari は、ページを離れたあと、放すのが少し遅れる）
-            if (tries >= 50 || !['InvalidStateError', 'NoModificationAllowedError'].includes(error.name))
-              throw new Error(`${error.name}：${error.message}（${stage}、${tries}回目）`)
-            await new Promise((done) => setTimeout(done, 100))
           }
-        }
-      },
-      [work, byte],
-    )
-  const sizes = await damage(0xff)
-  const again = await open(context, url, { work })
-  assert.match((await state(again)).problem, /^Stopped\(Data\(/)
-  await again.close()
-  assert.deepEqual(await damage(0), sizes, '壊れていても消さない')
-  const fixed = await open(context, url, { work })
-  assert.equal(await text(fixed), '大事な文')
-})
+        },
+        [work, byte],
+      )
+    const sizes = await damage(0xff)
+    const again = await open(context, url, { work })
+    assert.match((await state(again)).problem, /^Stopped\(Data\(/)
+    await again.close()
+    assert.deepEqual(await damage(0), sizes, '壊れていても消さない')
+    const fixed = await open(context, url, { work })
+    assert.equal(await text(fixed), '大事な文')
+  }, [], known)
+}
 
 // --- 本棚：端末にある作品の一覧 ---
 
