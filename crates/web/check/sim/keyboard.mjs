@@ -9,7 +9,7 @@
 // iphone：画面のキーボードだけの iPhone。押して出す、閉じる、また押す、を3回くり返し、出したままなぞって打つ。
 //         閉じたままなぞってもキーボードが出ず、そのあと押せば出ることも見る（#144）。
 //
-// SHIM=1 で、直し方の試し（なぞった指が離れたらフォーカスを戻す）をページに入れて動かす。
+// SHIM=1 で、直し方の試し（外付けのキーで打っている間は、指を置いても入力欄から外さない）をページに入れて動かす。
 //
 // 試作のため、結果を表と JSON に書き出すだけで、字が入らなくても落とさない。道具が動かないとき（端末が無い、
 // 外付けのキーボードとして扱われない）だけ、終わりの値を 1 にする。
@@ -201,20 +201,28 @@ try {
         })
       }, true)
     }
-    // SHIM=1：直し方の試し。なぞった・長押しした指が離れたとき、押す前に入力欄にあったフォーカスを、
-    // 画面のキーボードを出さない形（inputmode="none"）で戻す。gpui の pointerup より後に動く
+    // SHIM=1：直し方の試し。画面のキーボードが出ていない（見えている高さが減っていない）のに、入力欄に本物のキーが
+    // 届いたら、外付けのキーボードで打っていると見なし、指を置いたときに gpui が入力欄から外す blur を止める。
+    // 入力欄が利用者の操作で外れたら（Safari の「完了」など）、見なしをやめる
     if (shim) {
-      let had = false
-      document.addEventListener('pointerdown', (event) => {
-        if (event.pointerType === 'touch') had = document.activeElement?.tagName === 'TEXTAREA'
+      let hardware = false
+      let keeping = false
+      const mirror = () => document.querySelector('textarea')
+      document.addEventListener('keydown', (event) => {
+        const noKeyboard = Math.abs(visualViewport.height - innerHeight) < 1
+        if (event.target === mirror() && event.isTrusted && event.keyCode !== 229 && !['Unidentified', 'Process'].includes(event.key) && noKeyboard) hardware = true
       }, true)
-      window.addEventListener('pointerup', (event) => {
-        const mirror = document.querySelector('textarea')
-        if (event.pointerType !== 'touch' || !had || document.activeElement === mirror) return
-        mirror.setAttribute('inputmode', 'none')
-        mirror.focus()
-        window.simEvents.push({ type: 'shim-refocus', target: 'TEXTAREA' })
-      })
+      document.addEventListener('focusout', (event) => {
+        if (event.target === mirror() && !keeping) hardware = false
+      }, true)
+      const blur = HTMLElement.prototype.blur
+      HTMLElement.prototype.blur = function () {
+        if (this === mirror() && hardware) {
+          window.simEvents.push({ type: 'shim-kept', target: 'TEXTAREA' })
+          return
+        }
+        return blur.call(this)
+      }
     }
     const data = new DataTransfer()
     data.setData('text/plain', '吾輩は猫である。名前はまだ無い。\n'.repeat(60))

@@ -78,14 +78,16 @@ jobs:
           nohup pnpm exec appium --address 127.0.0.1 --port 4723 --log-timestamp --log "$RUNNER_TEMP/appium.log" > /dev/null 2>&1 &
           for i in $(seq 60); do curl -fs http://127.0.0.1:4723/status > /dev/null && exit 0; sleep 1; done
           exit 1
-      - name: 指とキーボードの操作を送る
-        working-directory: crates/web/check/sim
-        run: node keyboard.mjs ${{ matrix.device }} "$RUNNER_TEMP/sim"
-      - name: 直し方の試し（SHIM）を入れて、同じ操作を送る
-        if: always()
+      # iPad は、起動して初めの Safari でだけ、外付けのキーボードの帯が出ないことが多い。帯が無いときに起きる #151 の
+      # 直し方を確かめるため、直し方の試しを先に流す
+      - name: 直し方の試し（SHIM）を入れて、指とキーボードの操作を送る
         working-directory: crates/web/check/sim
         env:
           SHIM: '1'
+        run: node keyboard.mjs ${{ matrix.device }} "$RUNNER_TEMP/sim"
+      - name: 今のままで、同じ操作を送る
+        if: always()
+        working-directory: crates/web/check/sim
         run: node keyboard.mjs ${{ matrix.device }} "$RUNNER_TEMP/sim"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
