@@ -215,6 +215,16 @@ try {
       document.addEventListener('focusout', (event) => {
         if (event.target === mirror() && !keeping) hardware = false
       }, true)
+      // 直す形では、指を置いたときの分岐（inputmode=none と blur）をまるごと飛ばす。inputmode=none にすると、
+      // キーの処理が別の道（gpui が keydown から字を入れる）に替わるので、それも止める
+      const set = Element.prototype.setAttribute
+      Element.prototype.setAttribute = function (name, value) {
+        if (this === mirror() && hardware && name === 'inputmode' && value === 'none') {
+          window.simEvents.push({ type: 'shim-kept-inputmode', target: 'TEXTAREA' })
+          return
+        }
+        return set.call(this, name, value)
+      }
       const blur = HTMLElement.prototype.blur
       HTMLElement.prototype.blur = function () {
         if (this === mirror() && hardware) {
