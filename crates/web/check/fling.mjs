@@ -3,9 +3,11 @@
 // 指をすばやく動かして離すと、送りに「勢い」が残る。送るものが無い所（ボタン、始めや終わりに着いた本文）では、
 // 勢いだけが見えないまま残り、次の1回の押しが、その勢いを止めるだけで終わっていた。
 // 本文が勢いで動いている間は、本文の外にある上の帯のボタンも、1回で効く（#189）。
+// 勢いで動いている間に打つ・変換・消す・元に戻すと、カーソルが見え続け、送りが止まる（#212）。
 // スマホだけを、指（touch）で動かす。パソコンには指の勢いが無い。
 import assert from 'node:assert/strict'
 import { setTimeout as wait } from 'node:timers/promises'
+import { fakeKeyboard, keyboard } from './browser.mjs'
 import { BLANK, calm, choose, direction, ENVS, hand, menuOpen, ordinary, prepare, SAMPLE, toolSpot, touching } from './misuse.mjs'
 
 /** 払って離してから、押すまでの時間。勢いはまだ1秒以上残っている。 */
@@ -56,11 +58,11 @@ const INSIDE = [200, 300]
  * 混んだ機械では、指の動きの間が40msを超え、「止めてから離した」と見なされて勢いが付かないことがある。
  * 付かなければ払い直し、動いているのを見てから返す
  */
-const startFling = async (screen, env) => {
+const startFling = async (screen, env, ahead = 0, line = forward(env)) => {
   for (let round = 0; round < 8; round++) {
-    await screen.press('Control+Home')
+    await screen.press('Control+Home', ...Array(ahead).fill(env.vertical ? 'ArrowDown' : 'ArrowRight'))
     await still(screen)
-    await fling(screen, ...forward(env))
+    await fling(screen, ...line)
     await wait(SOON)
     const before = (await screen.probe()).layout
     await wait(40)
@@ -272,5 +274,95 @@ export const checkFling = async ({ check }) => {
       assert.equal(await screen.text(), base + typed.slice(0, -1), 'なぞったあとの1回の押しが、効かない')
       await ordinary(screen, env)
     }, env.options)
+
+    // 縦書きは、キーボードを出して、左の引きと右の拡大に分けたときも見る
+    for (const split of env.vertical ? [false, true] : [false]) {
+      const where = split ? `${env.name}・キーボードで分けたとき` : env.name
+      const open = async (open) => {
+        const screen = await open(split ? `(${fakeKeyboard})();${init()}` : init())
+        await prepare(screen, LONG)
+        await still(screen, 600)
+        if (split) await keyboard(screen, 300)
+        return screen
+      }
+      /** 今のカーソルが、画面の中に描かれている。 */
+      const seen = (now) => now.caretX >= 0 && now.caretX <= env.width && now.caretY >= 0 && now.caretY <= (split ? 420 : 720)
+      /** `ms` ミリ秒、1コマごとに、本文の絵とカーソルの位置を集める。 */
+      const frames = (screen, ms) =>
+        screen.page.evaluate(
+          (ms) =>
+            new Promise((done) => {
+              const list = []
+              const end = performance.now() + ms
+              const tick = () => {
+                const now = JSON.parse(window.fuminel.probe())
+                list.push({ layout: now.layout, caretX: now.caretX, caretY: now.caretY })
+                if (performance.now() < end) requestAnimationFrame(tick)
+                else done(list)
+              }
+              requestAnimationFrame(tick)
+            }),
+          ms,
+        )
+      /** 払って動いている最中に `act` をして、それが済んだあと、カーソルが見え続け、送りが続かない。 */
+      const typeWhileMoving = async (open, what, ahead, act, done) => {
+        const screen = await open()
+        const line = split ? forward(env) : forward(env)
+        await startFling(screen, env, ahead, line)
+        await act(screen)
+        await screen.until(done)
+        await screen.settle()
+        const list = await frames(screen, 600)
+        assert.ok(list.length > 5, `1コマごとに集められない：${list.length}`)
+        for (const [index, now] of list.entries()) {
+          assert.ok(seen(now), `${what}：${index + 1}コマ目で、カーソルが画面の外にある ${JSON.stringify(now)}`)
+          assert.equal(now.layout, list[0].layout, `${what}：${index + 1}コマ目で、送りが続いている`)
+        }
+        return screen
+      }
+
+      await check(`勢い：本文が動いている間に1字打つと、カーソルが見え続け、送りは止まり、そのあと払うと勢いが付く・${where}`, async ({ open: launch }) => {
+        const screen = await typeWhileMoving(() => open(launch), '1字打つ', 0, (screen) => screen.commit('あ'), (now) => now.length > LONG.length)
+        assert.equal(await screen.text(), `あ${LONG}`)
+        await startFling(screen, env)
+        await ordinary(screen, env)
+      }, env.options)
+
+      await check(`勢い：本文が動いている間に変換を始めると、カーソルが見え続け、送りは止まる・${where}`, async ({ open: launch }) => {
+        const screen = await typeWhileMoving(() => open(launch), '変換を始める', 0, (screen) => screen.compose('へんかん'), (now) => now.marked === 1)
+        await screen.commit('変換')
+        await startFling(screen, env)
+        await ordinary(screen, env)
+      }, env.options)
+
+      await check(`勢い：本文が動いている間に消すと、カーソルが見え続け、送りは止まる・${where}`, async ({ open: launch }) => {
+        // 3字目の後ろにカーソルを置いて払う。消すのは、その直前の字
+        const screen = await typeWhileMoving(() => open(launch), '消す', 3, (screen) => screen.press('Backspace'), (now) => now.length < LONG.length)
+        assert.equal(await screen.text(), LONG.slice(0, 2) + LONG.slice(3))
+        await startFling(screen, env)
+        await ordinary(screen, env)
+      }, env.options)
+
+      await check(`勢い：本文が動いている間に「元に戻す」を押すと、カーソルが見え続け、送りは止まる・${where}`, async ({ open: launch }) => {
+        const screen = await open(launch)
+        // 本文の始めに1字足して、書き終えたことにする。「元に戻す」で、そこへカーソルが戻る
+        await screen.press('Control+Home')
+        await screen.commit('あ')
+        await screen.press('Control+End')
+        await screen.saved()
+        await startFling(screen, env, 0)
+        const { tap } = hand(screen, env)
+        await tap(...env.undo)
+        await screen.until((now) => now.length === LONG.length)
+        await screen.settle()
+        const list = await frames(screen, 600)
+        for (const [index, now] of list.entries()) {
+          assert.ok(seen(now), `元に戻す：${index + 1}コマ目で、カーソルが画面の外にある ${JSON.stringify(now)}`)
+          assert.equal(now.layout, list[0].layout, `元に戻す：${index + 1}コマ目で、送りが続いている`)
+        }
+        await startFling(screen, env)
+        await ordinary(screen, env, LONG)
+      }, env.options)
+    }
   }
 }
