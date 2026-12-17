@@ -279,6 +279,8 @@ pub struct EditorView {
     taken: Option<(Range<Pos>, String)>,
     /// ドラッグで選んでいる間の、指している位置
     dragging: Option<Point<Pixels>>,
+    /// 本文の長押しを受けている。離すまで続く
+    pub(crate) holding: bool,
     /// ドラッグで端の外に出て、送り続けている
     rolling: bool,
     /// 指で払う送りの段。勢いで動いている間に打つと、勢いを捨てる
@@ -360,6 +362,7 @@ impl EditorView {
             converting: false,
             taken: None,
             dragging: None,
+            holding: false,
             rolling: false,
             flick: Flick::default(),
             tools: Tools::default(),
@@ -983,6 +986,8 @@ impl EditorView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        use gpui::TouchPhase::{Cancelled, Ended};
+        self.holding = !matches!(event.phase, Ended | Cancelled);
         match event.phase {
             gpui::TouchPhase::Started => {
                 window.prevent_default();
@@ -1000,10 +1005,11 @@ impl EditorView {
                 self.dragging = Some(event.position);
                 self.drag(window, cx);
             }
-            gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled => {
-                // 指を離すと帯が出る。離した所に出た「貼り付け」などを、続けて押したことにしない
+            Ended | Cancelled => {
+                // 指の下に出た「貼り付け」などを、離してすぐ続けて押したことにしない
                 self.tools.swap.mark_near(Instant::now(), event.position);
                 self.release(cx);
+                cx.notify();
             }
         }
     }

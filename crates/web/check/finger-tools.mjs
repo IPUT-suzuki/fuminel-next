@@ -134,8 +134,8 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
   }
   /** 「コピーしました」が出て、消えるまで待つ。 */
   const copiedThenGone = async (screen) => {
-    const told = await screen.until((now) => now.copied === 1)
-    assert.equal(told.toolCount, 0, '「コピーしました」と一緒に、押せる道具が残った')
+    // 替わったことは、描き直しより先に `copied` に出る。道具が消えるのは描いたあと
+    await screen.until((now) => now.copied === 1 && now.toolCount === 0)
     return screen.until((now) => now.copied === 0 && now.toolCount === 0)
   }
   /** コピーのあと消えた帯を、選んだ所を押して出す。 */
