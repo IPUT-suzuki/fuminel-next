@@ -20,6 +20,12 @@ dev のページの `/measure/`（`https://fuminel-dev.mobula-labs.dev/measure/`
 - `wasm-opt` で書く画面のプログラムがどれだけ小さくなるかは、`crates/web/build.sh` のあとに `node spikes/crypto-bench/wasm-opt.mjs` で測る。binaryen は公式の配布物を、版と SHA-256 を固定して取る
 - 仮説：旧版を開いたことのある端末では、残った旧版の Service Worker が `/measure/` を横取りして、旧版の画面を出すことがある（確かめていない。新しい `/` にその Service Worker は無い）。そうなったら `/` を1度開く。`deploy/sw.js` が旧版の Service Worker を外す
 
+## 部品の見本を見る（?parts）
+
+5つの見た目の部品を、全部並べて見るためのもの（#217）。dev のページのアドレスの終わりに `?parts` を付けて開く（例：`https://fuminel-dev.mobula-labs.dev/?parts`）と、作品は開かず、部品の見本だけが出る。上の切り替えで見た目・明暗・角・動き・大きさ・色を替えると、下の部品がすぐ変わる。「部品ごとの差し替え」で、部品を選んで別の見た目にもできる。「窓を開く」で窓、「動かす」で保存の札の動きが見られる。
+
+開いたときの見た目と明暗は、この端末に残した設定（`fuminel-look`、`fuminel-theme`）に従う。ここでの切り替えは端末に残さず、調整は開くたびに初期値から始まる。作品も保存も開かないので、書いた文章には触らない。付けなければ、何も読まず、何も変わらない。
+
 ## 画面の位置の値を見る（?viewport）
 
 iPhone で画面が下へずれたとき（#130）、原因を見るためのもの。dev のページのアドレスの終わりに `?viewport` を付けて開く（例：`https://fuminel-dev.mobula-labs.dev/?viewport`）と、見えている範囲の左下（キーボードに隠れない所）に、黒地に緑の文字で値が出る。押しても邪魔にならず（`pointer-events: none`）、0.5秒ごとに書き換わる。付けなければ、何も作らず、何も動かさない。本文や題名は出さない。
