@@ -12,7 +12,8 @@ import { BLANK, calm, choose, direction, ENVS, hand, menuOpen, ordinary, prepare
 
 /** 払って離してから、押すまでの時間。勢いはまだ1秒以上残っている。 */
 const SOON = 120
-const LONG = `${SAMPLE}\n`.repeat(5)
+/** 横書きで払った勢いが、本文の終わりに着いて尽きないだけの長さ（5回分だと、勢いが0.8秒で尽きる。10回分なら、勢いが自然に弱まるまで3秒ほど続く） */
+const LONG = `${SAMPLE}\n`.repeat(10)
 
 /** `from` から `to` へ、指を動かしながら離す。離すときの指は、止まっていない。 */
 const fling = async (screen, [x, y], [tx, ty], steps = 8) => {
