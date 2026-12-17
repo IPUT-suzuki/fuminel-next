@@ -149,6 +149,61 @@ fn opposite_choices_still_leave_one_in_the_text() {
     assert!(main.main.is_some() && main.others.len() == others);
 }
 
+/// 選んだ版が本文に入らなくても、選んだ人はその続きを書いている。まとめ直しのあとに届いても当てられる（#63）。
+#[test]
+fn typing_on_a_choice_that_lost_is_kept_after_compacting() {
+    let mut world = world(3);
+    let para = para(0);
+    type_at(&mut world, 1, para, "甲");
+    type_at(&mut world, 2, para, "乙");
+    send(&mut world, 1);
+    send(&mut world, 2);
+    world.settle();
+    let both = paragraph(&world, 0, para);
+    let (first, second) = (both.main.unwrap().version, both.others[0].version);
+
+    // 1台目は、つながらない間に乙を選ぶ。2台目は甲を選び、乙を完全に消す
+    world.cut(0);
+    let choose = |keep, drop| Op::Resolve {
+        para,
+        keep: Some(keep),
+        drop: vec![drop],
+    };
+    push(&mut world, 0, choose(second, first));
+    world.devices[0].replica.seal();
+    push(&mut world, 1, choose(first, second));
+    send(&mut world, 1);
+    let version = second;
+    push(&mut world, 1, Op::PurgeText { para, version });
+    send(&mut world, 1);
+
+    // 1台目に届くと、後から選んだ乙が本文に見えるので、その続きを書く
+    world.connect(0);
+    world.up(0);
+    world.down(0);
+    let seen = world.devices[0].replica.number();
+    let shown = paragraph(&world, 0, para);
+    assert_eq!(shown.main.map(|main| main.version), Some(second));
+    type_at(&mut world, 0, para, "続き");
+
+    // 3台目が甲を直すので、乙は本文に入らない。そこまでを捨てるまとめのあとに、続きが届く
+    type_at(&mut world, 2, para, "丙");
+    send(&mut world, 2);
+    world.flush(0);
+    world.up(0);
+    world.settle_only(&[1, 2]);
+    world.compact(1, seen, false);
+    world.settle_only(&[1, 2]);
+    assert_eq!(world.devices[1].replica.floor(), seen);
+    world.settle();
+
+    let merged = paragraph(&world, 1, para);
+    let (main, others) = texts(&merged);
+    let all: Vec<_> = others.into_iter().chain(main).collect();
+    assert!(all.iter().any(|text| text.contains("続き乙")), "{all:?}");
+    world.check();
+}
+
 #[test]
 fn deleting_a_scene_wins_and_the_edit_is_in_the_trash() {
     for editor_first in [false, true] {

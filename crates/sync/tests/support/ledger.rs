@@ -153,8 +153,13 @@ impl Ledger {
         self.keep(device, |index, _| index < length);
     }
 
-    /// その端末が書いた分のうち、`seq` 番までの記録だけを残す。
+    /// その端末が書いた分のうち、サーバーに残っている `seq` 番までの記録だけを残す。
+    ///
+    /// つながり直したあとで保存する前なら、その分はまだ端末に残った分に入っていない。
     pub fn keep_upto(&mut self, device: u16, seq: u32) {
+        self.save_failed(device);
+        self.saving(device);
+        self.saved(device);
         self.keep(device, |_, made| made <= seq);
     }
 
