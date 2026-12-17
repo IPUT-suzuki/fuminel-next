@@ -60,15 +60,17 @@ export const hand = (screen, env) => {
     /**
      * 人がいちばん速く連打するよりも速く（0.06秒おきに）`count` 回押す。
      * これより速く送ると、ブラウザが続けて来る押しの一部を取りこぼす（人の手では起きない）。
+     * `gap` を広げて、「2回押して単語を選ぶ」のような、間が決まった押しにも使う。どれも、返事を待たずに送るので、
+     * 混んだ機械で画面が止まっても、間は開かない（待つと、2回目が、続けて押した扱いの時間を過ぎて届く）。
      */
-    mash: async ([x, y], count) => {
+    mash: async ([x, y], count, gap = 60) => {
       // 返事を待たずに送る。混んだ機械で画面が止まっても、押しは順に溜まり、続けて届く（返事を待つと、止まった間に間が開き、連打でなくなる）
       const sent = []
       for (let i = 0; i < count; i++) {
         const one = env.phone ? Promise.all([touch('touchStart', [x, y]), touch('touchEnd')]) : mouse.click(x, y)
         one.catch(() => {})
         sent.push(one)
-        await wait(60)
+        await wait(gap)
       }
       // 開き直しで画面が入れ替わる最中は、ブラウザが押しの返事を返さないことがある。押しは届いたものとして、次へ進む
       await Promise.race([Promise.allSettled(sent), wait(2000 * slack)])
@@ -511,18 +513,6 @@ export const checkMisuse = async ({ check, server }) => {
 
     const ruby = async (screen) => {
       const { tap, mash } = hand(screen, env)
-      /**
-       * 同じ所を、0.12秒おきに2回押す。1回目の返事を待たずに送る。待つと、混んだ機械で画面が止まった間に間が開き、
-       * 2回目が「押しを受けない間」（0.4秒）のあとに届いて、別のボタンを押してしまう（連打でなくなる）。
-       */
-      const twice = async (spot) => {
-        const first = tap(...spot)
-        first.catch(() => {})
-        await wait(120)
-        const second = tap(...spot)
-        second.catch(() => {})
-        await Promise.race([Promise.allSettled([first, second]), wait(2000 * slack)])
-      }
       const height = bar(env)
       const notes = []
       const cases = [
@@ -570,7 +560,7 @@ export const checkMisuse = async ({ check, server }) => {
       const applySpot = (now) => [now.toolsX + 4 + 150 + 29, now.toolsY + 4 + height / 2]
       // 「付ける」を、0.12秒おきに2回、0.06秒おきに10回押す
       for (const [name, press] of [
-        ['2回', twice],
+        ['2回', (spot) => mash(spot, 2, 120)],
         ['10回', (spot) => mash(spot, 10)],
       ]) {
         const opened = await open(true)
@@ -610,7 +600,7 @@ export const checkMisuse = async ({ check, server }) => {
         now = await screen.probe()
         assert.equal(now.toolCount, 3, '読みの欄に「外す」が出ない')
         const remove = [now.tool2X, now.tool2Y]
-        await twice(remove)
+        await mash(remove, 2, 120)
         await calm(screen)
         assert.equal(await screen.text(), SAMPLE, '「外す」を続けて押して、本文が変わった')
         assert.equal((await screen.probe()).marks, '', '「外す」を続けて押して、ルビが残った・傍点が付いた')
@@ -620,7 +610,7 @@ export const checkMisuse = async ({ check, server }) => {
       {
         const now = await choose(screen, env, true)
         const spot = toolSpot(now, env, 0)
-        await twice(spot)
+        await mash(spot, 2, 120)
         await calm(screen)
         assert.equal(await screen.text(), SAMPLE, '「ルビ」を続けて押して、本文が変わった')
         assert.equal((await screen.probe()).marks, '', '「ルビ」を続けて押して、ルビか傍点が付いた')
@@ -883,17 +873,12 @@ export const checkMisuse = async ({ check, server }) => {
         return SAMPLE.slice(start, end)
       }
       // 2回で単語、3回で段落。間は0.12秒
-      await tap(bandX, bandY)
-      await wait(120)
-      await tap(bandX, bandY)
+      await mash([bandX, bandY], 2, 120)
       await calm(screen)
       assert.equal(await chosen(), '吾輩', '2回押して、単語が選ばれない')
       await tap(...BLANK)
       await quiet(screen, 600)
-      for (let i = 0; i < 3; i++) {
-        await tap(bandX, bandY)
-        await wait(120)
-      }
+      await mash([bandX, bandY], 3, 120)
       await calm(screen)
       assert.equal(await chosen(), SAMPLE.split('\n')[0], '3回押して、段落が選ばれない')
       // なぞって選ぶ（パソコンはドラッグ、スマホは長押ししてから、そのままなぞる）。本文は変わらない
