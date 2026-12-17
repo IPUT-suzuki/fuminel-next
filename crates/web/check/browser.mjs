@@ -1,16 +1,29 @@
 // 試験で使うサーバーとブラウザ、画面の操作。
-import { createReadStream } from 'node:fs'
+import { createReadStream, readFileSync } from 'node:fs'
 import { readFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import * as playwright from 'playwright'
+import { collectScript } from '../../../scripts/browser/env/collect.mjs'
 import { backend } from '../../../scripts/browser/env/index.mjs'
 import { describe, slack } from '../../../scripts/browser/suite.mjs'
 
+/**
+ * 開く前に入れる台本。`Screen.open` が登録し、`?init=<番号>` を付けて開く。配る側が `index.html` の頭に
+ * `<script src="/__check/boot.js">` を差し込み、これが番号を `window.name`（タブごとに残り、再読み込みでも消えない）に控え、
+ * アドレスから `init` を取り除いてから、`/__check/init-<番号>.js` を読む。ページから見えるアドレスは、試験が頼んだままになる。
+ * Playwright の `addInitScript` を使わないので、WebDriver の環境（Safari など）も同じ道を通る。CSP（`script-src 'self'`）のままで動く。
+ * WebDriver の環境の `page.addInitScript` も、ここへ登録して同じ道を通る（scripts/browser/env/webdriver.mjs）。
+ */
+const inits = new Map()
+const register = (init) => {
+  inits.set(inits.size + 1, typeof init === 'function' ? `(${init})()` : String(init))
+  return inits.size
+}
 /** 環境（`CHECK_ENV`）ごとの動かし方。起動、変換、文字、指。 */
-const env = await backend(playwright)
-describe({ ブラウザ: env.version() })
+const env = await backend(playwright, undefined, { register, get: (id) => inits.get(id) })
+describe({ ブラウザ: env.version(), ...env.notes })
 
 // CHECK_DIST を渡すと、別のフォルダを配る（直す前の版と比べるとき）
 const dist = process.env.CHECK_DIST ?? fileURLToPath(new URL('../../../dist', import.meta.url))
@@ -31,23 +44,15 @@ const [, booted] = caddy.match(/@boot Cache-Control "(.+)"/)
 /** 版の番号のフォルダ（v/<番号>/）の中の名前。 */
 const inVersion = /^v\/[0-9a-f]{16}\//
 
-/**
- * 開く前に入れる台本。`Screen.open` が登録し、`?init=<番号>` を付けて開く。配る側が `index.html` の頭に
- * `<script src="/__check/boot.js">` を差し込み、これが番号を `window.name`（タブごとに残り、再読み込みでも消えない）に控え、
- * アドレスから `init` を取り除いてから、`/__check/init-<番号>.js` を読む。ページから見えるアドレスは、試験が頼んだままになる。
- * Playwright の `addInitScript` を使わないので、WebDriver の環境（Safari など）も同じ道を通る。CSP（`script-src 'self'`）のままで動く。
- */
-const inits = new Map()
-const register = (init) => {
-  inits.set(inits.size + 1, typeof init === 'function' ? `(${init})()` : String(init))
-  return inits.size
-}
+/** WebDriver の環境が、エラーなどを貯めるために頭に差し込む台本（scripts/browser/env/collect.mjs）。 */
+const collect = env.webdriver ? '<script src="/__check/collect.js"></script>' : ''
 const INIT = /^__check\/init-(\d+)\.js$/
 const BOOT = `(() => {
   const id = /[?&]init=(\\d+)/.exec(location.search)
   if (id) {
     window.name = 'check-init:' + id[1]
-    history.replaceState(history.state, '', location.pathname + location.search.replace(/&init=\\d+/, '') + location.hash)
+    const search = location.search.replace(/([?&])init=\\d+&?/, '$1').replace(/[?&]$/, '')
+    history.replaceState(history.state, '', location.pathname + search + location.hash)
   }
   const kept = /^check-init:(\\d+)$/.exec(window.name)
   if (kept) document.write('<script src="/__check/init-' + kept[1] + '.js"><\\/script>')
@@ -61,11 +66,16 @@ const BOOT = `(() => {
  */
 export const serve = async () => {
   const state = { asked: [], raw: [], held: [], root: dist, answer: () => undefined }
+  faults.worker = undefined
   const server = createServer((request, response) => {
     const { pathname, searchParams } = new URL(request.url, 'http://localhost')
     const name = pathname === '/' ? 'index.html' : pathname.slice(1)
     // 試験の道具の頼み。配るものの記録には入れない
     const script = name.match(INIT)
+    if (name === '__check/collect.js') {
+      response.writeHead(200, { 'content-type': 'text/javascript', 'cache-control': 'no-store' })
+      return response.end(collectScript)
+    }
     if (name === '__check/boot.js') {
       response.writeHead(200, { 'content-type': 'text/javascript', 'cache-control': 'no-store' })
       return response.end(BOOT)
@@ -74,13 +84,25 @@ export const serve = async () => {
       response.writeHead(200, { 'content-type': 'text/javascript', 'cache-control': 'no-store' })
       return response.end(inits.get(Number(script[1])) ?? '')
     }
-    state.raw.push(name)
-    state.asked.push(name.replace(inVersion, ''))
     const headers = {
       'content-type': types[extname(name)] ?? 'application/octet-stream',
       'content-security-policy': policy,
       'cache-control': checked,
     }
+    // 裏の処理を、壊れたまねをするものに替える（`faulty`）。Playwright は `route` で替えるが、WebDriver の環境には無い。
+    // 代わりに、ここで替えて返す。あとから壊す試験もあるので、ブラウザの控えに残さず、毎回ここへ頼ませる。
+    // 控えを使わない分、頼みの記録（`raw`・`asked`）にも入れない（Chromium では、控えがあれば頼まれないため）
+    if (WORKER.test(name) && env.webdriver) {
+      return readFile(join(state.root, name), 'utf8').then(
+        (text) => {
+          response.writeHead(200, { ...headers, 'content-type': 'text/javascript', 'cache-control': 'no-store' })
+          response.end(faults.worker === undefined ? text : brokenWorker(faults.worker))
+        },
+        () => response.writeHead(404).end(),
+      )
+    }
+    state.raw.push(name)
+    state.asked.push(name.replace(inVersion, ''))
     const send = () =>
       createReadStream(join(state.root, name))
         .on('open', () => {
@@ -94,13 +116,17 @@ export const serve = async () => {
       // 台本を読む道具を頭に差し込んで返す
       readFile(join(state.root, name), 'utf8').then(
         (html) => {
-          response.writeHead(200, headers).end(html.replace(/<head>/, '<head><script src="/__check/boot.js"></script>'))
+          response.writeHead(200, headers).end(html.replace(/<head>/, `<head>${collect}<script src="/__check/boot.js"></script>`))
         },
         () => response.writeHead(404).end(),
       )
     } else if (answer === 'hold') state.held.push({ send, cut: () => response.destroy() })
     else if (typeof answer === 'number') response.writeHead(answer).end()
-    else if (typeof answer === 'string') response.writeHead(200, headers).end(answer)
+    else if (typeof answer === 'string') {
+      // 試験が替えた index.html にも、エラーや移り変わりを貯める道具を入れる（WebDriver の環境だけ。Playwright は別の道で受ける）
+      const body = name === 'index.html' && env.webdriver ? answer.replace(/<head>/, `<head>${collect}<script src="/__check/boot.js"></script>`) : answer
+      response.writeHead(200, headers).end(body)
+    }
     else send()
   })
   await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve))
@@ -110,7 +136,10 @@ export const serve = async () => {
     url: `http://127.0.0.1:${port}`,
     fonts: () => state.asked.filter((name) => name.startsWith('fonts/')),
     parts: () => state.asked.filter((name) => name.startsWith('fonts/part-')),
-    reset: () => Object.assign(state, { asked: [], raw: [], held: [], root: dist, answer: () => undefined }),
+    reset: () => {
+      faults.worker = undefined
+      Object.assign(state, { asked: [], raw: [], held: [], root: dist, answer: () => undefined })
+    },
     dist,
     close: () => server.close(),
   })
@@ -204,6 +233,36 @@ export class Screen {
     return this.until((now) => now.saved)
   }
 
+  /**
+   * `act` を行い、画面が描き直されて（描いた回数が増えて）、描くのが止まるまで待つ。画面の大きさやキーボードの高さを替えたあとの、組み直しを待つのに使う。
+   * 組み直す必要の無い替え方では描く回数が増えないので、`timeout` で切り上げる。
+   */
+  async repainted(act, timeout = 1500 * slack) {
+    const { paints } = await this.probe()
+    await act()
+    await this.until((now) => now.paints > paints, timeout).catch(() => {})
+    return this.quiet(200)
+  }
+
+  /**
+   * 描くのが止まるまで待つ。`span` ミリ秒のあいだ描いた回数が変わらなければ止まったと見なし、そのときの状態を返す。
+   * 混んだ機械では、組み残りを組み終えるのが遅れる。決まった時間だけ待つ代わりに、止まるのを待つ。
+   * `timeout` までに止まらなければ、描き続けている（落ちる）。
+   */
+  async quiet(span = 500, timeout = 20000 * slack) {
+    const end = Date.now() + timeout
+    let now = await this.probe()
+    let since = Date.now()
+    while (Date.now() - since < span) {
+      if (Date.now() > end) throw new Error(`${timeout}ミリ秒たっても描くのが止まらない：${JSON.stringify(now)}`)
+      await new Promise((done) => setTimeout(done, 20))
+      const next = await this.probe()
+      if (next.paints !== now.paints) since = Date.now()
+      now = next
+    }
+    return now
+  }
+
   /** 変換の途中の文字を入れる。環境によって、ブラウザの変換のまねか、ページの中で出来事を作るかが変わる。 */
   compose(text) {
     return env.compose(this, text)
@@ -228,7 +287,9 @@ export class Screen {
       const data = new DataTransfer()
       data.setData('text/plain', text)
       const event = new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true })
-      document.querySelector('textarea').dispatchEvent(event)
+      const field = document.querySelector('textarea')
+      if (!field) throw new Error(`入力欄が無い：${location.href}、${document.readyState}、${document.body?.innerText.slice(0, 120)}`)
+      field.dispatchEvent(event)
     }, text)
     await this.settle()
   }
@@ -238,12 +299,23 @@ export class Screen {
   }
 }
 
-// 裏の処理を、壊れたまねをするものに替える
+// 裏の処理を、壊れたまねをするものに替える。Playwright は `route` で替える。
+// WebDriver の環境には `route` が無いので、配る側（`serve`）が、頼まれた `worker.js` を替えて返す。
+const WORKER = /^(v\/[0-9a-f]{16}\/)?worker\.js$/
+const faults = { worker: undefined }
+const platformWorker = new URL('../../platform-web/web/worker.js', import.meta.url)
+const brokenWorker = (code) => readFileSync(platformWorker, 'utf8').replace('try {', `${code}\ntry {`)
 export const faulty = async (context, code) => {
-  const worker = await readFile(new URL('../../platform-web/web/worker.js', import.meta.url), 'utf8')
+  if (!context.route) return void (faults.worker = code)
+  const worker = await readFile(platformWorker, 'utf8')
   await context.route('**/worker.js', (route) =>
     route.fulfill({ contentType: 'text/javascript', body: `${worker.replace('try {', `${code}\ntry {`)}` }),
   )
+}
+/** `faulty` で替えたものを戻す。 */
+export const healthy = async (context) => {
+  if (!context.unroute) return void (faults.worker = undefined)
+  await context.unroute('**/worker.js')
 }
 export const channel = `const channel = new BroadcastChannel('faults')`
 export const tell = (screen, message) =>
@@ -294,10 +366,39 @@ export const fakeKeyboard = () => {
     }
   }
 }
+/**
+ * `read()` の返すものが `test` を満たすまで待ち、そのときの値を返す。上限までに満たさなければ、`what` と今の値を出して落ちる。
+ * 画面の状態に出ないもの（クリップボード、保存先、送った回数など）を待つのに使う。画面の状態なら `screen.until`。
+ */
+export const eventually = async (read, test, what, timeout = 15000 * slack) => {
+  const end = Date.now() + timeout
+  for (;;) {
+    const now = await read()
+    if (test(now)) return now
+    if (Date.now() > end) throw new Error(`${what}：${JSON.stringify(now)}`)
+    await new Promise((done) => setTimeout(done, 20))
+  }
+}
+
+/**
+ * `read()` の返すものが、`span` ミリ秒のあいだ変わらなくなるまで待ち、そのときの値を返す。上限までに止まらなければ、`what` と今の値を出して落ちる。
+ * 裏の処理が書き終えるのを待つのに使う（書き終えたかが、画面の状態や1つの値に出ないとき）。
+ */
+export const steady = async (read, span, what, timeout = 20000 * slack) => {
+  const end = Date.now() + timeout
+  let last = JSON.stringify(await read())
+  let since = Date.now()
+  for (;;) {
+    await new Promise((done) => setTimeout(done, 20))
+    const now = await read()
+    if (JSON.stringify(now) !== last) [last, since] = [JSON.stringify(now), Date.now()]
+    else if (Date.now() - since >= span) return now
+    if (Date.now() > end) throw new Error(`${what}：${last}`)
+  }
+}
+
 /** 見えている範囲の下 `hidden` を隠す。 */
 export const keyboard = async (screen, hidden, top) => {
-  await screen.page.evaluate(([hidden, top]) => window.keyboard(hidden, top), [hidden, top])
-  // 組み直しは間を空けて行われるので、落ち着くまで待つ
-  await new Promise((done) => setTimeout(done, 200))
-  await screen.settle()
+  // 組み直しは間を空けて行われる（150ミリ秒ごと）。組み直して描くのを待ち、描くのが止まるまで待つ
+  await screen.repainted(() => screen.page.evaluate(([hidden, top]) => window.keyboard(hidden, top), [hidden, top]))
 }

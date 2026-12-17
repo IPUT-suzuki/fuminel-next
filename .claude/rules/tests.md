@@ -44,6 +44,10 @@ issue の設計に、変える操作ごとの行と4列（パソコン・縦書�
 
 - 決まった時間だけ待ってから確かめない。確かめたい状態になるのを、上限と、落ちたときに状態が分かる文つきで待つ（#230）。操作の間を空けること自体が試験の意味のとき（2回押しの間など）だけ残し、理由を書く
 - CI の画面の試験は、固まらない・壊れない・最後まで動くことだけを判定する。速さは `pnpm run bench` と CPU を遅くした条件で、手元でほかの仕事が無いときに測る（設計書3章、#288）
+- 速さの上限は、`crates/web/check/check.mjs` の `fast()` だけが判定する。`CHECK_SPEED=1` のとき（`pnpm run bench`）だけ上限を超えたら落とし、CI では判定しない。時間の上限を `assert` に直接書かない。`checkSpeed` の試験は、CI では速さを見ず、固まらず最後まで動くことだけを見る
+- 基準（`docs/design.md` 3章の目標。値は変えない）：打鍵の計算は中央 4ms・95% 8ms 以内、スクロールの1コマは95% 8ms 以内、変換中の計算は95% 8ms 以内。スマホ縦書きの打鍵の計算と描画、キーボードの出し入れ、スクロールバーをつかんで動かす1コマは、中央 8ms・95% 16ms 以内
+- 測る場所：手元で、ほかの仕事が無いときに、release で組んで流す（`./scripts/heavy.sh env PROFILE=release ./crates/web/build.sh`、続けて `cd crates/web/check && pnpm run bench`）。`bench` は、段落を組む時間と本棚の送りを出したあと、20万字の試験（`checkSpeed`）を1件ずつ、上の基準で判定する
+- CPU を遅くした条件：`pnpm run bench:slow`（`SLOW=4`）。同じ試験を判定せずに流し、数字だけを出す。基準は等倍で判定し、遅い端末では、数字を等倍と見比べて判断する
 
 ## 試験を足す・消す
 
@@ -93,6 +97,21 @@ issue の設計に、変える操作ごとの行と4列（パソコン・縦書�
 
 - 全部は定期の回と、main に入れる前に回す
 - Chromium だけの機能（CDP の変換のまねなど）に頼る試験は、ほかの環境で同じことを確かめる方法を添えるか、`対象外：<理由>` と書く
+- 環境は `CHECK_ENV`（`chromium`・`android`・`safari`・`iphone`・`ipad`。付けなければ `chromium`）で選ぶ。環境ごとの動かし方（起動、変換、文字、指）は `scripts/browser/env/` にあり、試験の本文は `Screen`（`compose`・`commit`・`touch`）だけを使う。`Screen.open` に渡す開く前の台本は、試験のサーバーが `index.html` に差し込む（`addInitScript` を使わない）。Safari とシミュレーターは同時に1つの session しか持てないので、同時に動かす数が1になる
+- Chromium だけの機能に頼る試験は、`check` の `needs` に、要る機能の名前を書く（`scripts/browser/env/index.mjs` の `OUT` にある `cdp`・`touch`・`phone`・`clearCache`・`trace`・`crash`・`quota`・`scale`・`shiftKeys`・`speed`・`throttle`・`outside`・`plainCtrlClick`）。環境が持たなければ、黙って飛ばさず、`対象外：<理由>` の結果になり、要約に数が出る。理由の文は `OUT` に1か所だけ書く。スマホの画面のまね、拡大率、速さの上限は、渡した値から自動で決まる
+- Safari（`CHECK_ENV=safari`）は、`safaridriver` に W3C WebDriver で直接つなぐ（`scripts/browser/env/webdriver.mjs`）。Chromium と違う点：
+  - 変換と文字は、CDP が無いので、ページの中で composition と input の出来事を作って送る（合成。`synthetic.mjs`）。ブラウザの変換の仕組みは通らないので、要約に「変換と文字：合成」と出る。変換の途中で焦点が外れる・押すと、その字で確定して終わる
+  - クリップボードはページの中の試験用のもの（`navigator.clipboard` の代わり）。`Control+V` は貼り付けの出来事に置き換える。本物のクリップボードとの受け渡しは Chromium で見る
+  - ページのエラー・`console.error`・移り変わり・書き出しは、頭に差し込む `collect.js` が貯め、操作のたびに受け取る。Shift を押しながらの特別なキーは、`key` が古い Mac の字になるので、`keyCode` から直してアプリに渡す
+  - session は1つで、命令は同時に1つしか動かない。2つ目以降のタブは別の窓で開き、命令は1つずつ順に動かす。前のタブを止めて別のタブを動かす試験は、止める処理を先に返す
+  - 画面の写真は、Safari では使えない。GPU の無い macOS の機械では、WebDriver の写真に画面の canvas が写らない（2D も WebGL も白く写る。診断：`diag-safari.mjs`）。写真の画素で比べる試験は、`screenshot` を呼んだところで「対象外（途中から）」になる（`outOfScope`）。画素の比べ方は、どの環境でも Node で行う（`crates/web/check/picture.mjs`。ページの中の canvas の読み出しも、この機械では落ちる）
+- 製品の不具合で、直すまで落ち続ける試験は、`既知の失敗` の印を付ける（2026-12-17 オーナー決定。`check` の `known`、`scripts/browser/suite.mjs`）。印は環境ごとに `{ <環境>: { issue: '#123', like: /落ち方/ } }` と書く。決まり：
+  - 開いている issue の番号を必ず書く。番号か `like`（落ち方の見分け）が無い印は、作ろうとすると止まる。issue が閉じたら印を外す
+  - 印を付けた試験が通ったら、「印を外す」合図として check を落とす（直ったのに印が残るのを防ぐ）
+  - 落ち方が `like` と合わない（別の assert で落ちたなど）ときは、ふつうの失敗として落とす
+  - 結果の要約に、既知の失敗の数と issue の番号が出る。対象外とは別の数で、PR の本文にも書く
+  - 落ちた試験を隠す道具ではない。直せない・直さない理由を製品の issue に書き、その issue を指す
+- 結果の要約（仕事の要約 `$GITHUB_STEP_SUMMARY`）には、環境、ランナーの像、OS、ブラウザの版と、成功・失敗・対象外・既知の失敗の数が出る
 - 試験やシミュレーターで決めきれないこと（実機でしか出ない入力や速さ）は、オーナー確認待ちの issue で実機の確認を頼む。オーナーの手元にあるのは iPhone と古い Android で、Mac と iPad は無い
 
 ### 環境の版

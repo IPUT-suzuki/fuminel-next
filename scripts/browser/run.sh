@@ -49,4 +49,6 @@ done
 # Chromium を取るのは、Chromium で試すときだけ
 [ "${CHECK_ENV:-chromium}" != chromium ] || pnpm --dir "crates/$1/check" exec playwright install --no-shell chromium
 # 待つ時間の長い試験が多いので、CPU の数より1つ多く動かす
-node scripts/browser/parallel.mjs "--shard=$shard" $(($(nproc) + 1)) "${checks[@]}"
+# macOS には nproc が無い
+cpus=$(nproc 2>/dev/null || sysctl -n hw.ncpu)
+node scripts/browser/parallel.mjs "--shard=$shard" $((cpus + 1)) "${checks[@]}"

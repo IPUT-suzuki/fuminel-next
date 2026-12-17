@@ -1,0 +1,247 @@
+name: scheduled
+
+# dev 全体を、3時間おきに、全部の試験（Rust と、画面の試験の全部と、本物の Safari）で確かめる（#282、2026-12-17 オーナー決定）。
+# 前の回から dev が変わっていないときは、何も回さず、緑で終える。落ちたら issue にする（回し直して通すことはしない）。
+# dev と main で、同じファイルにしておく（dev から main へ入れるとき、ぶつからないように）。
+# 定期の実行は、既定の枝（main）の workflow で動く。この仕事は、dev を checkout して回す。
+# 本物の Safari（macOS）も回す（#248）。
+on:
+  schedule:
+    - cron: '0 */3 * * *'
+  # 手で回す。前の回から dev が変わっていなくても、回す
+  workflow_dispatch:
+
+concurrency:
+  group: scheduled
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  changes:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      # 前の回の開始時刻を調べるのに使う
+      actions: read
+    outputs:
+      run: ${{ steps.moved.outputs.run }}
+      browser: ${{ steps.changes.outputs.browser }}
+      shards: ${{ steps.changes.outputs.shards }}
+      other_areas: ${{ steps.changes.outputs.other_areas }}
+      safari_shards: ${{ steps.changes.outputs.safari_shards }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: dev
+      # 前の回（取り消されたものを除く）から dev が変わったか。手で回すときは、いつも回す。
+      # 定期の実行が持つ commit は、dev ではなく既定の枝（main）のものなので、commit の番号ではなく時刻で比べる
+      - name: 前の回から dev が変わったか
+        id: moved
+        env:
+          GH_TOKEN: ${{ github.token }}
+          EVENT: ${{ github.event_name }}
+        run: |
+          # 前の回を読めなかったときは、前の回が無いものとして回す
+          last=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow scheduled.yml --event schedule --json createdAt,conclusion,status --jq '[.[] | select(.status == "completed" and .conclusion != "cancelled")][0].createdAt // empty') || last=
+          head=$(git log -1 --format=%ct)
+          if [ "$EVENT" != schedule ] || [ -z "$last" ] || [ "$head" -gt "$(date -d "$last" +%s)" ]; then run=true; else run=false; fi
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "前の回の開始：${last:-なし}、dev の最後の commit：$(git log -1 --format=%cI)、回す：$run"
+      # 全部のファイルが変わったものとして、全部の領域・全部の試験を回す（空の木と比べる）
+      - name: 回す試験と台数を決める
+        id: changes
+        if: steps.moved.outputs.run == 'true'
+        run: |
+          node scripts/changed.mjs "$(git hash-object -t tree /dev/null)" HEAD --all >> "$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+
+  rust:
+    needs: changes
+    if: needs.changes.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    env:
+      CARGO_INCREMENTAL: 0
+      CARGO_PROFILE_DEV_DEBUG: 0
+      # 試験そのものの時間のほうが長いので、少し最適化する
+      CARGO_PROFILE_DEV_OPT_LEVEL: 1
+      # Web 版は web の仕事が組む
+      SKIP_WEB: '1'
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: dev
+      # 非公開の写しを、リポジトリごとの読み取り専用の鍵で取ってくる
+      - name: 写しを読む鍵を用意する
+        env:
+          FUMINEL_GPUI_DEPLOY_KEY: ${{ secrets.FUMINEL_GPUI_DEPLOY_KEY }}
+          FUMINEL_JLREQ_DEPLOY_KEY: ${{ secrets.FUMINEL_JLREQ_DEPLOY_KEY }}
+        run: ./scripts/private-deps.sh
+      - run: rustup toolchain install
+      - uses: taiki-e/install-action@501bf3595e5fdb7b77ce4ef5d2296dfecfe6602c # v2.91.3
+        with:
+          tool: nextest@0.9.154
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: ./scripts/check.sh
+
+  web:
+    needs: changes
+    if: needs.changes.outputs.run == 'true' && needs.changes.outputs.browser != ''
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    env:
+      CARGO_INCREMENTAL: 0
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: dev
+      # 非公開の写しを、リポジトリごとの読み取り専用の鍵で取ってくる
+      - name: 写しを読む鍵を用意する
+        env:
+          FUMINEL_GPUI_DEPLOY_KEY: ${{ secrets.FUMINEL_GPUI_DEPLOY_KEY }}
+          FUMINEL_JLREQ_DEPLOY_KEY: ${{ secrets.FUMINEL_JLREQ_DEPLOY_KEY }}
+        run: ./scripts/private-deps.sh
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.ref == 'refs/heads/main' }}
+      - run: ./scripts/browser/run.sh --build ${{ needs.changes.outputs.browser }}
+      - name: 組んだものをまとめる
+        run: tar -cf built.tar $(ls -d dist target/platform-web 2>/dev/null)
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: built
+          path: built.tar
+          retention-days: 1
+
+  browser:
+    needs: [changes, web]
+    if: needs.changes.outputs.run == 'true' && needs.changes.outputs.browser != ''
+    # 試験の環境は最新の版で回す（.claude/rules/tests.md の「環境の版」）。使った版は、仕事の要約に出る
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    env:
+      # 領域に関わらず、全部
+      CHECK_AREAS: all
+    strategy:
+      fail-fast: false
+      matrix:
+        # 台数は、試験の数から scripts/changed.mjs が決める
+        shard: ${{ fromJSON(needs.changes.outputs.shards) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: dev
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: built
+      - run: |
+          tar -xf built.tar
+          npm install --global pnpm@12.26.0
+          # CHECK_ENV を付けないので、Chromium（パソコンとスマホのまね）で回す
+          ./scripts/browser/run.sh --test --shard=${{ matrix.shard }}/${{ strategy.job-total }} ${{ needs.changes.outputs.browser }}
+
+  # 本物の Safari（macOS の safaridriver）。1台に1つの session しか持てないので、台数で分け、1台の中では1件ずつ動かす（#248）。
+  # 試験の環境は最新の版で回す。使った macOS と Safari の版は、仕事の要約に出る。
+  # 回す場面：3時間おきの全部の回（dev が変わったときだけ）と、手で回すとき。全部の領域を回す。dev への PR と main への PR は check.yml。
+  safari:
+    needs: [changes, web]
+    if: needs.changes.outputs.run == 'true' && needs.changes.outputs.other_areas != ''
+    runs-on: macos-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.changes.outputs.safari_shards) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          ref: dev
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: built
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: 道具を入れ、Safari を自動で動かせるようにする
+        run: |
+          tar -xf built.tar
+          npm install --global pnpm@12.26.0
+          sudo safaridriver --enable
+          # https でも localhost でもないアドレス（Chromium の --host-resolver-rules の代わり）
+          echo '127.0.0.1 insecure.test' | sudo tee -a /etc/hosts
+          # 前の仕事が残した Safari と safaridriver があれば片付ける（同時に1つの session しか持てない）
+          pkill -x Safari || true
+          pkill -x safaridriver || true
+      - name: Safari の調べもの（試験の道具が頼りにすること）
+        # 落としても、試験は動かす。結果は仕事の要約に出る
+        continue-on-error: true
+        timeout-minutes: 8
+        run: node scripts/browser/env/diag-safari.mjs
+        if: matrix.shard == 1
+      - name: 調べものの Safari を片付ける
+        if: matrix.shard == 1 && always()
+        run: |
+          pkill -x Safari || true
+          pkill -x safaridriver || true
+      # 撮った写真を残す（scripts/browser/env/webdriver.mjs）。落ちた試験で、何が写っていたかを見る
+      - env:
+          CHECK_SHOTS: ${{ runner.temp }}/shots
+          # 全部の領域
+          CHECK_AREAS: all
+        run: CHECK_ENV=safari ./scripts/browser/run.sh --test --shard=${{ matrix.shard }}/${{ strategy.job-total }} ${{ needs.changes.outputs.browser }}
+      # session が途中で終わる失敗の手がかり（クラッシュの記録と、システムの記録）。落ちたときだけ
+      - name: Safari が落ちた記録
+        if: failure()
+        continue-on-error: true
+        run: |
+          find ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports -type f -mmin -90 2>/dev/null | head -20
+          for f in $(find ~/Library/Logs/DiagnosticReports -type f \( -name 'Safari*' -o -name 'com.apple.WebKit*' -o -name 'safaridriver*' \) -mmin -90 2>/dev/null | head -3); do echo "== $f"; head -40 "$f"; done
+          log show --last 80m --style compact --predicate 'process == "safaridriver" OR process == "Safari"' 2>/dev/null | grep -iE 'terminat|crash|exit|invalid session|quit' | head -40 || true
+      - name: Safari を片付ける
+        if: always()
+        run: |
+          pkill -x Safari || true
+          pkill -x safaridriver || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: safari-shots-${{ matrix.shard }}
+          path: ${{ runner.temp }}/shots
+          retention-days: 3
+          if-no-files-found: ignore
+
+  # 落ちたら、気づけるよう issue にする。同じ題の issue が開いていれば、そこへ書き足す。
+  # 回し直して通すことはしない。直すまで、落ちるたびに書き足される。
+  report:
+    needs: [changes, rust, web, browser, safari]
+    if: always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      issues: write
+    steps:
+      - env:
+          GH_TOKEN: ${{ github.token }}
+          RESULTS: changes=${{ needs.changes.result }} rust=${{ needs.rust.result }} web=${{ needs.web.result }} browser=${{ needs.browser.result }} safari=${{ needs.safari.result }}
+          RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
+        run: |
+          title='定期の確認が落ちた（dev 全体）'
+          now=$(TZ=Asia/Tokyo date '+%F %H:%M')
+          body=$(printf '%s の定期の確認（dev 全体、全部の試験）が落ちた。\n\n- 結果：%s\n- 実行：%s\n\n落ちた試験の名前と理由は、実行の要約と各仕事の記録にある。回し直して通すことはせず、原因を調べて直す。' "$now" "$RESULTS" "$RUN")
+          number=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')
+          if [ -n "$number" ]; then
+            gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "$body"
+          else
+            gh issue create --repo "$GITHUB_REPOSITORY" --title "$title" --body "$body"
+          fi

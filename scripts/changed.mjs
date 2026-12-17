@@ -1,5 +1,6 @@
 // 変わったファイルから、CI で回すものを決める。GitHub Actions の出力の形で書き出す。
 // 使い方：node scripts/changed.mjs <前の commit> <後の commit>
+//         node scripts/changed.mjs --all   （main への PR、定期の確認、手で回すとき。変わった場所に関わらず、全部を回す）
 //
 // `code`    文書のほかに変わったものがあれば true
 // `browser` 回すブラウザの試験。無ければ空
@@ -34,26 +35,31 @@ const concerns = ({ crate, crates }, file) => {
   return crates.has(owner) && !['check', 'examples', 'tests'].includes(part)
 }
 
-const files = execFileSync('git', ['diff', '--name-only', '-z', ...process.argv.slice(2, 4)], { encoding: 'utf8' })
-  .split('\0')
-  .filter(Boolean)
+/** `--all`：main への PR、定期の確認、手で回すとき。変わった場所に関わらず、全部の領域を、全部の環境で回す。 */
+const full = process.argv.includes('--all')
+const files = full
+  ? []
+  : execFileSync('git', ['diff', '--name-only', '-z', ...process.argv.slice(2).filter((arg) => !arg.startsWith('--')).slice(0, 2)], { encoding: 'utf8' })
+      .split('\0')
+      .filter(Boolean)
 /** 回す領域を決めるとき、試験に関わるファイル。文書などは含まない。 */
 const relevant = files.filter((file) => suites.some((suite) => concerns(suite, file)))
 const tests = Object.fromEntries(suites.map(({ crate }) => [crate, listTests(crate)]))
 const allTests = Object.values(tests).flat()
-let areas = decideAreas(relevant, allTests)
+let areas = full ? null : decideAreas(relevant, allTests)
 /** 回す領域に試験のある suite だけ回す。 */
-let browser = suites.filter((suite) => files.some((file) => concerns(suite, file)) && selectedTests(tests[suite.crate], areas).length)
+let browser = full ? suites : suites.filter((suite) => files.some((file) => concerns(suite, file)) && selectedTests(tests[suite.crate], areas).length)
 // 回る試験が1件も無いまま、緑にならないように：関わるファイルがあるのに0件なら、全部に倒す
 if (!browser.length && relevant.length) {
   areas = null
   browser = suites.filter((suite) => files.some((file) => concerns(suite, file)))
 }
-console.log(`code=${files.some((file) => !isText(file))}`)
+console.log(`code=${full || files.some((file) => !isText(file))}`)
 console.log(`browser=${browser.map(({ crate }) => crate).join(' ')}`)
 console.log(`areas=${areas ? AREAS.filter((area) => areas.has(area)).join(' ') : 'all'}`)
-const other = otherEnvAreas(areas, false)
-console.log(`other_areas=${browser.length ? AREAS.filter((area) => other.has(area)).join(' ') : ''}`)
+// ほかの環境（Safari など）。PR は入力・保存・組版のうち変えた領域だけ。`--all` は全部（`all`）
+const other = otherEnvAreas(areas, full)
+console.log(`other_areas=${browser.length ? (other ? AREAS.filter((area) => other.has(area)).join(' ') : 'all') : ''}`)
 
 /** 1台に任せる `check(` の数。この数で、1台あたり2分半ほど（2026-12-16）。 */
 const PER_SHARD = 30
@@ -62,3 +68,8 @@ const MOST_SHARDS = 10
 const count = browser.reduce((sum, { crate }) => sum + selectedTests(tests[crate], areas).length, 0)
 const shards = Math.min(MOST_SHARDS, Math.max(1, Math.ceil(count / PER_SHARD)))
 console.log(`shards=${JSON.stringify(Array.from({ length: shards }, (_, i) => i + 1))}`)
+/** macOS のランナーは、同時に動かせるのが5台まで（リポジトリが公開の間）。ほかの PR と分け合う。 */
+const MOST_SAFARI_SHARDS = 4
+const otherCount = browser.reduce((sum, { crate }) => sum + selectedTests(tests[crate], other).length, 0)
+const safari = Math.min(MOST_SAFARI_SHARDS, Math.max(1, Math.ceil(otherCount / 60)))
+console.log(`safari_shards=${JSON.stringify(Array.from({ length: safari }, (_, i) => i + 1))}`)

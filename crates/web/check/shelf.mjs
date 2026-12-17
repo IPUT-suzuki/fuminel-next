@@ -68,9 +68,9 @@ export const checkShelf = async ({ check, server }) => {
         await send('touchStart', [x, from])
         for (let i = 1; i <= 6; i++) {
           await send('touchMove', [x, from - (by * i) / 6])
-          await wait(16)
+          await wait(16) // 残す：指の動きの間隔
         }
-        await wait(200)
+        await wait(200) // 残す：止めてから離す。勢いを付けずに離すこと自体が前提
         await send('touchEnd')
       } else {
         await screen.page.mouse.move(x, (top + bottom) / 2)
@@ -197,14 +197,14 @@ export const checkShelf = async ({ check, server }) => {
       const before = target(await screen.probe())
       const out = [before.x, now.shelfView.bottom - 4]
       await at(screen).slide([before.x, before.y], out)
-      await wait(300)
+      await screen.quiet(300) // 何も起きないことを、描くのが止まったあとも見る
       const stayed = await screen.probe()
       assert.equal(stayed.place, 'shelf', '押したまま外へずらしても開いた')
       // 10回連打する。開くのは1回だけ
       await at(screen).mash([before.x, before.y], 10)
       const opened = await screen.until((now) => now.place === 'work' && now.mode === 'Writable')
       assert.equal(opened.name, before.name, '別の作品が開いた')
-      await wait(300)
+      await screen.quiet(300) // 何も起きないことを、描くのが止まったあとも見る
       assert.equal((await screen.probe()).name, before.name, '連打で別の作品が開いた')
       assert.deepEqual(screen.errors, [])
     }, options)
@@ -263,7 +263,7 @@ export const checkShelf = async ({ check, server }) => {
       await at(screen).tap(full.searchX, full.searchY)
       // 変換の途中は、絞らない（対象外：変換のまねが CDP にしか無い。上の注を見る）
       await screen.compose('星')
-      await wait(200)
+      await screen.quiet(200) // 何も起きないことを、描くのが止まったあとも見る
       const composing = await screen.probe()
       assert.equal(composing.books.length, 12, '変換の途中で絞った')
       assert.equal(composing.query, '')
@@ -320,15 +320,17 @@ export const checkShelf = async ({ check, server }) => {
       const laid = first.laid
       // 下まで送る。1回ずつ、組んだ回数が増えていないことを見る
       let last = first.scroll
+      const trail = [last]
       for (let step = 0; step < 200; step++) {
         await scroll(screen, 600)
         const now = await screen.probe()
+        trail.push(now.scroll)
         assert.equal(now.laid, laid, `送っている間に題名を組み直した（${step}回目）`)
         if (now.scroll === last && step > 2) break
         last = now.scroll
       }
       const end = await screen.probe()
-      assert.ok(end.scroll > 1000, `ほとんど送れていない（${end.scroll}）`)
+      assert.ok(end.scroll > 1000, `ほとんど送れていない（${end.scroll}、送った経過 ${trail.slice(0, 8)}）`)
       const tail = end.books.filter((book) => book.box).at(-1)
       assert.equal(tail.name, end.books.at(-1).name, '最後の本まで届いていない')
       await at(screen).tap(tail.x, tail.y)

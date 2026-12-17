@@ -24,6 +24,8 @@ jobs:
       areas: ${{ steps.changes.outputs.areas }}
       browser: ${{ steps.changes.outputs.browser }}
       shards: ${{ steps.changes.outputs.shards }}
+      other_areas: ${{ steps.changes.outputs.other_areas }}
+      safari_shards: ${{ steps.changes.outputs.safari_shards }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -32,7 +34,7 @@ jobs:
       - name: 変わった場所から、回すものを決める
         id: changes
         run: |
-          node scripts/changed.mjs HEAD^1 HEAD >> "$GITHUB_OUTPUT"
+          node scripts/changed.mjs HEAD^1 HEAD ${{ github.base_ref == 'main' && '--all' || '' }} >> "$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
 
   # 手元の pre-push で調べずに上げたものに備える。文書だけの変更でも調べる
@@ -138,15 +140,87 @@ jobs:
           # CHECK_ENV を付けないので、Chromium（パソコンとスマホのまね）で回す
           ./scripts/browser/run.sh --test --shard=${{ matrix.shard }}/${{ strategy.job-total }} ${{ needs.changes.outputs.browser }}
 
+  # 本物の Safari（macOS の safaridriver）。1台に1つの session しか持てないので、台数で分け、1台の中では1件ずつ動かす（#248）。
+  # 試験の環境は最新の版で回す。使った macOS と Safari の版は、仕事の要約に出る。
+  # 回す場面（#239・#282 のオーナーの決定）：dev への PR は、入力・保存・組版のうち変えた領域だけ。main への PR は全部（scripts/changed.mjs の other_areas）。
+  # dev への push では回さない。3時間おきの全部の回は、scheduled.yml。
+  # ジョブの中で飛ばすので、必須の確認（check）が「待ち続ける」ことは無い。飛ばしたときは通し、回して落ちたら止める（check が見る）。
+  safari:
+    needs: [changes, web]
+    if: github.event_name == 'pull_request' && needs.changes.outputs.other_areas != ''
+    runs-on: macos-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.changes.outputs.safari_shards) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: built
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: 道具を入れ、Safari を自動で動かせるようにする
+        run: |
+          tar -xf built.tar
+          npm install --global pnpm@12.26.0
+          sudo safaridriver --enable
+          # https でも localhost でもないアドレス（Chromium の --host-resolver-rules の代わり）
+          echo '127.0.0.1 insecure.test' | sudo tee -a /etc/hosts
+          # 前の仕事が残した Safari と safaridriver があれば片付ける（同時に1つの session しか持てない）
+          pkill -x Safari || true
+          pkill -x safaridriver || true
+      - name: Safari の調べもの（試験の道具が頼りにすること）
+        # 落としても、試験は動かす。結果は仕事の要約に出る
+        continue-on-error: true
+        timeout-minutes: 8
+        run: node scripts/browser/env/diag-safari.mjs
+        if: matrix.shard == 1
+      - name: 調べものの Safari を片付ける
+        if: matrix.shard == 1 && always()
+        run: |
+          pkill -x Safari || true
+          pkill -x safaridriver || true
+      # 撮った写真を残す（scripts/browser/env/webdriver.mjs）。落ちた試験で、何が写っていたかを見る
+      - env:
+          CHECK_SHOTS: ${{ runner.temp }}/shots
+          # dev への PR は、入力・保存・組版のうち変えた領域だけ。main への PR、定期の確認は、全部（scripts/changed.mjs の other_areas）
+          CHECK_AREAS: ${{ needs.changes.outputs.other_areas }}
+        run: CHECK_ENV=safari ./scripts/browser/run.sh --test --shard=${{ matrix.shard }}/${{ strategy.job-total }} ${{ needs.changes.outputs.browser }}
+      # session が途中で終わる失敗の手がかり（クラッシュの記録と、システムの記録）。落ちたときだけ
+      - name: Safari が落ちた記録
+        if: failure()
+        continue-on-error: true
+        run: |
+          find ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports -type f -mmin -90 2>/dev/null | head -20
+          for f in $(find ~/Library/Logs/DiagnosticReports -type f \( -name 'Safari*' -o -name 'com.apple.WebKit*' -o -name 'safaridriver*' \) -mmin -90 2>/dev/null | head -3); do echo "== $f"; head -40 "$f"; done
+          log show --last 80m --style compact --predicate 'process == "safaridriver" OR process == "Safari"' 2>/dev/null | grep -iE 'terminat|crash|exit|invalid session|quit' | head -40 || true
+      - name: Safari を片付ける
+        if: always()
+        run: |
+          pkill -x Safari || true
+          pkill -x safaridriver || true
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: failure()
+        with:
+          name: safari-shots-${{ matrix.shard }}
+          path: ${{ runner.temp }}/shots
+          retention-days: 3
+          if-no-files-found: ignore
+
   # 必須の試験は、この check だけ。要らない仕事は飛ばしてよいが、落ちたものや止めたものがあれば通さない
   check:
-    needs: [changes, secrets, rust, web, browser]
+    needs: [changes, secrets, rust, web, browser, safari]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - env:
-          RESULTS: ${{ needs.changes.result }} ${{ needs.secrets.result }} ${{ needs.rust.result }} ${{ needs.web.result }} ${{ needs.browser.result }}
+          RESULTS: ${{ needs.changes.result }} ${{ needs.secrets.result }} ${{ needs.rust.result }} ${{ needs.web.result }} ${{ needs.browser.result }} ${{ needs.safari.result }}
         run: |
           echo "$RESULTS"
-          [[ $RESULTS =~ ^success\ success(\ (success|skipped)){3}$ ]]
+          [[ $RESULTS =~ ^success\ success(\ (success|skipped)){4}$ ]]
