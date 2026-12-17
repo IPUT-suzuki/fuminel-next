@@ -127,7 +127,7 @@ pub fn more_button(
                 cx.notify();
             });
         })
-        .child(Icon::More.shown(colors.muted, if narrow { 16. } else { 18. }, cx))
+        .child(Icon::More.shown(colors.text, if narrow { 18. } else { 20. }, cx))
         .child(measured(cell))
         .into_any_element()
 }
