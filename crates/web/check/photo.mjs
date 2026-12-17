@@ -41,7 +41,7 @@ for (const width of [900, 390]) {
       const screen = await Screen.open(context, url)
       await shot(screen, '0-empty')
       await screen.paste(story)
-      await screen.page.mouse.click(30, 24)
+      await screen.page.mouse.click(100, 24)
       await screen.page.keyboard.press('Control+a')
       await screen.commit('灯台守の手紙')
       await shot(screen, '1-title')

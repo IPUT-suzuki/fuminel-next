@@ -1,6 +1,7 @@
 //! 開いている作品。本文の部品と画面の両方から使う。
 //!
-//! 開いた作品は、題名と字数を本棚（端末にある作品の一覧）に写す。本棚の画面はまだ無い。
+//! 開いた作品は、題名と字数を本棚（端末にある作品の一覧）に写す。本棚の記録（[`Library`]）は、
+//! 作品の画面より長く生きて、作品を替えても同じものを使う。
 
 use std::{
     cell::{Cell, OnceCell},
@@ -8,26 +9,76 @@ use std::{
     sync::Arc,
 };
 
-use app::{Access, Problem, StorageError, is_name};
+use app::{Access, Problem, StorageError};
 use editor_view::Manuscript;
 use model::{Edit, Home, Op, Pos, WorkField};
 use platform_web::{Closing, Session, ShelfSession};
 
-/// アドレスに `?work=` が無いか、使えない名前のときに開く作品。本棚が無かった頃に書いた作品の名前。
-const WORK: &str = "work";
 pub(crate) const DEVICE: model::DeviceId = 1;
+
+/// 端末にある作品の一覧（本棚の記録）。画面の根元が1つだけ持ち、開いた作品が写しに使う。
+///
+/// 書けるようになってから開く（[`Library::open`]）。開けなくても、作品は書ける。
+/// 本棚は作品の写しなので、失うものは無い。
+#[derive(Clone)]
+pub struct Library(Rc<Shelved>);
+
+struct Shelved {
+    /// 裏の処理（`worker.js`）のアドレス。同じ版のものを使う
+    worker: String,
+    session: OnceCell<Result<ShelfSession, StorageError>>,
+    /// 記録か、作品のフォルダの様子が変わったときに呼ぶ
+    changed: Rc<dyn Fn()>,
+}
+
+impl Library {
+    pub fn new(worker: String, changed: impl Fn() + 'static) -> Self {
+        Self(Rc::new(Shelved {
+            worker,
+            session: OnceCell::new(),
+            changed: Rc::new(changed),
+        }))
+    }
+
+    pub fn worker(&self) -> &str {
+        &self.0.worker
+    }
+
+    /// 開く。開いてあれば何もしない。
+    pub fn open(&self) {
+        let changed = self.0.changed.clone();
+        let open = || ShelfSession::open_shelf(&self.0.worker, DEVICE, move || changed());
+        self.0.session.get_or_init(open);
+    }
+
+    /// 開けているときの窓口。
+    pub fn session(&self) -> Option<&ShelfSession> {
+        self.0.session.get()?.as_ref().ok()
+    }
+
+    /// 本棚に書いたものが、全部端末に残っているか。開けていなければ、残すものは無い。
+    pub fn is_saved(&self) -> bool {
+        self.session()
+            .is_none_or(|session| session.read(|shelf| shelf.is_saved()))
+    }
+
+    /// 開けなかったか、開いたあとで止まったか。
+    pub fn is_stopped(&self) -> bool {
+        match self.0.session.get() {
+            Some(Ok(session)) => session.read(|shelf| shelf.access() == Access::Stopped),
+            Some(Err(_)) => true,
+            None => false,
+        }
+    }
+}
 
 #[derive(Clone)]
 pub struct Book(Rc<Inner>);
 
 struct Inner {
-    /// 裏の処理（`worker.js`）のアドレス。同じ版のものを使う
-    worker: String,
     name: String,
     session: Result<Session, StorageError>,
-    /// 書けるようになってから開く（[`Book::open_shelf`]）。開けなくても、作品は書ける。
-    /// 本棚は作品の写しなので、失うものは無い
-    shelf: OnceCell<Result<ShelfSession, StorageError>>,
+    library: Library,
     home: Cell<Option<Home>>,
     /// 利用者がここで何かを書いた
     written: Cell<bool>,
@@ -37,38 +88,20 @@ struct Inner {
     leaving: Cell<bool>,
 }
 
-/// アドレスの `?work=<名前>` で開く作品を決める。英小文字と数字だけの64字までを受け、
-/// ほかは無いものとして、今までの `work` を開く。端末のフォルダの名前に使うため。
-fn work_in(search: &str) -> String {
-    let asked = search
-        .trim_start_matches('?')
-        .split('&')
-        .find_map(|pair| pair.strip_prefix("work="));
-    asked
-        .filter(|name| is_name(name))
-        .unwrap_or(WORK)
-        .to_owned()
-}
-
-pub(crate) fn work_in_address() -> String {
-    let window = web_sys::window();
-    let search = window.and_then(|window| window.location().search().ok());
-    work_in(&search.unwrap_or_default())
-}
-
 /// 1970年からのマイクロ秒。
 fn wall() -> u64 {
     (js_sys::Date::now() * 1000.) as u64
 }
 
 impl Book {
-    /// `changed` と `closing` の決まりは [`Session::open`] と同じ。
+    /// `name` は作品の名前（端末のフォルダの名前）。`changed` と `closing` の決まりは [`Session::open`] と同じ。
     pub fn open(
-        worker: String,
+        worker: &str,
+        name: String,
+        library: Library,
         changed: impl Fn() + 'static,
         closing: impl Fn(Closing) + 'static,
     ) -> Self {
-        let name = work_in_address();
         Self(Rc::new_cyclic(|weak: &Weak<Inner>| {
             let target = weak.clone();
             let changed = move || {
@@ -85,9 +118,8 @@ impl Book {
                 closing(reason);
             };
             Inner {
-                session: Session::open(&worker, &name, DEVICE, changed, closing),
-                worker,
-                shelf: OnceCell::new(),
+                session: Session::open(worker, &name, DEVICE, changed, closing),
+                library,
                 name,
                 home: Cell::new(None),
                 written: Cell::new(false),
@@ -99,8 +131,18 @@ impl Book {
 
     /// 本棚を開き、この作品を写す。作品と同時に開くと、書けるようになるまでが延びるので、あとで呼ぶ。
     pub fn open_shelf(&self) {
-        let open = || ShelfSession::open_shelf(&self.0.worker, DEVICE, || {});
-        self.0.shelf.get_or_init(open);
+        self.0.library.open();
+        self.0.note();
+    }
+
+    /// 作品の名前。
+    pub fn name(&self) -> &str {
+        &self.0.name
+    }
+
+    /// 本棚に、今の題名と字数を、時間にかかわらず写す。保存が済んでいるときに呼ぶ。
+    pub fn mirror_now(&self) {
+        self.0.leaving.set(true);
         self.0.note();
     }
 
@@ -180,7 +222,7 @@ impl Book {
 impl Inner {
     /// 作品が変わったとき。本棚に、開いた時刻と、題名・字数を写す。写すかどうかは本棚が決める。
     fn note(&self) {
-        let (Ok(session), Some(Ok(shelf))) = (&self.session, self.shelf.get()) else {
+        let (Ok(session), Some(shelf)) = (&self.session, self.library.session()) else {
             return;
         };
         let at = wall();

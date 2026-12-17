@@ -32,8 +32,10 @@ export const ENVS = [
   undo: env.phone ? [256, 24] : [672, 24],
   redo: env.phone ? [292, 24] : [770, 24],
   view: env.phone ? [350, 24] : [852, 24],
-  // 題名が1字だけのときは、ボタンが小さくなるので、左の端を押す
-  title: [20, 24],
+  // 題名が1字だけのときは、ボタンが小さくなるので、左の端を押す。パソコンは左の帯（幅72）の右、スマホは「本棚へ」の右
+  title: env.phone ? [70, 24] : [92, 24],
+  // 題名が1字のときの、ボタン（幅44）の右の端。スマホは「本棚へ」（幅56）の、パソコンは左の帯（幅72）の右から数える
+  titleEdge: env.phone ? [106, 24] : [122, 24],
   take: env.phone ? [321, 76] : [831, 72],
   // 新しい版の案内の「開き直す」
   renew: env.phone ? [341, 76] : [850, 72],
@@ -209,6 +211,14 @@ const copied = async (clipboard, expected, message) => {
   const end = Date.now() + 5000 * slack
   while ((await clipboard()) !== expected && Date.now() < end) await wait(50)
   assert.equal(await clipboard(), expected, message)
+}
+/**
+ * 画面の時計で `ms` ミリ秒待つ。画面が止まっていた間に溜まった押しも、先に処理される。
+ * 試験側の時計で待つと、画面が止まった間に、前の押しと次の押しが続けて届き、連打に数えられる。
+ */
+export const quiet = async (screen, ms) => {
+  await screen.page.evaluate((ms) => new Promise((done) => setTimeout(done, ms)), ms)
+  await screen.settle()
 }
 export const calm = async (screen) => {
   await wait(150)
@@ -651,11 +661,11 @@ export const checkMisuse = async ({ check, server }) => {
         ['とても長い文', '長'.repeat(3000), '長'.repeat(3000)],
       ]
       const body = await screen.text()
-      // 題名が1字でも、ボタンは幅が44ピクセル以上ある（左の端から8ピクセルあと、44ピクセルの右の端を押す。#184）
+      // 題名が1字でも、ボタンは幅が44ピクセル以上ある（左の端から、44ピクセルの右の端を押す。#184）
       await edit('一')
       await confirm()
       assert.equal((await screen.probe()).title, '一')
-      await tap(50, 24)
+      await tap(...env.titleEdge)
       await calm(screen)
       assert.equal((await screen.probe()).titleField, '一', '題名が1字のとき、ボタンの右の端が押せない')
       await confirm()
@@ -867,7 +877,7 @@ export const checkMisuse = async ({ check, server }) => {
       await calm(screen)
       assert.equal(await chosen(), '吾輩', '2回押して、単語が選ばれない')
       await tap(...BLANK)
-      await wait(600)
+      await quiet(screen, 600)
       for (let i = 0; i < 3; i++) {
         await tap(bandX, bandY)
         await wait(120)
@@ -876,7 +886,7 @@ export const checkMisuse = async ({ check, server }) => {
       assert.equal(await chosen(), SAMPLE.split('\n')[0], '3回押して、段落が選ばれない')
       // なぞって選ぶ（パソコンはドラッグ、スマホは長押ししてから、そのままなぞる）。本文は変わらない
       await tap(...BLANK)
-      await wait(600)
+      await quiet(screen, 600)
       const along = env.vertical ? [0, 1] : [1, 0]
       if (env.phone) {
         const touch = touching(screen)
@@ -893,7 +903,7 @@ export const checkMisuse = async ({ check, server }) => {
       assert.equal(await screen.text(), SAMPLE)
       // 10回押しても、本文は変わらず、選んだ所は本文の中にある
       await tap(...BLANK)
-      await wait(600)
+      await quiet(screen, 600)
       await mash([bandX, bandY], 10)
       await calm(screen)
       const now = await screen.probe()
@@ -1297,10 +1307,13 @@ export const checkMisuse = async ({ check, server }) => {
           assert.deepEqual([now.menuX, now.menuY], at, `選んだ文のメニューのあと、${at}を右クリック ${first}`)
         }
         await screen.press('Escape')
+        await calm(screen)
+        assert.equal((await screen.probe()).menuX, undefined, '閉じたはずのメニューが残った')
         // 「貼り付け」を10回押しても、貼るのは1回
         await screen.page.evaluate(() => navigator.clipboard.writeText('貼る字'))
         await right(...MIDDLE)
         await calm(screen)
+        assert.equal((await screen.probe()).start, (await screen.probe()).end, '字の無い所の右クリックで、選びが残った')
         await mash(await spot(2), 10)
         await calm(screen)
         await wait(150)

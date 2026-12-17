@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { setTimeout as wait } from 'node:timers/promises'
 import { slack } from '../../../scripts/browser/suite.mjs'
-import { channel, faulty, launch, tell } from './browser.mjs'
+import { channel, faulty, launch, TITLE_AT, tell } from './browser.mjs'
 
 /** 核に無い字（第2水準・人名用・異体字）を、7個の部品から使う。 */
 const RARE = `　鬱蒼とした森の奥で、朧な灯りが揺れていた。
@@ -100,7 +100,7 @@ const forget = async (screen) => {
 }
 
 const setTitle = async (screen, title) => {
-  await screen.page.mouse.click(40, 24)
+  await screen.page.mouse.click(...TITLE_AT)
   await screen.settle()
   await screen.press('Control+a')
   await screen.commit(title)
@@ -346,6 +346,25 @@ export const checkFonts = async ({ check, server, reopens, asks }) => {
     assert.deepEqual([after.title, after.notice], ['灯台守の鱻', undefined])
     await wait(500)
     assert.ok(server.parts().length > asked, '新しい版で部品を読んでいない')
+  })
+
+  await check('新しい版：本棚にいるときも案内し、「開き直す」で、同じ本棚のまま新しい版を開く（行き来）', async ({ open }) => {
+    const screen = await open()
+    server.answer = parts(404)
+    await screen.commit('鬱蒼たる竈')
+    await screen.until((now) => now.notice)
+    await screen.saved()
+    const rail = await screen.until((now) => now.railX !== undefined)
+    await screen.page.mouse.click(rail.railX, rail.railY)
+    const shelf = await screen.until((now) => now.place === 'shelf' && now.rows.length === 1)
+    assert.match(shelf.notice, renewal)
+    deploy(server, html)
+    await reopens(screen, () => pressRenew(screen))
+    assert.equal(await isNew(screen), true)
+    const after = await screen.until((now) => now.place === 'shelf' && now.rows.length === 1)
+    assert.equal(after.notice, undefined)
+    // 部品を断ったときの 404 のほかは、出ない
+    assert.deepEqual(screen.errors.filter((error) => !error.includes('404')), [])
   })
 
   await check('新しい版：変換の途中で「開き直す」を押しても、保存を待ってから開く', async ({ open }) => {

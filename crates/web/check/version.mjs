@@ -42,7 +42,7 @@ export const checkVersion = async ({ check, server, SAMPLE }) => {
     const screen = new Screen(page)
     screen.navigations = 0
     page.on('framenavigated', (frame) => frame === page.mainFrame() && (screen.navigations += 1))
-    await page.goto(`${server.url}/?check${query}`)
+    await page.goto(`${server.url}/?check${query}&work=work`)
     return screen
   }
   const opened = async (screen) => {

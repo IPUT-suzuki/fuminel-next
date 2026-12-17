@@ -2,12 +2,13 @@
 // 使い方：../build.sh && pnpm install && pnpm run check [試験の名前の一部]
 import assert from 'node:assert/strict'
 import * as suite from '../../../scripts/browser/suite.mjs'
-import { borrow, channel, fakeKeyboard, faulty, keyboard, killable, launchScaled, Screen, serve, tell } from './browser.mjs'
+import { borrow, channel, fakeKeyboard, faulty, keyboard, killable, launchScaled, Screen, serve, tell, TITLE_AT } from './browser.mjs'
 import { checkFingerTools } from './finger-tools.mjs'
 import { checkFling } from './fling.mjs'
 import { checkFonts } from './fonts.mjs'
 import { checkLooks } from './looks.mjs'
 import { checkMisuse } from './misuse.mjs'
+import { checkPlaces } from './places.mjs'
 import { checkRandom } from './random.mjs'
 import { checkRecord } from './record.mjs'
 import { checkRescue } from './rescue.mjs'
@@ -758,7 +759,7 @@ await check('はじめの明るさは OS に合わせる', async ({ open }) => {
 await check('題名を直せて、残る。元に戻す操作は本文と混ざらない', async ({ open }) => {
   const screen = await open()
   await sample(screen)
-  await screen.page.mouse.click(40, 24)
+  await screen.page.mouse.click(...TITLE_AT)
   await screen.settle()
   await screen.page.keyboard.type('abc')
   await screen.compose('とうだい')
@@ -775,17 +776,17 @@ await check('題名を直せて、残る。元に戻す操作は本文と混ざ�
   await screen.press('Control+z', 'Control+z')
   assert.equal((await screen.probe()).title, '灯台守の鱻')
   // Esc で取りやめ、欄の外を押すと確定
-  await screen.page.mouse.click(40, 24)
+  await screen.page.mouse.click(...TITLE_AT)
   await screen.settle()
   await screen.page.keyboard.type('x')
   await screen.press('Escape')
   assert.equal((await screen.probe()).title, '灯台守の鱻')
-  await screen.page.mouse.click(40, 24)
+  await screen.page.mouse.click(...TITLE_AT)
   await screen.settle()
   await screen.press('Control+a', 'Backspace')
   await screen.page.mouse.click(400, 400)
   assert.equal((await screen.probe()).title, '')
-  await screen.page.mouse.click(40, 24)
+  await screen.page.mouse.click(...TITLE_AT)
   await screen.settle()
   await screen.commit('霧笛')
   await screen.press('Enter')
@@ -888,7 +889,7 @@ for (const [name, init] of [['縦書き'], ['横書き', horizontal]]) {
     const lines = Array.from({ length: 60 }, (_, i) => `${i}番の段落。${SAMPLE.split('\n')[1]}`)
     await first.paste(lines.join('\n'))
     assert.ok((await same()).count > 1000, '字数が変わらない')
-    await first.page.mouse.click(60, 24)
+    await first.page.mouse.click(...TITLE_AT)
     await first.press('Control+a')
     await first.commit('新しい題名')
     await first.press('Enter')
@@ -1108,7 +1109,7 @@ await check('頼んだのに20秒答えが無ければ、移せなかったと�
 
 /** 題名の欄を開き、全部を選ぶ。 */
 const editTitle = async (screen) => {
-  await screen.page.mouse.click(40, 24)
+  await screen.page.mouse.click(...TITLE_AT)
   await screen.settle()
   await screen.press('Control+a')
 }
@@ -1327,21 +1328,23 @@ const shelfBytes = (page) =>
     return bytes
   })
 
-await check('アドレスの ?work= で開く作品を選べる。使えない名前は無いものとして、今までの work を開く', async ({ context }) => {
+await check('アドレスの ?work= で開く作品を選べる。無いか、使えない名前なら本棚を開く', async ({ context }) => {
   const named = await Screen.open(context, url, undefined, '&work=abc123')
   await named.commit('名前のある作品')
   await named.saved()
   await named.page.close()
-  const plain = await Screen.open(context, url)
-  assert.equal(await plain.text(), '', '別の作品の文が出た')
-  await plain.commit('今までの作品')
-  await plain.saved()
-  await plain.page.close()
-  // 英小文字と数字だけの64字まで。ほかは、パスに使えないので無いものとする
+  // 前の版で書いた作品は `work` という名前。今は、名前を指して開く
+  const old = await Screen.open(context, url, undefined, '&work=work')
+  assert.equal(await old.text(), '', '別の作品の文が出た')
+  await old.commit('前の版の作品')
+  await old.saved()
+  await old.page.close()
+  // 英小文字と数字だけの64字まで。ほかは、パスに使えないので無いものとして、本棚を開く
   const bad = ['ABC', 'a-b', '..%2Fx', '%E3%81%82', 'a'.repeat(65), '']
-  for (const name of bad) {
-    const screen = await Screen.open(context, url, undefined, `&work=${name}`)
-    assert.equal(await screen.text(), '今までの作品', name)
+  for (const name of [...bad, null]) {
+    const screen = await Screen.openShelf(context, url, undefined, name === null ? '' : `&work=${name}`)
+    const now = await screen.until((now) => now.place === 'shelf' && now.usable && now.rows.length === 2)
+    assert.deepEqual(now.rows.map((row) => row.name).sort(), ['abc123', 'work'], String(name))
     await screen.page.close()
   }
   const longest = 'z'.repeat(64)
@@ -1359,7 +1362,7 @@ await check('開いた作品の名前と題名が、本棚に写る', async ({ c
   const screen = await Screen.open(context, url, undefined, '&work=abc123')
   await screen.commit('本文')
   await screen.saved()
-  await screen.page.mouse.click(40, 24)
+  await screen.page.mouse.click(...TITLE_AT)
   await screen.settle()
   await screen.commit('霧笛')
   await screen.press('Enter')
@@ -1406,7 +1409,7 @@ await check('本棚は、書けるようになってから開く。開いてす�
     }
   }
   const first = await Screen.open(context, url, broken, '&work=abc123')
-  await first.page.mouse.click(40, 24)
+  await first.page.mouse.click(...TITLE_AT)
   await first.settle()
   await first.commit('霧笛')
   await first.press('Enter')
@@ -1710,7 +1713,7 @@ for (const [name, init] of [['縦書き'], ['横書き', horizontal]]) {
     const { mouse } = screen.page
     const bar = async () => {
       const now = await screen.probe()
-      return init ? { ...now, along: now.barY - 48, whole: 640 - 48 } : { ...now, along: 900 - now.barX, whole: 900 }
+      return init ? { ...now, along: now.barY - 48, whole: 640 - 48 } : { ...now, along: 900 - now.barX, whole: 900 - now.railW }
     }
     const go = (along) => (init ? mouse.move(892, 48 + along) : mouse.move(900 - along, 632))
     // 見えている所のはじめの行を押し、そこが全体のどこかを返す
@@ -1757,7 +1760,7 @@ for (const [name, init] of [['縦書き'], ['横書き', horizontal]]) {
     const last = await bar()
     assert.ok(Math.abs(last.along - (whole - start.along)) < 1, '末尾なのに、バーが端に無い')
     assert.ok((await shown()) > 0.99)
-    await (init ? mouse.click(700, 640 - 36 - 18) : mouse.click(48 + 18, 600))
+    await (init ? mouse.click(700, 640 - 36 - 18) : mouse.click((await screen.probe()).railW + 48 + 18, 600))
     const end = await screen.probe()
     assert.equal(end.head, end.length, '末尾の行が、面のおわりに無い')
 
@@ -3230,5 +3233,6 @@ await checkRandom({ check, server })
 await checkVersion({ check, server, SAMPLE })
 await checkRescue({ check, server })
 await checkLooks({ check, server })
+await checkPlaces({ check, server })
 
 suite.finish()

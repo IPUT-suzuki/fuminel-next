@@ -372,6 +372,11 @@ impl EditorView {
         self.can_type() && self.editor.can_redo()
     }
 
+    /// 変換の途中の文字があるか。
+    pub fn is_composing(&self) -> bool {
+        self.editor.marked().is_some()
+    }
+
     pub fn mode(&self) -> Mode {
         self.mode
     }

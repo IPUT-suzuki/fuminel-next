@@ -1,15 +1,19 @@
 //! 書く画面。上の帯、知らせ、本文、窓を並べ、作品の状態の変化を映す。
 
-use std::time::Duration;
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
 use app::{Access, Problem, StorageError};
 use editor_view::{EditorEvent, EditorView, Mode};
 use fonts::Fonts;
 use gpui::{
-    AnyElement, App, AppContext as _, ClipboardItem, Context, Entity, FontWeight,
-    InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, MouseButton,
+    AnyElement, App, AppContext as _, Bounds, ClipboardItem, Context, Entity, EventEmitter,
+    FontWeight, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, MouseButton,
     ParentElement as _, Pixels, Render, SharedString, Styled as _, Subscription, Task, Window,
-    actions, div, prelude::FluentBuilder as _, px,
+    actions, canvas, div, prelude::FluentBuilder as _, px,
 };
 use js_sys::Function;
 use platform_web::Closing;
@@ -17,7 +21,7 @@ use ui::{Icon, InputEvent, InputState};
 use wasm_bindgen::JsValue;
 
 use crate::{
-    book::Book,
+    book::{Book, Library},
     messages,
     settings::{SIZES, Settings},
 };
@@ -52,9 +56,24 @@ enum Rescue {
     Confirming,
 }
 
+/// 根元（`Desk`）への知らせ。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScreenEvent {
+    /// 利用者が「本棚へ」を押した
+    ToShelf,
+    /// 閉じる流れ（[`Screen::leave`]）が済んだ。書いたものは、全部端末に残っている
+    Left,
+    /// 閉じる流れをやめて、作品に残る。保存できなかったときなど
+    Stayed,
+}
+
+impl EventEmitter<ScreenEvent> for Screen {}
+
 #[derive(Clone, Copy)]
 enum Answer {
     Copy,
+    /// 作品を開けなかったときに、本棚へ戻る
+    Shelf,
     /// 「開き直す」と出し、保存できていない文を捨ててよいか確かめる
     Ask,
     Reopen,
@@ -108,6 +127,14 @@ pub struct Screen {
     resting: Option<Task<()>>,
     /// 新しい版を開くために、保存が済むのを待っている
     renewing: bool,
+    /// 本棚へ戻るために、保存が済むのを待っている（[`Self::leave`]）
+    departing: bool,
+    /// 本棚へ戻る流れが済んだと、根元に知らせた
+    left: bool,
+    /// 「本棚へ」のボタンの場所（試験用）
+    shelf_button: Rc<Cell<Bounds<Pixels>>>,
+    /// 窓のボタンの場所（試験用）
+    dialog_buttons: Rc<RefCell<Vec<Bounds<Pixels>>>>,
     /// ブラウザに、データを消さないよう頼んだ
     kept: bool,
     _edited: Subscription,
@@ -138,14 +165,15 @@ impl Room {
 }
 
 impl Screen {
+    /// `name` の作品を開く。`ready` は、作品か、開けない理由を描けるようになったときに呼ぶ。
     pub fn new(
         fonts: Fonts,
-        worker: String,
-        ready: Function,
+        library: Library,
+        name: String,
+        ready: Option<Function>,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        crate::mark("screen");
         let settings = Settings::load();
         ui::set_look(settings.look, settings.tuning, settings.dark, cx);
         // 題名用・数字用の書体は、画面が出たあとに読む
@@ -154,7 +182,13 @@ impl Screen {
             screen.on_work_changed(window, cx);
         });
         let closing = Self::from_outside(window, cx, Self::on_closing);
-        let book = Book::open(worker, move || changed(()), closing);
+        let book = Book::open(
+            library.worker(),
+            name,
+            library.clone(),
+            move || changed(()),
+            closing,
+        );
         let manuscript = book.clone();
         let editor = cx.new(|cx| {
             let style = settings.style(false);
@@ -169,7 +203,7 @@ impl Screen {
             fonts,
             editor,
             settings,
-            ready: Some(ready),
+            ready,
             opened: false,
             menu_open: false,
             title: None,
@@ -182,9 +216,23 @@ impl Screen {
             room: None,
             resting: None,
             renewing: false,
+            departing: false,
+            left: false,
+            shelf_button: Rc::default(),
+            dialog_buttons: Rc::default(),
             kept: false,
             _edited: edited,
         }
+    }
+
+    /// 開いている作品の名前。
+    pub fn name(&self) -> &str {
+        self.book.name()
+    }
+
+    /// 作品を開けたか、開けない理由を出しているか。それまでは、根元が地の色だけの画面を出す。
+    pub fn is_shown(&self) -> bool {
+        self.opened || self.book.access() == Access::Stopped
     }
 
     /// 作品の知らせは gpui の外から届くので、画面を借りてから渡す。
@@ -309,6 +357,7 @@ impl Screen {
             platform_web::keep_data();
         }
         self.renew(window, cx);
+        self.depart(window, cx);
         self.settle(cx);
         cx.notify();
     }
@@ -327,6 +376,7 @@ impl Screen {
                         });
                         screen.sort_title(window, cx);
                         screen.renew(window, cx);
+                        screen.depart(window, cx);
                         cx.notify();
                     }
                 })
@@ -588,6 +638,70 @@ impl Screen {
         }
     }
 
+    /// 本棚へ戻るために、作品を手放す前の始末を始める。
+    ///
+    /// 変換の途中の文字と題名を入れ、保存が済むまで待つ。待つ間も画面は残り、打った字は受ける。
+    /// 済んだら [`ScreenEvent::Left`]、保存できないなど、残ったほうがよいときは [`ScreenEvent::Stayed`] を渡す。
+    pub fn leave(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        // 「開き直す」と続けて押したときは、あとに押したほうだけが動く
+        self.renewing = false;
+        self.departing = true;
+        self.left = false;
+        self.depart(window, cx);
+        cx.notify();
+    }
+
+    /// 閉じる流れをやめる。最後に頼まれた場所が、この作品だったとき。
+    pub fn stay(&mut self, cx: &mut Context<Self>) {
+        self.departing = false;
+        self.left = false;
+        cx.notify();
+    }
+
+    /// 手放してよいか。渡した後に打った字や、変換の途中の字があれば偽。
+    pub fn can_release(&self, cx: &App) -> bool {
+        if self.book.access() == Access::Stopped {
+            return true;
+        }
+        let composing = self.editor.read(cx).is_composing();
+        !composing && self.book.is_saved() && self.unsaved_title(cx).is_none()
+    }
+
+    /// 閉じる流れを進める。`renew` と同じ順で、変換の途中の字を入れ、題名を確定し、保存し、済むのを待つ。
+    fn depart(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.departing {
+            return;
+        }
+        let stopped = self.book.access() == Access::Stopped;
+        let failed = matches!(self.book.problem(), Some(Problem::Save(_)));
+        let reading = self.editor.read(cx).mode() == Mode::ReadOnly && !stopped;
+        // 書けない題名を抱えたまま手放さない。止まって文を失いかけているときも、窓で知らせる
+        let held = reading && self.unsaved_title(cx).is_some();
+        if (stopped && self.opened && self.is_at_risk()) || failed || held {
+            self.departing = false;
+            cx.emit(ScreenEvent::Stayed);
+            return cx.notify();
+        }
+        if !stopped {
+            // 編集を移す途中の文字は、移るか戻るかが決まるまで保存できない
+            if self.editor.read(cx).mode() == Mode::Waiting {
+                return;
+            }
+            self.editor
+                .update(cx, |editor, cx| editor.take_in(window, cx));
+            if !self.finish_title(cx) {
+                return;
+            }
+            if !self.book.is_saved() {
+                return self.book.save_now();
+            }
+        }
+        self.departing = false;
+        self.left = true;
+        self.book.mirror_now();
+        cx.emit(ScreenEvent::Left);
+    }
+
     fn reload(cx: &mut Context<Self>) {
         // 離れる前の確認がこの中で呼ばれても画面を見られるよう、gpui から出てから開き直す
         cx.spawn(async move |_, _| {
@@ -714,6 +828,8 @@ impl Screen {
         }))
         .child(Icon::Redo.shown(ui::ink(false, cx), 16., cx))
         .when(wide, |this| this.child("やり直す"));
+        // 狭い画面には左の帯が無いので、題名の左に置く（広い画面は、根元が帯に置く）
+        let shelf = (!wide).then(|| self.render_shelf_button(window, cx));
         div()
             .flex_none()
             .h(px(48.))
@@ -724,6 +840,7 @@ impl Screen {
             .pr(px(12.))
             .border_b_1()
             .border_color(colors.line)
+            .children(shelf)
             .child(self.render_title(window, cx))
             .when(roomy, |this| this.child(div().flex_1()))
             .child(
@@ -754,6 +871,26 @@ impl Screen {
             )
             .when(roomy, |this| this.child(undo).child(redo))
             .child(self.render_view_menu(window, cx))
+    }
+
+    /// 狭い画面の、本棚へ戻るボタン。
+    fn render_shelf_button(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let bounds = self.shelf_button.clone();
+        ui::button("to-shelf", window, cx)
+            // 題名の左に、決まった幅で置く（試験が、題名の押す所をここから数える）
+            .w(px(56.))
+            .justify_center()
+            .px(px(8.))
+            // 押しても、本文から焦点を取らない。保存を待つ間も、打った字を受けられる
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(ScreenEvent::ToShelf)))
+            .child(
+                canvas(move |at, _, _| bounds.set(at), |_, (), _, _| {})
+                    .absolute()
+                    .size_full(),
+            )
+            .child("本棚へ")
+            .into_any_element()
     }
 
     fn render_view_menu(&self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -861,6 +998,10 @@ impl Screen {
             ui::outlined("renew", window, cx)
                 .disabled(self.renewing)
                 .on_click(cx.listener(|screen, _, window, cx| {
+                    // 「本棚へ」と続けて押したときは、あとに押したほうだけが動く
+                    if std::mem::take(&mut screen.departing) {
+                        cx.emit(ScreenEvent::Stayed);
+                    }
                     screen.renewing = true;
                     screen.renew(window, cx);
                     cx.notify();
@@ -889,11 +1030,16 @@ impl Screen {
         let Some(Problem::Stopped(error)) = self.book.problem() else {
             return None;
         };
+        // 開けなかった作品は、閉じても失うものが無いので、本棚へ戻れる
         let plain = |(title, text)| Dialog {
             title,
             text,
             note: None,
-            buttons: &[Answer::Reopen],
+            buttons: if self.opened {
+                &[Answer::Reopen]
+            } else {
+                &[Answer::Reopen, Answer::Shelf]
+            },
         };
         Some(if !self.opened {
             plain(messages::cannot_open(&error))
@@ -934,6 +1080,7 @@ impl Screen {
     fn answer(&mut self, answer: Answer, cx: &mut Context<Self>) {
         match answer {
             Answer::Copy => return self.copy_all(cx),
+            Answer::Shelf => return cx.emit(ScreenEvent::ToShelf),
             Answer::Back => self.rescue = Rescue::Asking,
             Answer::Ask => self.rescue = Rescue::Confirming,
             Answer::Reopen | Answer::Discard => {
@@ -948,23 +1095,44 @@ impl Screen {
         let dialog = self.dialog()?;
         // 中身が替わっても、キーで選んでいる所が外れないよう、場所で名前を付ける
         let ids = ["dialog-first", "dialog-second"];
-        let buttons = ids.into_iter().zip(dialog.buttons).map(|(id, &answer)| {
-            let (label, main) = match answer {
-                Answer::Copy => ("全文をコピー", false),
-                Answer::Discard => ("コピーせずに開き直す", false),
-                Answer::Ask | Answer::Reopen => ("開き直す", true),
-                Answer::Back => ("戻る", true),
-            };
-            let button = if main {
-                ui::filled(id, window, cx)
-            } else {
-                ui::outlined(id, window, cx)
-            };
-            button
-                .on_click(cx.listener(move |screen, _, _, cx| screen.answer(answer, cx)))
-                .child(label)
-                .into_any_element()
-        });
+        self.dialog_buttons
+            .borrow_mut()
+            .resize(dialog.buttons.len(), Bounds::default());
+        let buttons =
+            ids.into_iter()
+                .zip(dialog.buttons)
+                .enumerate()
+                .map(|(index, (id, &answer))| {
+                    let (label, main) = match answer {
+                        Answer::Copy => ("全文をコピー", false),
+                        Answer::Discard => ("コピーせずに開き直す", false),
+                        Answer::Ask | Answer::Reopen => ("開き直す", true),
+                        Answer::Back => ("戻る", true),
+                        Answer::Shelf => ("本棚へ", false),
+                    };
+                    let button = if main {
+                        ui::filled(id, window, cx)
+                    } else {
+                        ui::outlined(id, window, cx)
+                    };
+                    let spots = self.dialog_buttons.clone();
+                    button
+                        .on_click(cx.listener(move |screen, _, _, cx| screen.answer(answer, cx)))
+                        .child(
+                            canvas(
+                                move |at, _, _| {
+                                    if let Some(spot) = spots.borrow_mut().get_mut(index) {
+                                        *spot = at;
+                                    }
+                                },
+                                |_, (), _, _| {},
+                            )
+                            .absolute()
+                            .size_full(),
+                        )
+                        .child(label)
+                        .into_any_element()
+                });
         let buttons = buttons.collect();
         let note = dialog.note.map(SharedString::from);
         Some(ui::dialog(dialog.title, dialog.text, note, buttons, cx).into_any_element())
@@ -1005,6 +1173,25 @@ impl Screen {
             set("roomHeight", f32::from(room.height).into());
         }
         set("dark", self.settings.dark.into());
+        set("departing", self.departing.into());
+        set("name", self.book.name().into());
+        let button = self.shelf_button.get();
+        if button.size.width > px(0.) {
+            let center = button.center();
+            set("shelfX", f32::from(center.x).into());
+            set("shelfY", f32::from(center.y).into());
+        }
+        let spots = js_sys::Array::new();
+        if self.dialog().is_some() {
+            for at in self.dialog_buttons.borrow().iter() {
+                let spot = js_sys::Array::of2(
+                    &f32::from(at.center().x).into(),
+                    &f32::from(at.center().y).into(),
+                );
+                spots.push(&spot);
+            }
+        }
+        set("dialogButtons", spots.into());
         let toast = self.toast.as_ref().map(|(text, _)| text.to_string());
         set("toast", toast.into());
         set("notice", self.notice(cx).into());
@@ -1037,7 +1224,7 @@ fn fingers(window: &Window) -> bool {
     hoverless || window.last_input_was_touch()
 }
 
-fn with_commas(number: usize) -> String {
+pub(crate) fn with_commas(number: usize) -> String {
     let digits = number.to_string();
     let mut text = String::new();
     for (index, digit) in digits.chars().enumerate() {

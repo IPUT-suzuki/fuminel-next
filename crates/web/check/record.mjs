@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { setTimeout as wait } from 'node:timers/promises'
-import { fakeKeyboard, keyboard, Screen } from './browser.mjs'
+import { fakeKeyboard, keyboard, Screen, TITLE_AT } from './browser.mjs'
 import { asked, lastView, parse, replay } from './replay.mjs'
 
 const KEYBOARD = 300
@@ -200,7 +200,7 @@ export const checkRecord = async ({ check, server, PHONE, SAMPLE, asksKeyboard }
       await touch('touchStart', [200, 400])
       await touch('touchCancel')
       // アプリは指の `click` を出させないので、マウスで出す
-      await screen.page.mouse.click(30, 30)
+      await screen.page.mouse.click(100, 30)
       // 見えている範囲の動き
       await screen.page.evaluate(() => window.glitch(12, 60))
       await wait(150)
@@ -264,7 +264,7 @@ export const checkRecord = async ({ check, server, PHONE, SAMPLE, asksKeyboard }
       const first = await screen.probe()
       // 題名（横書きだけ。縦書きは題名の場所が違う）
       if (!vertical) {
-        await screen.page.mouse.click(40, 24)
+        await screen.page.mouse.click(...TITLE_AT)
         await screen.settle()
         await screen.press('Control+a')
         assert.notEqual((await screen.probe()).titleField, undefined, '題名の欄が開かない')

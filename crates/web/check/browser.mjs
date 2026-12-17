@@ -72,6 +72,12 @@ export const serve = async () => {
   })
 }
 
+/**
+ * 題名のボタンの上の1点。左の帯（パソコン、幅72）や「本棚へ」（スマホ、幅56）の右にあり、題名が1字で
+ * ボタンがいちばん狭くなっても（44）、パソコンとスマホのどちらでも当たる。
+ */
+export const TITLE_AT = [100, 24]
+
 const OPTIONS = { viewport: { width: 900, height: 640 }, permissions: ['clipboard-read', 'clipboard-write'] }
 const ARGS = [
   '--use-angle=swiftshader',
@@ -146,7 +152,12 @@ export const launchScaled = async (scale) => {
   }
 }
 
-/** 画面1つ。`url` に `?check` を付けて開く。 */
+/**
+ * 画面1つ。`url` に `?check` を付けて開く。
+ *
+ * `query` に `work=` が無ければ `work=work` を足し、作品を直接開く（アドレスに作品が無いと、本棚から始まる）。
+ * 本棚から始めるときは、`Screen.openShelf` を使う。
+ */
 export class Screen {
   static async open(context, url, init, query = '') {
     const page = await context.newPage()
@@ -158,6 +169,22 @@ export class Screen {
     })
     screen.cdp = await context.newCDPSession(page)
     // `SLOW=6` で、6分の1の速さの端末をまねる。速い機械では出ない、描き直しの遅れを手元で見る
+    if (process.env.SLOW) await screen.cdp.send('Emulation.setCPUThrottlingRate', { rate: Number(process.env.SLOW) })
+    await page.goto(`${url}/?check${query.includes('work=') ? query : `${query}&work=work`}`)
+    await screen.ready()
+    return screen
+  }
+
+  /** 作品を指さずに開く。本棚から始まる。 */
+  static async openShelf(context, url, init, query = '') {
+    const page = await context.newPage()
+    if (init) await page.addInitScript(init)
+    const screen = new Screen(page)
+    page.on('pageerror', (error) => screen.errors.push(String(error)))
+    page.on('console', (message) => {
+      if (message.type() === 'error') screen.errors.push(message.text())
+    })
+    screen.cdp = await context.newCDPSession(page)
     if (process.env.SLOW) await screen.cdp.send('Emulation.setCPUThrottlingRate', { rate: Number(process.env.SLOW) })
     await page.goto(`${url}/?check${query}`)
     await screen.ready()
