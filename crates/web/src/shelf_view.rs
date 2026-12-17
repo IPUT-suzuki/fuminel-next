@@ -360,7 +360,10 @@ impl ShelfView {
         set("query", self.query.as_str().into());
         let none = plan.is_some_and(|plan| plan.shown.is_empty() && !plan.key.rows.is_empty());
         set("notFound", none.into());
-        set("usable", self.is_usable().into());
+        // 並べ方（`plan`）は描くときに作る。記録が変わって、まだ描き直していない間は、
+        // `rows` と `books` が古いので、「使える」とは言わない
+        let current = plan.is_some_and(|plan| plan.key.rows == self.rows());
+        set("usable", (self.is_usable() && current).into());
         let outdated = self.fonts.is_outdated();
         set("notice", outdated.then_some(messages::NEW_VERSION).into());
     }
