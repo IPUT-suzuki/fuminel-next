@@ -66,15 +66,19 @@ issue の設計に、変える操作ごとの行と4列（パソコン・縦書�
 
 | 場所 | 回すもの |
 |---|---|
-| 手元 | `cargo fmt`、`cargo test -p <変えた crate>`、`node check.mjs <名前の一部>`。押す・開く・閉じる動きは `SLOW=4` でも流す。新しい試験が直す前の版で落ちることもここで見る |
+| 手元 | `cargo fmt`、`cargo clippy -p <変えた crate> --all-targets -- -D warnings`、`cargo test -p <変えた crate>`、`node check.mjs <名前の一部>`。押す・開く・閉じる動きは `SLOW=4` でも流す。新しい試験が直す前の版で落ちることもここで見る |
 | PR | `scripts/check.sh` の全部と、変えた領域の画面の試験と通しの試験（「領域」の節） |
-| dev への push・夜間 | 画面の試験の全部と、Chromium のほかの環境 |
+| dev への push | 試験は回さない。PR が読むキャッシュを作るだけ |
+| 定期の回（3時間おき） | 前の回から dev が変わったときだけ、画面の試験の全部と、Chromium のほかの環境。落ちたら issue を立て、その間に入った PR の担当へ渡す |
+| main に入れる前 | 全部を1回 |
 
+- push の前に手元で回すのは、整形（`cargo fmt`）、変えた crate の lint（`cargo clippy -p <crate> --all-targets -- -D warnings`）、作った・直した試験だけ。通るかどうかの判定は CI がする
+- 画面に関係しない変更（Rust の計算だけ、文書、CI）では、手元で画面の試験を回さない
 - 手元の重い処理（組み立て、`node check.mjs`）は `scripts/heavy.sh <コマンド>` で包む。VM 全体で1つずつ順に動き、待つ間は鍵を持つ側を1行で出す。`CI` があるとき・入れ子のときは待たない。`flock` や `pgrep` で自分で待たない。手元で並べる画面の試験の数は、`parallel.mjs` がコア数の半分までに抑える
 - 手元で全部を回さない。CI で落ちたら、落ちた試験だけを手元で回して直す
 - 手元の Web 版は既定の fast で組む（`heavy.sh ./crates/web/build.sh`。配信と速さの測定だけ `PROFILE=release`）。`CARGO_TARGET_DIR` を scratch に作らない
-- 揺れた試験は回し直して通さない。原因を直す。すぐ直せないときは、その試験を夜間だけに移して issue を立て、PR は止めない。夜間でも直らなければ消して、理由を issue に書く
-- 夜間だけに移すには、`scripts/browser/schedule-only.txt` に試験の名前の一部を1行で書き、`#` のあとに理由の issue 番号を書く。定期の回と、main への PR のときだけ動き、それ以外は「対象外」と数え、名前を1行ずつ出す（手元で動かすときは `CHECK_SCHEDULED=1`）
+- 揺れた試験は回し直して通さない。原因を直す。すぐ直せないときは、その試験を定期の回だけに移して issue を立て、PR は止めない。定期の回でも直らなければ消して、理由を issue に書く
+- 定期の回だけに移すには、`scripts/browser/schedule-only.txt` に試験の名前の一部を1行で書き、`#` のあとに理由の issue 番号を書く。定期の回と、main への PR のときだけ動き、それ以外は「対象外」と数え、名前を1行ずつ出す（手元で動かすときは `CHECK_SCHEDULED=1`）
 
 ## 動かす環境
 
@@ -87,7 +91,7 @@ issue の設計に、変える操作ごとの行と4列（パソコン・縦書�
 | iPhone・iPad のシミュレーター | macOS | 入力・保存・組版の領域だけ |
 | Android のエミュレーター（Chrome） | Linux | 入力・保存・組版の領域だけ |
 
-- 全部は dev への push と夜間に回す
+- 全部は定期の回と、main に入れる前に回す
 - Chromium だけの機能（CDP の変換のまねなど）に頼る試験は、ほかの環境で同じことを確かめる方法を添えるか、`対象外：<理由>` と書く
 - 試験やシミュレーターで決めきれないこと（実機でしか出ない入力や速さ）は、オーナー確認待ちの issue で実機の確認を頼む。オーナーの手元にあるのは iPhone と古い Android で、Mac と iPad は無い
 
