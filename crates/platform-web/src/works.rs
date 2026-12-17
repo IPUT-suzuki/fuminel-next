@@ -47,6 +47,7 @@ pub async fn look(name: &str) -> Result<Look, StorageError> {
         changed,
         excerpt: None,
         place: None,
+        horizontal: None,
     };
     let (body, modified) = match files::read(&directory, false).await {
         Ok(Some(read)) => read,
@@ -70,6 +71,7 @@ pub async fn look(name: &str) -> Result<Look, StorageError> {
                 changed,
                 excerpt: Some(glimpse.excerpt),
                 place: Some(glimpse.place),
+                horizontal: Some(replica.view().work.horizontal),
             }
         }
         Err(_) => unreadable(changed),

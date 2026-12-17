@@ -47,6 +47,8 @@ const EXCERPT: &str = "excerpt";
 const PLACE: &str = "place";
 /// ゴミ箱に入れた時刻（1970年からのマイクロ秒）。
 const TRASHED_AT: &str = "trashed_at";
+/// 作品の書き方（0：縦書き、1：横書き）。開いた本の文の続きを、作品の書き方に合わせて組むための写し。
+const HORIZONTAL: &str = "horizontal";
 
 /// 文の続きの字数（`char` の数）の上限。
 pub const EXCERPT_CHARS: usize = 120;
@@ -214,6 +216,8 @@ pub enum Look {
         excerpt: Option<String>,
         /// 文の続きがある場面の名前。読めなければ `None`
         place: Option<String>,
+        /// 横書きの作品か。読めなければ `None`
+        horizontal: Option<bool>,
     },
 }
 
@@ -284,6 +288,8 @@ pub struct Row {
     pub excerpt: Option<String>,
     /// 文の続きがある場面の名前。まだ無いか、読めない値なら `None`
     pub place: Option<String>,
+    /// 横書きの作品か。本棚の記録にまだ無いか、読めない値なら `None`（画面は縦書きとして扱う）
+    pub horizontal: Option<bool>,
     /// ゴミ箱に入れた時刻（1970年からのマイクロ秒）。ゴミ箱に無いか、残っていないか、読めない値なら `None`
     pub trashed_at: Option<u64>,
 }
@@ -305,6 +311,7 @@ struct Entry {
     opened: Option<u64>,
     excerpt: Option<String>,
     place: Option<String>,
+    horizontal: Option<bool>,
 }
 
 #[derive(Clone, Debug)]
@@ -320,6 +327,14 @@ struct Item {
 fn number(fields: &BTreeMap<String, Vec<u8>>, key: &str) -> Option<u64> {
     let bytes = fields.get(key)?;
     Some(u64::from_le_bytes(bytes.as_slice().try_into().ok()?))
+}
+
+fn flag(fields: &BTreeMap<String, Vec<u8>>, key: &str) -> Option<bool> {
+    match fields.get(key)?.as_slice() {
+        [0] => Some(false),
+        [1] => Some(true),
+        _ => None,
+    }
 }
 
 fn text(fields: &BTreeMap<String, Vec<u8>>, key: &str) -> Option<String> {
@@ -355,6 +370,7 @@ fn items(state: &State) -> BTreeMap<String, Item> {
             opened: number(&node.fields, OPENED),
             excerpt: text(&node.fields, EXCERPT),
             place: text(&node.fields, PLACE),
+            horizontal: flag(&node.fields, HORIZONTAL),
         };
         let trashed = node.trashed.map(when);
         let item = Item {
@@ -408,6 +424,7 @@ fn overlay(items: &mut BTreeMap<String, Item>, change: &Change) {
             item.entry.changed = entry.changed;
             item.entry.excerpt.clone_from(&entry.excerpt);
             item.entry.place.clone_from(&entry.place);
+            item.entry.horizontal = entry.horizontal;
         }
         Change::Opened(name, at) => {
             if let Some(item) = items.get_mut(name) {
@@ -471,6 +488,15 @@ fn set_text(
     )
 }
 
+fn set_flag(
+    replica: &mut Replica,
+    node: NodeId,
+    key: &str,
+    value: Option<bool>,
+) -> Result<(), WriteError> {
+    set(replica, node, key, value.map(|value| vec![u8::from(value)]))
+}
+
 fn create(replica: &mut Replica, device: DeviceId, entry: &Entry) -> Result<NodeId, WriteError> {
     let last = replica.view().nodes.values();
     let last = last.filter(|node| node.parent.is_none());
@@ -496,6 +522,7 @@ fn create(replica: &mut Replica, device: DeviceId, entry: &Entry) -> Result<Node
     set(replica, node, OPENED, entry.opened.and_then(bytes))?;
     set_text(replica, node, EXCERPT, entry.excerpt.as_deref())?;
     set_text(replica, node, PLACE, entry.place.as_deref())?;
+    set_flag(replica, node, HORIZONTAL, entry.horizontal)?;
     Ok(node)
 }
 
@@ -528,6 +555,7 @@ fn apply(replica: &mut Replica, device: DeviceId, changes: &[Change]) -> Result<
                     set(replica, node, CHANGED, bytes(entry.changed))?;
                     set_text(replica, node, EXCERPT, entry.excerpt.as_deref())?;
                     set_text(replica, node, PLACE, entry.place.as_deref())?;
+                    set_flag(replica, node, HORIZONTAL, entry.horizontal)?;
                 }
             },
             Change::Opened(name, at) => {
@@ -593,6 +621,7 @@ pub struct Seed {
     pub changed: u64,
     pub excerpt: String,
     pub place: String,
+    pub horizontal: bool,
 }
 
 /// 作品の一覧。窓口から届いた出来事を [`Machine::handle`]（本棚の記録）と [`Self::handle_works`]
@@ -686,6 +715,7 @@ impl<S: Storage, W: Works> Shelf<S, W> {
             missing: missing.is_some_and(|names| !names.contains(&item.entry.name)),
             excerpt: item.entry.excerpt.clone(),
             place: item.entry.place.clone(),
+            horizontal: item.entry.horizontal,
             trashed_at: item.trashed_at,
         }
     }
@@ -770,9 +800,11 @@ impl<S: Storage, W: Works> Shelf<S, W> {
         let since = self.mirrored.get(name).map(|at| now.saturating_sub(*at));
         let time = wrote && (force || since.is_none_or(|since| since >= MIRROR_EVERY));
         let glimpsed = known.as_ref().is_some_and(|known| known.excerpt.is_some());
-        let due = known
-            .as_ref()
-            .is_none_or(|known| known.title != state.work.title || time || !glimpsed);
+        let horizontal = Some(state.work.horizontal);
+        // 書き方を変えたときも、題名を変えたときと同じく、すぐ写す
+        let due = known.as_ref().is_none_or(|known| {
+            known.title != state.work.title || time || !glimpsed || known.horizontal != horizontal
+        });
         if !due {
             return true;
         }
@@ -794,6 +826,7 @@ impl<S: Storage, W: Works> Shelf<S, W> {
             opened: Some(at),
             excerpt,
             place,
+            horizontal,
         };
         self.mirrored.insert(name.to_owned(), now);
         if let Some(names) = &mut self.names {
@@ -886,6 +919,7 @@ impl<S: Storage, W: Works> Shelf<S, W> {
                 opened: None,
                 excerpt: Some(row.excerpt),
                 place: Some(row.place),
+                horizontal: Some(row.horizontal),
             };
             self.queue.push(Change::Add(entry));
         }
@@ -944,6 +978,7 @@ impl<S: Storage, W: Works> Shelf<S, W> {
                         changed,
                         excerpt,
                         place,
+                        horizontal,
                     }) = look
                 {
                     let entry = Entry {
@@ -954,6 +989,7 @@ impl<S: Storage, W: Works> Shelf<S, W> {
                         opened: None,
                         excerpt,
                         place,
+                        horizontal,
                     };
                     self.queue.push(Change::Add(entry));
                     self.wanted = true;

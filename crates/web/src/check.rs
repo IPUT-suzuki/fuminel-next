@@ -46,7 +46,7 @@ pub fn layout_times(source: &str, vertical: bool, count: usize) -> Vec<f64> {
 
 /// 本棚に、作品のフォルダが無い作品を足す。試験と写真のため。
 ///
-/// `rows` は `{ title, count, changed, excerpt, place }` の配列（`changed` は1970年からのマイクロ秒）。
+/// `rows` は `{ title, count, changed, excerpt, place, horizontal }` の配列（`changed` は1970年からのマイクロ秒）。
 /// 名前は `seed0`・`seed1`…で、前に足した分の続きから付ける。本棚を開けていなければ何もしない。
 #[wasm_bindgen]
 pub fn seed_shelf(rows: JsValue) {
@@ -74,6 +74,7 @@ pub fn seed_shelf(rows: JsValue) {
                 changed: number(&row, "changed") as u64,
                 excerpt: text(&row, "excerpt"),
                 place: text(&row, "place"),
+                horizontal: get(&row, "horizontal").as_bool().unwrap_or(false),
             })
             .collect();
         session.update(|shelf, now| shelf.seed(seeds, now));

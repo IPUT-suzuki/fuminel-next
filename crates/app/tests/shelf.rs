@@ -158,6 +158,7 @@ impl Rig {
                 changed,
                 excerpt: None,
                 place: None,
+                horizontal: None,
             },
         );
     }
@@ -377,6 +378,7 @@ fn mirror_copies_title_count_and_times() {
             // 段落の区切りは入れず、そのままつなぐ
             excerpt: Some("名前は まだ無い。".to_owned()),
             place: Some(String::new()),
+            horizontal: Some(false),
             trashed_at: None,
         }]
     );
@@ -798,6 +800,7 @@ fn works_missing_from_the_shelf_are_looked_at_and_added() {
             changed: 1,
             excerpt: None,
             place: None,
+            horizontal: None,
         },
     );
     // 書いている間に足した分は、その保存のあとに続けて保存する
@@ -2290,12 +2293,14 @@ fn a_looked_work_brings_its_excerpt_into_the_shelf() {
             changed: 8,
             excerpt: Some("文の続き".to_owned()),
             place: Some("場面".to_owned()),
+            horizontal: Some(true),
         },
     );
     rig.finish();
     let row = &rig.shelf.rows()[0];
     assert_eq!(row.excerpt.as_deref(), Some("文の続き"));
     assert_eq!(row.place.as_deref(), Some("場面"));
+    assert_eq!(row.horizontal, Some(true));
     // 読めなかった抜粋は、無いまま
     rig.found("odd", "別", Some(1), 1);
     rig.finish();
@@ -2402,6 +2407,7 @@ fn seed_puts_works_without_folders_into_the_shelf() {
             changed: 20,
             excerpt: "改札を抜けると。".to_owned(),
             place: "待合室".to_owned(),
+            horizontal: true,
         },
         Seed {
             name: "seed1".to_owned(),
@@ -2410,6 +2416,7 @@ fn seed_puts_works_without_folders_into_the_shelf() {
             changed: 10,
             excerpt: String::new(),
             place: String::new(),
+            horizontal: false,
         },
     ];
     rig.shelf.seed(seeds, ms(0));
@@ -2419,6 +2426,10 @@ fn seed_puts_works_without_folders_into_the_shelf() {
     assert_eq!(rows[0].count, Some(84210));
     assert_eq!(rows[0].excerpt.as_deref(), Some("改札を抜けると。"));
     assert_eq!(rows[0].place.as_deref(), Some("待合室"));
+    assert_eq!(
+        (rows[0].horizontal, rows[1].horizontal),
+        (Some(true), Some(false))
+    );
     // 空の作品の抜粋は、「無い」ではなく「空」
     assert_eq!(rows[1].excerpt.as_deref(), Some(""));
     // フォルダは作らない
@@ -2432,10 +2443,111 @@ fn seed_puts_works_without_folders_into_the_shelf() {
             changed: 1,
             excerpt: String::new(),
             place: String::new(),
+            horizontal: false,
         }],
         ms(1),
     );
     rig.finish();
     assert_eq!(rig.shelf.rows().len(), 2);
     assert_eq!(rig.shelf.rows()[0].title, "海辺の町");
+}
+
+// --- 作品の書き方 ---
+
+#[test]
+fn mirror_copies_the_writing_direction() {
+    let mut rig = Rig::new();
+    let (work, _, _) = episode_work("題", &["縦の作品。"]);
+    assert!(rig.shelf.mirror("cat", &work, None, true, false, ms(0), 1));
+    rig.finish();
+    assert_eq!(rig.shelf.rows()[0].horizontal, Some(false));
+
+    let (mut horizontal, _, _) = episode_work("題", &["横の作品。"]);
+    horizontal
+        .push(Op::Work(WorkField::Horizontal(true)), ms(0))
+        .unwrap();
+    finish(&mut horizontal);
+    assert!(
+        rig.shelf
+            .mirror("dog", &horizontal, None, true, false, ms(0), 2)
+    );
+    rig.finish();
+    let again = Rig::from(&rig.file, true).shelf.rows();
+    let dog = again.iter().find(|row| row.name == "dog").unwrap();
+    let cat = again.iter().find(|row| row.name == "cat").unwrap();
+    assert_eq!((dog.horizontal, cat.horizontal), (Some(true), Some(false)));
+}
+
+#[test]
+fn changing_the_direction_alone_is_mirrored_at_once_and_keeps_the_excerpt() {
+    let mut rig = Rig::new();
+    let (mut work, home, ids) = episode_work("題", &["春のはじめ。", "風が吹いた。"]);
+    let at = spot(home, ids[1], "風が吹いた。".len());
+    rig.shelf.mirror("cat", &work, at, true, false, ms(0), 5);
+    rig.finish();
+    let before = rig.shelf.rows()[0].clone();
+    assert_eq!(before.horizontal, Some(false));
+
+    // 時間がたっていなくても、書いてもいなくても、書き方が替われば写す。文の続きと時刻は動かない
+    work.push(Op::Work(WorkField::Horizontal(true)), ms(1))
+        .unwrap();
+    finish(&mut work);
+    assert!(rig.shelf.mirror("cat", &work, None, false, false, ms(1), 6));
+    assert_eq!(rig.saving(), 1);
+    rig.finish();
+    let row = &rig.shelf.rows()[0];
+    assert_eq!(row.horizontal, Some(true));
+    assert_eq!((&row.excerpt, &row.place), (&before.excerpt, &before.place));
+    assert_eq!(row.changed, before.changed);
+
+    // 戻すのも同じ。そのあとは、何も書かない
+    work.push(Op::Work(WorkField::Horizontal(false)), ms(2))
+        .unwrap();
+    finish(&mut work);
+    assert!(rig.shelf.mirror("cat", &work, None, false, false, ms(2), 7));
+    rig.finish();
+    assert_eq!(rig.shelf.rows()[0].horizontal, Some(false));
+    assert!(rig.shelf.mirror("cat", &work, None, false, false, ms(3), 8));
+    assert_eq!(rig.saving(), 0);
+}
+
+#[test]
+fn a_section_without_a_direction_gets_it_on_the_next_mirror() {
+    // 書き方の欄が読めない値のとき
+    let mut replica = Replica::new(1, 0);
+    let place = Place {
+        parent: None,
+        order: Order::between(None, None, 1),
+    };
+    let kind = Kind::Item("work".to_owned());
+    let node = NodeId(
+        replica
+            .push(Op::CreateNode {
+                kind,
+                place,
+                title: "題".to_owned(),
+            })
+            .unwrap(),
+    );
+    for (key, value) in [
+        ("name", &b"cat"[..]),
+        ("excerpt", "すでにある".as_bytes()),
+        ("place", &b""[..]),
+        ("horizontal", &[7, 7][..]),
+    ] {
+        let (key, value) = (key.to_owned(), Some(value.to_vec()));
+        replica.push(Op::Field { node, key, value }).unwrap();
+    }
+    let Some(Save::Rewrite { file, .. }) = replica.to_save() else {
+        panic!();
+    };
+    let mut rig = Rig::from(&file, true);
+    assert_eq!(rig.shelf.rows()[0].horizontal, None);
+    let (work, _, _) = episode_work("題", &["別の文。"]);
+    assert!(rig.shelf.mirror("cat", &work, None, false, false, ms(1), 9));
+    rig.finish();
+    let row = &rig.shelf.rows()[0];
+    assert_eq!(row.horizontal, Some(false));
+    // 書いていないので、文の続きは残す
+    assert_eq!(row.excerpt.as_deref(), Some("すでにある"));
 }
