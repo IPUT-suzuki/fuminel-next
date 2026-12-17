@@ -21,6 +21,10 @@ gpui_sum_tree = { git = "https://github.com/IPUT-suzuki/fuminel-gpui", rev = "e4
 [workspace.lints.rust]
 unsafe_code = "deny"
 
+# 手元の組み立てとリンクを速くする。panic や失敗の場所（ファイル:行）は line tables で出る（#300）
+[profile.dev]
+debug = "line-tables-only"
+
 [profile.release]
 opt-level = 3
 lto = "fat"

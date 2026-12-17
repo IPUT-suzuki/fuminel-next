@@ -8,6 +8,13 @@ import { env, missing } from './env/index.mjs'
 export const slack = process.env.CI ? 5 : 1
 
 /**
+ * 速さの判定（#288）。CI の機械は速さが一定でないので、CI の画面の試験は速さで落とさない。
+ * `CHECK_SPEED=1` で動かすと、速さを測る試験だけを、1件ずつ、上限で判定する（`pnpm run bench`）。
+ * `CHECK_SPEED=report` は、判定せず数字だけを出す（`SLOW=4` で遅い端末をまねるとき）。
+ */
+export const speed = process.env.CHECK_SPEED ?? ''
+
+/**
  * 定期の回（schedule）と、main への PR のときだけ動かす試験。`schedule-only.txt` に、1行1つ、試験の名前の一部を書く。
  * `#` から後ろは注釈で、理由の issue 番号を書く。それ以外（dev への PR、手元）では、合う試験を飛ばし、対象外に数える。
  * 手元で動かしたいときは、`CHECK_SCHEDULED=1` を付ける。

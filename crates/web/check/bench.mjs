@@ -1,4 +1,5 @@
 // 段落1つを組む時間を、Chromium の中で測る（#5）。
+// 後ろに、20万字の試験の速さの上限（打鍵・スクロール・キーボードの出し入れ）も、手元で判定する（#288）。
 // 使い方：PROFILE=release ../build.sh && pnpm run bench（CHECK_DIST を変えて回すと、前の版と比べられる）
 import { launch, Screen, serve } from './browser.mjs'
 
