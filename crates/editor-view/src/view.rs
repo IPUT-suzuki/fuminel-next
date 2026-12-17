@@ -1501,6 +1501,9 @@ impl EditorView {
         set("toolCount", self.tools.buttons.len() as f64);
         let copied = matches!(self.tools.copied, Some(Copied::Shown { .. }));
         set("copied", copied.into());
+        let gone = matches!(self.tools.copied, Some(Copied::Gone));
+        set("copyGone", gone.into());
+        set("dragging", self.is_dragging().into());
         if let Some(size) = self.tools.size {
             set("toolsW", f32::from(size.width).into());
             set("toolsH", f32::from(size.height).into());
