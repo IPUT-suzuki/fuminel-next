@@ -1,0 +1,9 @@
+{
+  "name": "web-check-sim",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "keyboard": "node keyboard.mjs"
+  },
+  "devDependencies": { "appium": "4.1.0", "webdriverio": "10.2.0" }
+}

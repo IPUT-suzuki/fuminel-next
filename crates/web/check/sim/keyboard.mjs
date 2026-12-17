@@ -1,0 +1,285 @@
+// iPad・iPhone のシミュレーターの Safari で、指とキーボードの操作を送り、本文に字が入るかを見る（#151・#144）。
+// macOS で、Appium（XCUITest ドライバー）を 127.0.0.1:4723 に起動してから動かす。手順は .github/workflows/sim.yml。
+//
+// 使い方：node keyboard.mjs <ipad|iphone> <写真と記録のフォルダ>
+//
+// ipad：外付けのキーボードをつないだ iPad。本文を押す、打つ、なぞる、打つ、長押し、打つ、押す、打つ。
+//       キーは IOHID のキーボードの出来事（USB のキーボードと同じ形）で送るので、画面のキーボードを通らない。
+// iphone：画面のキーボードだけの iPhone。押して出す、閉じる、また押す、を3回くり返し、出したままなぞって打つ。
+//
+// 試作のため、結果を表と JSON に書き出すだけで、字が入らなくても落とさない。道具が動かないとき（端末が無い、
+// 外付けのキーボードとして扱われない）だけ、終わりの値を 1 にする。
+import { execFileSync } from 'node:child_process'
+import { createReadStream } from 'node:fs'
+import { mkdir, writeFile, appendFile } from 'node:fs/promises'
+import { createServer } from 'node:http'
+import { extname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { remote } from 'webdriverio'
+
+const [mode, out] = process.argv.slice(2)
+if (!['ipad', 'iphone'].includes(mode) || !out) {
+  console.error('使い方：node keyboard.mjs <ipad|iphone> <フォルダ>')
+  process.exit(2)
+}
+await mkdir(out, { recursive: true })
+
+// 組んだ dist を配る。localhost なので、https でなくても OPFS と暗号が使える
+const dist = process.env.CHECK_DIST ?? fileURLToPath(new URL('../../../../dist', import.meta.url))
+const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.wasm': 'application/wasm' }
+const server = createServer((request, response) => {
+  const { pathname } = new URL(request.url, 'http://localhost')
+  const name = pathname === '/' ? 'index.html' : pathname.slice(1)
+  createReadStream(join(dist, name))
+    .on('open', () => response.writeHead(200, { 'content-type': types[extname(name)] ?? 'application/octet-stream' }))
+    .on('error', () => response.writeHead(404).end())
+    .pipe(response)
+})
+await new Promise((done) => server.listen(0, '127.0.0.1', done))
+const url = `http://localhost:${server.address().port}/?check`
+
+// 入っているシミュレーターから、いちばん新しい iOS の端末を選ぶ
+const pick = () => {
+  const { devices } = JSON.parse(execFileSync('xcrun', ['simctl', 'list', 'devices', 'available', '-j'], { encoding: 'utf8' }))
+  const runtimes = Object.keys(devices)
+    .filter((key) => /SimRuntime\.iOS-/.test(key) && devices[key].length)
+    .map((key) => ({ key, version: key.split('iOS-')[1].split('-').map(Number) }))
+    .sort((a, b) => b.version[0] - a.version[0] || b.version[1] - a.version[1])
+  const wanted = mode === 'ipad' ? [/^iPad Air/, /^iPad \(/, /^iPad/] : [/^iPhone \d+$/, /^iPhone/]
+  for (const { key, version } of runtimes) {
+    for (const pattern of wanted) {
+      const device = devices[key].find((d) => pattern.test(d.name))
+      if (device) return { ...device, platformVersion: version.join('.') }
+    }
+  }
+  throw new Error(`${mode} のシミュレーターが無い`)
+}
+const device = pick()
+console.log(`端末：${device.name}（iOS ${device.platformVersion}、${device.udid}）`)
+
+const driver = await remote({
+  hostname: '127.0.0.1',
+  port: 4723,
+  path: '/',
+  logLevel: 'warn',
+  connectionRetryTimeout: 15 * 60 * 1000,
+  capabilities: {
+    platformName: 'iOS',
+    browserName: 'Safari',
+    'appium:automationName': 'XCUITest',
+    'appium:udid': device.udid,
+    'appium:platformVersion': device.platformVersion,
+    // iPad は外付けのキーボードをつなぐ。iPhone は画面のキーボードだけ
+    'appium:connectHardwareKeyboard': mode === 'ipad',
+    'appium:forceSimulatorSoftwareKeyboardPresence': mode !== 'ipad',
+    'appium:wdaLaunchTimeout': 10 * 60 * 1000,
+    'appium:wdaConnectionTimeout': 10 * 60 * 1000,
+    'appium:simulatorStartupTimeout': 10 * 60 * 1000,
+    'appium:newCommandTimeout': 600,
+    'appium:safariInitialUrl': url,
+  },
+})
+
+const wait = (ms) => new Promise((done) => setTimeout(done, ms))
+const native = () => driver.switchAppiumContext('NATIVE_APP')
+const web = async () => {
+  const contexts = await driver.getAppiumContexts()
+  const view = contexts.map(String).find((name) => name.startsWith('WEBVIEW'))
+  if (!view) throw new Error(`Safari のページが見えない：${contexts}`)
+  await driver.switchAppiumContext(view)
+}
+
+/** ページの中の状態。本文、入力先、見えている範囲の高さ、ページが受けた出来事。 */
+const state = async () => {
+  await web()
+  return driver.execute(() => {
+    const events = window.simEvents.splice(0)
+    return {
+      text: window.fuminel.text(),
+      active: document.activeElement?.tagName ?? null,
+      viewport: Math.round(visualViewport.height),
+      inner: innerHeight,
+      events,
+    }
+  })
+}
+
+const rows = []
+const record = async (step, extra = {}) => {
+  const now = await state()
+  await native()
+  const keyboard = await driver.isKeyboardShown()
+  const row = { step, ...now, keyboard, ...extra }
+  rows.push(row)
+  await driver.saveScreenshot(join(out, `${String(rows.length).padStart(2, '0')}-${mode}.png`))
+  console.log(JSON.stringify({ ...row, events: row.events.map((e) => `${e.type}:${e.key ?? e.pointer ?? e.target}`) }))
+  return row
+}
+
+let failed = false
+try {
+  // 読み終えるまで待ち、出来事を記録する仕掛けと、なぞれるだけの本文を入れる
+  await web()
+  if ((await driver.getUrl()) !== url) await driver.url(url)
+  for (let i = 0; ; i++) {
+    if (await driver.execute(() => !!window.fuminel && !document.getElementById('loading'))) break
+    if (i > 600) throw new Error('ページが読み終わらない')
+    await wait(100)
+  }
+  await driver.execute(() => {
+    window.simEvents = []
+    for (const type of ['keydown', 'beforeinput', 'focusin', 'focusout', 'pointerdown', 'pointerup', 'pointercancel']) {
+      document.addEventListener(type, (event) => {
+        window.simEvents.push({
+          type,
+          key: event.key,
+          data: event.data,
+          pointer: event.pointerType,
+          target: event.target?.tagName,
+          viewport: Math.round(visualViewport.height),
+        })
+      }, true)
+    }
+    const data = new DataTransfer()
+    data.setData('text/plain', '吾輩は猫である。名前はまだ無い。\n'.repeat(60))
+    document.querySelector('textarea').dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
+  })
+  await wait(500)
+
+  // 指の操作は、Safari の外から XCTest で送る。ページには本物の指の出来事として届く
+  await native()
+  const view = await driver.$('-ios class chain:**/XCUIElementTypeWebView')
+  const rect = await driver.getElementRect(view.elementId)
+  const center = { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) }
+  const touch = async (moves) => {
+    await native()
+    await driver.performActions([{ type: 'pointer', id: 'finger', parameters: { pointerType: 'touch' }, actions: moves }])
+    await driver.releaseActions()
+    await wait(700)
+  }
+  const tap = () =>
+    touch([
+      { type: 'pointerMove', duration: 0, ...center },
+      { type: 'pointerDown', button: 0 },
+      { type: 'pause', duration: 80 },
+      { type: 'pointerUp', button: 0 },
+    ])
+  const drag = () =>
+    touch([
+      { type: 'pointerMove', duration: 0, ...center },
+      { type: 'pointerDown', button: 0 },
+      { type: 'pointerMove', duration: 400, x: center.x, y: center.y - 250 },
+      { type: 'pointerUp', button: 0 },
+    ])
+  const hold = () =>
+    touch([
+      { type: 'pointerMove', duration: 0, ...center },
+      { type: 'pointerDown', button: 0 },
+      { type: 'pause', duration: 900 },
+      { type: 'pointerUp', button: 0 },
+    ])
+  // 外付けのキーボード：HID の Keyboard/Keypad の頁（0x07）。a は 4、z は 29
+  const hid = async (letters) => {
+    await native()
+    for (const letter of letters) {
+      const usage = 4 + letter.charCodeAt(0) - 'a'.charCodeAt(0)
+      await driver.execute('mobile: performIoHidEvent', { page: 0x07, usage, durationSeconds: 0.05 })
+      await wait(60)
+    }
+    await wait(700)
+  }
+  // 画面のキーボード：画面に出たキーボードの鍵を、指で押す
+  const soft = async (letters) => {
+    await native()
+    for (const letter of letters) {
+      await driver.$(`-ios class chain:**/XCUIElementTypeKeyboard/**/XCUIElementTypeKey[\`name == "${letter}"\`]`).click()
+    }
+    await wait(700)
+  }
+  const typed = (row, letters) => row.text.includes(letters)
+
+  if (mode === 'ipad') {
+    await record('開いた')
+    await tap()
+    const focused = await record('本文を押した')
+    await hid('ab')
+    const first = await record('打った（ab）')
+    // 外付けのキーボードとして扱われたかを確かめる：画面のキーボードが出ず、キーの出来事が入力欄に届く
+    const hardware = !first.keyboard && first.events.some((e) => e.type === 'keydown' && e.key === 'a')
+    first.hardware = hardware
+    await drag()
+    await record('なぞった')
+    await hid('cd')
+    const afterDrag = await record('なぞったあと打った（cd）')
+    await hold()
+    await record('長押しした')
+    await hid('ef')
+    const afterHold = await record('長押ししたあと打った（ef）')
+    await tap()
+    await hid('gh')
+    const afterTap = await record('押し直して打った（gh）')
+    const summary = {
+      device: device.name,
+      ios: device.platformVersion,
+      hardwareKeyboard: hardware,
+      focusedByTap: focused.active,
+      typedAfterTap: typed(first, 'ab'),
+      typedAfterDrag: typed(afterDrag, 'cd'),
+      typedAfterHold: typed(afterHold, 'ef'),
+      typedAfterRetap: typed(afterTap, 'gh'),
+    }
+    rows.push({ summary })
+    console.log(JSON.stringify(summary))
+    if (!hardware) {
+      console.error('外付けのキーボードとして扱われていない。道具を直す')
+      failed = true
+    }
+  } else {
+    await record('開いた')
+    const rounds = []
+    for (let round = 1; round <= 3; round++) {
+      await tap()
+      const shown = await record(`${round}回目：本文を押した`)
+      await soft(String.fromCharCode(96 + round))
+      const wrote = await record(`${round}回目：打った`)
+      await driver.hideKeyboard().catch((error) => console.error(`閉じられない：${error.message}`))
+      await wait(700)
+      const hidden = await record(`${round}回目：キーボードを閉じた`)
+      rounds.push({ shown: shown.keyboard, typed: typed(wrote, String.fromCharCode(96 + round)), hidden: !hidden.keyboard })
+    }
+    await tap()
+    await record('もう一度押した')
+    await drag()
+    const dragged = await record('キーボードを出したままなぞった')
+    await soft('xy')
+    const afterDrag = await record('なぞったあと打った（xy）')
+    const summary = {
+      device: device.name,
+      ios: device.platformVersion,
+      rounds,
+      keyboardAfterDrag: dragged.keyboard,
+      typedAfterDrag: typed(afterDrag, 'xy'),
+    }
+    rows.push({ summary })
+    console.log(JSON.stringify(summary))
+  }
+} catch (error) {
+  console.error(error)
+  failed = true
+  await driver.saveScreenshot(join(out, `failed-${mode}.png`)).catch(() => {})
+} finally {
+  await writeFile(join(out, `${mode}.json`), JSON.stringify(rows, null, 2))
+  if (process.env.GITHUB_STEP_SUMMARY) {
+    const lines = [`### ${mode}（${device.name}・iOS ${device.platformVersion}）`, '', '| 手順 | 本文の末尾 | 入力先 | 画面のキーボード | 見えている高さ | 出来事 |', '|---|---|---|---|---|---|']
+    for (const row of rows.filter((row) => row.step)) {
+      const events = row.events.map((e) => `${e.type}:${e.key ?? e.pointer ?? e.target}`).join(' ')
+      lines.push(`| ${row.step} | ${JSON.stringify(row.text.slice(-12))} | ${row.active} | ${row.keyboard ? '出ている' : '出ていない'} | ${row.viewport}/${row.inner} | ${events} |`)
+    }
+    const summary = rows.find((row) => row.summary)?.summary
+    if (summary) lines.push('', '```json', JSON.stringify(summary, null, 2), '```')
+    await appendFile(process.env.GITHUB_STEP_SUMMARY, `${lines.join('\n')}\n\n`)
+  }
+  await driver.deleteSession().catch(() => {})
+  server.close()
+}
+process.exit(failed ? 1 : 0)
