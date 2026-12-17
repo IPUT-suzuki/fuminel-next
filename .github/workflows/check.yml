@@ -4,19 +4,19 @@ on:
   pull_request:
     branches: [dev, main]
   push:
-    # dev に入ったあとは、全部を回す（#282）。PR で回さなかった試験と、ほかの環境もここで見る。キャッシュもここで作る
+    # dev のキャッシュを作る。PR からは dev のキャッシュを読める。dev への push では、試験は回さない（#282、2026-12-17 オーナー決定）
     branches: [dev]
-  # dev 全体を、毎晩、全部の環境で回す（日本時間の午前2時。#239 のオーナーの決定）。
+    paths: [Cargo.lock, rust-toolchain.toml, .github/workflows/check.yml]
+  # dev 全体を、3時間おきに、全部の環境で回す。前の回から dev が変わっていないときは、何も回さない（#282、2026-12-17 オーナー決定）。
   # 定期の実行は、既定の枝（main）の workflow で動くので、この定めが main に入るまで動かない。
   schedule:
-    - cron: '0 17 * * *'
+    - cron: '0 */3 * * *'
   # 手で回す。選んだ枝を、全部の環境で回す
   workflow_dispatch:
 
 concurrency:
   group: check-${{ github.event_name }}-${{ github.ref }}
-  # PR は新しい push で古い回を止める。dev への push と夜の確認は、止めずに最後まで見る
-  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+  cancel-in-progress: true
 
 permissions:
   contents: read
@@ -25,6 +25,10 @@ jobs:
   changes:
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      # 定期の確認が、前の回の commit を調べるのに使う
+      actions: read
     outputs:
       code: ${{ steps.changes.outputs.code }}
       browser: ${{ steps.changes.outputs.browser }}
@@ -36,13 +40,30 @@ jobs:
         with:
           persist-credentials: false
           fetch-depth: 2
-          # 夜の確認は dev を回す。手で回すときは、選んだ枝
+          # 定期の確認は dev を回す。手で回すときは、選んだ枝
           ref: ${{ github.event_name == 'schedule' && 'dev' || '' }}
-      # main への PR、dev への push、夜の確認、手で回すときは、変わった場所に関わらず、全部を回す
+      # 定期の確認は、前の回（取り消されたものを除く）から dev が変わっていないとき、何も回さない
+      - name: 前の回から dev が変わったか
+        id: moved
+        if: github.event_name == 'schedule'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # 定期の実行が持つ commit は、dev ではなく既定の枝（main）のものなので、commit の番号ではなく時刻で比べる
+          last=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow check.yml --event schedule --json createdAt,conclusion,status --jq '[.[] | select(.status == "completed" and .conclusion != "cancelled")][0].createdAt // empty')
+          head=$(git log -1 --format=%ct)
+          if [ -z "$last" ] || [ "$head" -gt "$(date -d "$last" +%s)" ]; then echo "moved=true" >> "$GITHUB_OUTPUT"; else echo "moved=false" >> "$GITHUB_OUTPUT"; fi
+          echo "前の回の開始：${last:-なし}、dev の最後の commit：$(git log -1 --format=%cI)"
+      # main への PR、定期の確認、手で回すときは、変わった場所に関わらず、全部を回す
       - name: 変わった場所から、回すものを決める
         id: changes
         run: |
-          node scripts/changed.mjs HEAD^1 HEAD ${{ (github.event_name != 'pull_request' || github.base_ref == 'main') && '--all' || '' }} >> "$GITHUB_OUTPUT"
+          if [ "${{ steps.moved.outputs.moved }}" = "false" ]; then
+            printf 'code=false\nbrowser=\nsafari=false\nshards=[1]\nsafari_shards=[1]\n' >> "$GITHUB_OUTPUT"
+            cat "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          node scripts/changed.mjs HEAD^1 HEAD ${{ (github.event_name != 'pull_request' && github.event_name != 'push' || github.base_ref == 'main') && '--all' || '' }} >> "$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
 
   # 手元の pre-push で調べずに上げたものに備える。文書だけの変更でも調べる
@@ -90,7 +111,7 @@ jobs:
 
   web:
     needs: changes
-    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.browser != ''
+    if: needs.changes.outputs.code == 'true' && (github.event_name == 'push' || needs.changes.outputs.browser != '')
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -110,10 +131,12 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/dev' }}
-      - run: ./scripts/browser/run.sh --build ${{ needs.changes.outputs.browser }}
+      - run: ./scripts/browser/run.sh --build ${{ github.event_name == 'push' && 'web platform-web' || needs.changes.outputs.browser }}
       - name: 組んだものをまとめる
+        if: github.event_name != 'push'
         run: tar -cf built.tar $(ls -d dist target/platform-web 2>/dev/null)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        if: github.event_name != 'push'
         with:
           name: built
           path: built.tar
@@ -121,7 +144,7 @@ jobs:
 
   browser:
     needs: [changes, web]
-    if: needs.changes.outputs.browser != ''
+    if: github.event_name != 'push' && needs.changes.outputs.browser != ''
     # 試験の環境は最新の版で回す（.claude/rules/tests.md の「環境の版」）。使った版は、仕事の要約に出る
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -146,12 +169,12 @@ jobs:
 
   # 本物の Safari（macOS の safaridriver）。1台に1つの session しか持てないので、台数で分け、1台の中では1件ずつ動かす（#248）。
   # 試験の環境は最新の版で回す。使った macOS と Safari の版は、仕事の要約に出る。
-  # 回す場面（#239 のオーナーの決定、#282）：dev への PR は、画面・入力・保存の場所が変わったときだけ、入力・保存・組版の試験だけ。
-  # main への PR、dev への push、夜の確認は、必ず、全部。
+  # 回す場面（#239・#282 のオーナーの決定）：dev への PR は、画面・入力・保存の場所が変わったときだけ、入力・保存・組版の試験だけ。
+  # main への PR と、3時間おきの確認（dev が変わっていたとき）は、必ず、全部。dev への push では回さない。
   # ジョブの中で飛ばすので、必須の確認（check）が「待ち続ける」ことは無い。飛ばしたときは通し、回して落ちたら止める（check が見る）。
   safari:
     needs: [changes, web]
-    if: needs.changes.outputs.safari == 'true'
+    if: github.event_name != 'push' && needs.changes.outputs.safari == 'true'
     runs-on: macos-latest
     timeout-minutes: 45
     strategy:
@@ -223,7 +246,7 @@ jobs:
           echo "$RESULTS"
           [[ $RESULTS =~ ^success\ success(\ (success|skipped)){4}$ ]]
 
-  # 夜の確認が落ちたら、気づけるよう issue にする。同じ題の issue が開いていれば、そこへ書き足す。
+  # 定期の確認（3時間おき）が落ちたら、気づけるよう issue にする。同じ題の issue が開いていれば、そこへ書き足す。
   # 回し直して通すことはしない。直すまで、毎晩ここに書き足される。
   nightly:
     needs: [check]
@@ -238,9 +261,9 @@ jobs:
           RESULTS: check=${{ needs.check.result }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
-          title='夜の確認が落ちた（dev 全体）'
+          title='定期の確認が落ちた（dev 全体）'
           day=$(TZ=Asia/Tokyo date +%F)
-          body=$(printf '%s の夜の確認（dev 全体、全部の環境）が落ちた。\n\n- 結果：%s\n- 実行：%s\n\n落ちた試験の名前と理由は、実行の要約と各仕事の記録にある。回し直して通すことはせず、原因を調べて直す。' "$day" "$RESULTS" "$RUN")
+          body=$(printf '%s の定期の確認（dev 全体、全部の環境）が落ちた。\n\n- 結果：%s\n- 実行：%s\n\n落ちた試験の名前と理由は、実行の要約と各仕事の記録にある。回し直して通すことはせず、原因を調べて直す。' "$day" "$RESULTS" "$RUN")
           number=$(gh issue list --repo "$GITHUB_REPOSITORY" --state open --search "\"$title\" in:title" --json number --jq '.[0].number // empty')
           if [ -n "$number" ]; then
             gh issue comment "$number" --repo "$GITHUB_REPOSITORY" --body "$body"

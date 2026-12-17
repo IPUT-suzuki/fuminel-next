@@ -1,6 +1,6 @@
 // 変わったファイルから、CI で回すものを決める。GitHub Actions の出力の形で書き出す。
 // 使い方：node scripts/changed.mjs <前の commit> <後の commit>
-//         node scripts/changed.mjs --all   （main への PR と、夜の確認。変わった場所に関わらず、全部を回す）
+//         node scripts/changed.mjs --all   （main への PR と、定期の確認。変わった場所に関わらず、全部を回す）
 //
 // `code`    文書のほかに変わったものがあれば true
 // `browser` 回すブラウザの試験。無ければ空
