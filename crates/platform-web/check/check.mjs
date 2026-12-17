@@ -271,13 +271,20 @@ const freeze = async (page, ms) => {
   await page.evaluate(() => setInterval(() => localStorage.setItem('beat', String(Date.now())), 20))
   await page.evaluate((ms) => {
     const { port1, port2 } = new MessageChannel()
-    port1.onmessage = () => {
-      port1.close()
+    // 返したあとにポートが回収されて、止める処理が消えないよう、窓に持たせる。どの方法で止め始め、いつ終わったかも残す（落ちたときの手がかり）
+    const freezer = (window.freezer = { port1, port2, by: '', begun: 0, ended: 0 })
+    const block = (by) => {
+      if (freezer.by) return
+      freezer.by = by
+      freezer.begun = Date.now()
       // Safari では、performance.now() を使った待ちが止めてくれなかったので、時刻で待つ（診断：diag-safari.mjs）
       const end = Date.now() + ms
       while (Date.now() < end);
+      freezer.ended = Date.now()
     }
+    port1.onmessage = () => block('message')
     port2.postMessage(0)
+    setTimeout(() => block('timer'), 0)
   }, ms)
   return { end: new Promise((done) => setTimeout(done, ms)) }
 }
@@ -299,7 +306,8 @@ await check('前のタブが答えなければ、奪わずに知らせ、前の�
     await reader.waitForTimeout(100)
   }
   await until(reader, 'read-only').catch(async (error) => {
-    throw new Error(`${error.message}：${JSON.stringify(await state(reader))}、前のタブの印の古さ 頼んで ${Date.now() - watched}ms 後に ${stopped}ms（経過:古さ ${series.slice(0, 12).join(' ')}）`)
+    const froze = await writer.evaluate(() => (window.freezer ? [window.freezer.by, window.freezer.begun, window.freezer.ended] : null))
+    throw new Error(`${error.message}：${JSON.stringify(await state(reader))}、前のタブの印の古さ 頼んで ${Date.now() - watched}ms 後に ${stopped}ms（経過:古さ ${series.slice(0, 12).join(' ')}）、止めた方法と時刻（始め・終わり。空と0は止める処理が動いていない）${JSON.stringify(froze)}、今 ${Date.now()}`)
   })
   assert.equal((await state(reader)).problem, 'TakeOver(NoAnswer)')
   await stuck.end
