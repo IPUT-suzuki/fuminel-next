@@ -167,8 +167,11 @@ try {
 
   // 指の操作は、Safari の外から XCTest で送る。ページには本物の指の出来事として届く
   await native()
-  const view = await driver.$('-ios class chain:**/XCUIElementTypeWebView')
-  const rect = await driver.getElementRect(view.elementId)
+  // Safari には表示の面がいくつかある。いちばん大きいものがページ
+  const views = await driver.$$('-ios class chain:**/XCUIElementTypeWebView')
+  const rects = await Promise.all(views.map((view) => driver.getElementRect(view.elementId)))
+  const rect = rects.sort((a, b) => b.width * b.height - a.width * a.height)[0]
+  console.log(`ページの面：${JSON.stringify(rects)}`)
   const center = { x: Math.round(rect.x + rect.width / 2), y: Math.round(rect.y + rect.height / 2) }
   const touch = async (moves) => {
     await native()

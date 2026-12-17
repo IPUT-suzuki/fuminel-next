@@ -68,6 +68,9 @@ jobs:
           npm install --global pnpm@12.26.0
           pnpm install --frozen-lockfile
           pnpm exec appium driver install xcuitest@13.11.1
+          # いちばん新しい iOS のシミュレーターに合わせ、いちばん新しい Xcode を使う
+          ls -d /Applications/Xcode*.app
+          sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | sort -V | tail -1)"
           xcodebuild -version
           xcrun simctl list devices available
       - name: Appium を起動する
