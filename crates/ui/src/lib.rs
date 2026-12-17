@@ -21,7 +21,7 @@ mod status;
 mod swatch;
 mod switch;
 mod theme;
-pub mod vertical;
+pub mod typeset;
 
 pub use button::{button, danger, filled, hint, hinted, ink, outlined};
 pub use choice::segments;
