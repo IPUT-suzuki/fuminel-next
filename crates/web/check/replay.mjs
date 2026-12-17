@@ -11,7 +11,7 @@ const LETTER = 'あ'
 
 /** 出来事の種類ごとの、流すものの数。流さないもの（結果として起きるもの）は数えない。 */
 const REPLAYED = new Set([
-  'pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'compositionupdate', 'compositionend', 'input',
+  'pointerdown', 'pointermove', 'pointerup', 'pointercancel', 'compositionupdate', 'compositionend', 'input', 'beforeinput',
   'keydown', 'keyup', 'vv-resize', 'vv-scroll', 'resize',
 ])
 
@@ -51,6 +51,12 @@ export const replay = async (screen, record, { speed = 1 } = {}) => {
       timestamp: at / 1000,
     })
   const fingers = new Map()
+  // Safari の pointerId は、CDP が受ける範囲を超える大きな負の数なので、指ごとに 0 から振り直す
+  const numbers = new Map()
+  const number = (id) => {
+    if (!numbers.has(id)) numbers.set(id, numbers.size)
+    return numbers.get(id)
+  }
   let composing = false
 
   const act = async ([, name, ...values]) => {
@@ -59,7 +65,8 @@ export const replay = async (screen, record, { speed = 1 } = {}) => {
       case 'pointermove':
       case 'pointerup':
       case 'pointercancel': {
-        const [id, type, x, y] = values
+        const [raw, type, x, y] = values
+        const id = type === 'touch' ? number(raw) : raw
         if (type === 'touch') {
           if (name === 'pointerdown') {
             fingers.set(id, { id, x, y })
@@ -95,9 +102,12 @@ export const replay = async (screen, record, { speed = 1 } = {}) => {
           if (length > 0) await screen.commit(LETTER.repeat(length))
         } else if (type === 'deleteContentBackward') await page.keyboard.press('Backspace')
         else if (type === 'deleteContentForward') await page.keyboard.press('Delete')
-        else if (type === 'insertParagraph' || type === 'insertLineBreak') await page.keyboard.press('Enter')
         return
       }
+      case 'beforeinput':
+        // 改行は、アプリが取り消して自分で入れるので、あとの `input` が来ない（Safari の記録）。取る前の出来事から押し直す
+        if (!composing && (values[0] === 'insertParagraph' || values[0] === 'insertLineBreak')) await page.keyboard.press('Enter')
+        return
       case 'keydown':
         if (KEYS.has(values[0])) await page.keyboard.down(values[0])
         return

@@ -552,4 +552,27 @@ export const checkRecord = async ({ check, server, PHONE, SAMPLE, asksKeyboard }
       assert.deepEqual(screen.errors, [])
     }, PHONE)
   }
+
+  // オーナーの iPhone（Safari 27.2・縦書き）で取った記録。取ったときの画面の大きさ（390×699）で開く：開いたあとに高さを変えても canvas の高さが付いてこないため。本文の文字は入っていない（字数と、キーの名前だけ）。取ったときの始めの字数と同じ長さの本文を入れて流す
+  await check('記録・流す・スマホ・縦書き：iPhone（Safari）で取った記録を流すと、字数・終わりの画面の位置・キーボードを頼んだ回数が、取ったときと同じ', async ({ context }) => {
+    const text = await readFile(new URL('./records/162-iphone-safari-vertical.json', import.meta.url), 'utf8')
+    const taken = parse(text)
+    assert.equal(taken.direction, 'vertical')
+    assert.match(taken.browser, /^Safari/)
+    // 本文の文字が、記録に入っていない。入っているのは、決まった名前と、伏せた字だけ
+    const words = new Set()
+    const walk = (value) => (typeof value === 'string' ? words.add(value) : Array.isArray(value) && value.forEach(walk))
+    walk(taken.events)
+    for (const word of words) assert.ok(/^[A-Za-z()-]*$/.test(word) || word === '字', `本文らしい文字が入っている：${word}`)
+    const screen = await reopen(context, url(), true, 'あ'.repeat(taken.startChars))
+    const { probes, played } = await replay(screen, taken)
+    assert.ok(played >= 20, `流した出来事が ${played} 件`)
+    assert.ok(probes.length >= 20, `1コマごとの値が ${probes.length} 件`)
+    const again = await dump(screen)
+    assert.equal(again.startChars, taken.startChars)
+    assert.equal(again.endChars, taken.endChars, '字数が違う')
+    assert.deepEqual(lastView(again), lastView(taken), '終わりの画面の位置が違う')
+    assert.equal(asked(again), asked(taken), 'キーボードを頼んだ回数が違う')
+    assert.deepEqual(screen.errors, [])
+  }, { ...PHONE, viewport: { width: 390, height: 699 } })
 }
