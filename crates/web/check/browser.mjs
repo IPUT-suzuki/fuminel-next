@@ -204,6 +204,36 @@ export class Screen {
     return this.until((now) => now.saved)
   }
 
+  /**
+   * `act` を行い、画面が描き直されて（描いた回数が増えて）、描くのが止まるまで待つ。画面の大きさやキーボードの高さを替えたあとの、組み直しを待つのに使う。
+   * 組み直す必要の無い替え方では描く回数が増えないので、`timeout` で切り上げる。
+   */
+  async repainted(act, timeout = 1500 * slack) {
+    const { paints } = await this.probe()
+    await act()
+    await this.until((now) => now.paints > paints, timeout).catch(() => {})
+    return this.quiet(200)
+  }
+
+  /**
+   * 描くのが止まるまで待つ。`span` ミリ秒のあいだ描いた回数が変わらなければ止まったと見なし、そのときの状態を返す。
+   * 混んだ機械では、組み残りを組み終えるのが遅れる。決まった時間だけ待つ代わりに、止まるのを待つ。
+   * `timeout` までに止まらなければ、描き続けている（落ちる）。
+   */
+  async quiet(span = 500, timeout = 20000 * slack) {
+    const end = Date.now() + timeout
+    let now = await this.probe()
+    let since = Date.now()
+    while (Date.now() - since < span) {
+      if (Date.now() > end) throw new Error(`${timeout}ミリ秒たっても描くのが止まらない：${JSON.stringify(now)}`)
+      await new Promise((done) => setTimeout(done, 20))
+      const next = await this.probe()
+      if (next.paints !== now.paints) since = Date.now()
+      now = next
+    }
+    return now
+  }
+
   /** 変換の途中の文字を入れる。環境によって、ブラウザの変換のまねか、ページの中で出来事を作るかが変わる。 */
   compose(text) {
     return env.compose(this, text)
@@ -294,10 +324,39 @@ export const fakeKeyboard = () => {
     }
   }
 }
+/**
+ * `read()` の返すものが `test` を満たすまで待ち、そのときの値を返す。上限までに満たさなければ、`what` と今の値を出して落ちる。
+ * 画面の状態に出ないもの（クリップボード、保存先、送った回数など）を待つのに使う。画面の状態なら `screen.until`。
+ */
+export const eventually = async (read, test, what, timeout = 15000 * slack) => {
+  const end = Date.now() + timeout
+  for (;;) {
+    const now = await read()
+    if (test(now)) return now
+    if (Date.now() > end) throw new Error(`${what}：${JSON.stringify(now)}`)
+    await new Promise((done) => setTimeout(done, 20))
+  }
+}
+
+/**
+ * `read()` の返すものが、`span` ミリ秒のあいだ変わらなくなるまで待ち、そのときの値を返す。上限までに止まらなければ、`what` と今の値を出して落ちる。
+ * 裏の処理が書き終えるのを待つのに使う（書き終えたかが、画面の状態や1つの値に出ないとき）。
+ */
+export const steady = async (read, span, what, timeout = 20000 * slack) => {
+  const end = Date.now() + timeout
+  let last = JSON.stringify(await read())
+  let since = Date.now()
+  for (;;) {
+    await new Promise((done) => setTimeout(done, 20))
+    const now = await read()
+    if (JSON.stringify(now) !== last) [last, since] = [JSON.stringify(now), Date.now()]
+    else if (Date.now() - since >= span) return now
+    if (Date.now() > end) throw new Error(`${what}：${last}`)
+  }
+}
+
 /** 見えている範囲の下 `hidden` を隠す。 */
 export const keyboard = async (screen, hidden, top) => {
-  await screen.page.evaluate(([hidden, top]) => window.keyboard(hidden, top), [hidden, top])
-  // 組み直しは間を空けて行われるので、落ち着くまで待つ
-  await new Promise((done) => setTimeout(done, 200))
-  await screen.settle()
+  // 組み直しは間を空けて行われる（150ミリ秒ごと）。組み直して描くのを待ち、描くのが止まるまで待つ
+  await screen.repainted(() => screen.page.evaluate(([hidden, top]) => window.keyboard(hidden, top), [hidden, top]))
 }

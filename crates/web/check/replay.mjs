@@ -169,7 +169,7 @@ export const replay = async (screen, record, { speed = 1 } = {}) => {
       if (!REPLAYED.has(entry[1])) continue
       at = wall + (entry[0] - first) / speed
       const left = began + (entry[0] - first) / speed - performance.now()
-      if (left > 1) await wait(left)
+      if (left > 1) await wait(left) // 残す：記録の時刻どおりに流すこと自体が目的
       // 長押しで選んだ文の道具を、そのあと押している記録は、選ぶのが済むまで指を離さず、道具が描かれるまで次を押さない。
       // 遅い機械では、長押しの時間が来る前に指を離したことになって選べず、次の押しが道具でなく本文に当たり、
       // キーボードを頼む回数が増える（#216）
@@ -178,7 +178,7 @@ export const replay = async (screen, record, { speed = 1 } = {}) => {
       await act(entry)
       played++
     }
-    await wait(300)
+    await screen.quiet(300) // 流し終えた効果が描かれて、止まるまで待つ
   } finally {
     running = false
     await collecting

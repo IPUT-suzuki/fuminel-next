@@ -2,7 +2,7 @@
 // 使い方：../build.sh && pnpm run photo-viewport <写真を置くフォルダ>
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { fakeKeyboard, keyboard, launch, Screen, serve } from './browser.mjs'
+import { eventually, fakeKeyboard, keyboard, launch, Screen, serve } from './browser.mjs'
 
 const [folder] = process.argv.slice(2)
 if (!folder) throw new Error('写真を置くフォルダを渡す')
@@ -25,7 +25,12 @@ const screen = await Screen.open(context, server.url, undefined, '&viewport')
 await screen.paste(story)
 await screen.page.mouse.click(300, 200)
 await keyboard(screen, 300)
-await new Promise((done) => setTimeout(done, 900))
+// 値の表は 0.5 秒ごとに書き直す。キーボードの高さが写るのを待つ
+await eventually(
+  () => screen.page.evaluate(() => document.getElementById('viewport-debug')?.textContent ?? ''),
+  (text) => text.includes('height 420'),
+  '値の表にキーボードの高さが写らない',
+)
 await screen.settle()
 await screen.page.screenshot({ path: join(folder, 'viewport.png') })
 await close()

@@ -7,10 +7,11 @@
 // スマホだけを、指（touch）で動かす。パソコンには指の勢いが無い。
 import assert from 'node:assert/strict'
 import { setTimeout as wait } from 'node:timers/promises'
-import { fakeKeyboard, keyboard } from './browser.mjs'
+import { eventually, fakeKeyboard, keyboard } from './browser.mjs'
+import { slack } from '../../../scripts/browser/suite.mjs'
 import { BLANK, calm, choose, direction, ENVS, hand, menuOpen, ordinary, prepare, SAMPLE, toolSpot, touching } from './misuse.mjs'
 
-/** 払って離してから、押すまでの時間。勢いはまだ1秒以上残っている。 */
+/** 払って離してから、押すまでの時間。勢いはまだ1秒以上残っている。勢いが残っている間に押すこと自体が試験の前提なので、決まった間のまま残す。 */
 const SOON = 120
 /** 横書きで払った勢いが、本文の終わりに着いて尽きないだけの長さ（5回分だと、勢いが0.8秒で尽きる。10回分なら、勢いが自然に弱まるまで3秒ほど続く） */
 const LONG = `${SAMPLE}\n`.repeat(10)
@@ -26,7 +27,7 @@ const fling = async (screen, [x, y], [tx, ty], steps = 8) => {
     sent.push(screen.touch(type, points, { timestamp: began + (index++ * 10) / 1000 }))
   touch('touchStart', [x, y])
   for (let i = 1; i <= steps; i++) {
-    await wait(10)
+    await wait(10) // 残す：指の動きの間隔。10ミリ秒おきの動きが、勢いの付く速さの入力
     touch('touchMove', [x + ((tx - x) * i) / steps, y + ((ty - y) * i) / steps])
   }
   touch('touchEnd')
@@ -40,7 +41,7 @@ const still = async (screen, ms = 300) => {
   let since = Date.now()
   while (Date.now() - since < ms) {
     assert.ok(Date.now() < limit, '本文が動き続けている')
-    await wait(50)
+    await wait(50) // 状態を見直す間隔
     const now = (await screen.probe()).layout
     if (now !== last) [last, since] = [now, Date.now()]
   }
@@ -50,7 +51,7 @@ const still = async (screen, ms = 300) => {
 const assertStopped = async (screen, what) => {
   await calm(screen)
   const stopped = (await screen.probe()).layout
-  await wait(300)
+  await wait(300) // 残す：止まったままであることを、時間をおいて見る間
   assert.equal((await screen.probe()).layout, stopped, `${what}：押しても、送りが止まらない`)
 }
 
@@ -78,21 +79,40 @@ const flingWhileBusy = async (screen, [x, y], [ex, ey], pause = 0, steps = 8) =>
   await slowMoves(screen, 60)
   const sent = [touch('touchStart', [x, y])]
   for (let i = 1; i <= steps; i++) {
-    await wait(4)
+    await wait(4) // 残す：指の動きの間隔。処理が遅れても、出来事の時刻の間は開けない
     sent.push(touch('touchMove', [x + ((tx - x) * i) / steps, y + ((ty - y) * i) / steps]))
   }
-  await wait(pause)
+  await wait(pause) // 残す：指を止めている長さそのものが試験の入力
   sent.push(touch('touchEnd'))
   await Promise.all(sent)
   await fastMoves(screen)
-  // 遅れていた分の処理が済み、最後の送りが描かれるのを待つ
-  await wait(SOON + 200)
-  const before = (await screen.probe()).layout
-  // 流れているなら、勢いは1秒以上残る。混んだ機械で描くのが遅れても、動くのが見えるまで少し待つ。流れないなら、その間ずっと動かない
-  for (const end = Date.now() + 600; Date.now() < end; await wait(20)) {
-    if ((await screen.probe()).layout !== before) return true
+  // 遅れていた分の処理は、出来事の返事が揃った時点で済んでいる。最後の送りが描かれるのを待つ
+  await screen.settle()
+  if (pause > 0) {
+    // 止めてから離したので、流れないはず。最後の送りが描き終わり、描くのが止まるまで待ってから、そのあとも動かないかを、決まった間だけ見る
+    await screen.quiet(300)
+    const before = (await screen.probe()).layout
+    for (const end = Date.now() + 600; Date.now() < end; await wait(20)) {
+      if ((await screen.probe()).layout !== before) return true
+    }
+    return false
   }
-  return false
+  // 流れるはず。最後の1回の送りが遅れて描かれただけの動きと分けるため、3回以上動くのが見えるまで待つ
+  let last = (await screen.probe()).layout
+  let moves = 0
+  return eventually(
+    async () => {
+      const now = (await screen.probe()).layout
+      if (now !== last) [last, moves] = [now, moves + 1]
+      return moves
+    },
+    (count) => count >= 3,
+    '払って離したのに、本文が流れ続けない（動いた回数）',
+    5000 * slack,
+  ).then(
+    () => true,
+    () => false,
+  )
 }
 
 /** 本文を、読み進める向きに払う線。縦書きは右へ、横書きは上へ。 */
@@ -172,7 +192,8 @@ export const checkFling = async ({ check }) => {
       assert.notEqual(after.toolsX, undefined, '払ったら、選んだ文の道具が消えた')
       await touchTap(screen)(...toolSpot(after, env, 2))
       await calm(screen)
-      await wait(150)
+      // クリップボードへの書き込みは、押したあとで遅れて済む
+      await eventually(clipboard, (text) => text === '吾輩', '道具から払ったあとの1回目が、効かない。クリップボードの中身')
       assert.equal(await clipboard(), '吾輩', '道具から払ったあとの1回目が、効かない')
       assert.equal(await screen.text(), SAMPLE)
       await ordinary(screen, env)
@@ -245,10 +266,9 @@ export const checkFling = async ({ check }) => {
       const first = await screen.probe()
       await startFling(screen, env)
       await tap(...INSIDE)
-      await wait(100)
-      await screen.settle()
+      await calm(screen)
       const stopped = await screen.probe()
-      await wait(300)
+      await wait(300) // 残す：止まったままであることを、時間をおいて見る間
       const later = await screen.probe()
       assert.equal(later.layout, stopped.layout, '押しても、送りが止まらない')
       assert.equal(later.start, first.start, '動いている間の押しで、カーソルが動いた')
@@ -334,11 +354,11 @@ export const checkFling = async ({ check }) => {
       const [x, y] = env.undo
       await touch('touchStart', [x, y])
       for (let i = 1; i <= 6; i++) {
-        await wait(20)
+        await wait(20) // 残す：指の動きの間隔
         await touch('touchMove', [x, y + ((BLANK[1] - y) * i) / 6])
       }
       // 離す前に止めて、新しい勢いを付けない
-      await wait(150)
+      await wait(150) // 残す：指を止めてから離す。止めた間があると勢いが付かないこと自体が試験の前提
       await touch('touchEnd')
       await assertStopped(screen, '帯からのなぞり')
       assert.equal(await screen.text(), base + typed, 'なぞっただけで、ボタンが効いた')
