@@ -12,15 +12,14 @@ pub const UNTITLED: &str = "無題の作品";
 /// この冊数からは、探す欄と並べ替えを出す。
 pub const MANY: usize = 8;
 
-/// 本の下に置く「作品の操作」の段の高さ。スマホは、40冊を送らずに見せる数（#219）を保つため低くし、
-/// ボタンは本の下の余白（8px）に食い込ませて、押せる大きさ（[`more_button_height`]）を保つ。
-pub fn more_height(narrow: bool) -> f32 {
-    if narrow { 16. } else { 32. }
+/// 「作品の操作」ボタンの押せる高さ。背・開いた本の中の下端に置く（#351）。スマホは28px 以上。
+pub fn more_button_height(narrow: bool) -> f32 {
+    if narrow { 28. } else { 30. }
 }
 
-/// 「作品の操作」ボタンの押せる高さ。
-pub fn more_button_height(narrow: bool) -> f32 {
-    if narrow { 28. } else { 32. }
+/// 背の下端に、ボタンのために空ける高さ。字数・日付の下の余白（8px）を、ボタンが使う。
+pub fn more_reserve(narrow: bool) -> f32 {
+    more_button_height(narrow) - 8.
 }
 
 /// ゴミ箱の一覧の、題名の下の1行。「1,820字　12月1日に入れた」。どちらも無ければ空。
@@ -317,6 +316,15 @@ mod tests {
         Kind::Margin,
         Kind::Dot,
     ];
+
+    #[test]
+    fn more_button_fits_in_the_spine_and_is_big_enough_to_press() {
+        for narrow in [false, true] {
+            assert!(more_button_height(narrow) >= if narrow { 28. } else { 30. });
+            // 字数・日付の下の余白（8px）に収まらない分だけ、背の下を空ける
+            assert_eq!(more_reserve(narrow), more_button_height(narrow) - 8.);
+        }
+    }
 
     #[test]
     fn trash_detail_joins_count_and_day_and_skips_missing() {
