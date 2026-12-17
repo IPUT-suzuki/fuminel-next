@@ -90,8 +90,11 @@ const flingWhileBusy = async (screen, [x, y], [ex, ey], pause = 0, steps = 8) =>
   // 遅れていた分の処理が済み、最後の送りが描かれるのを待つ
   await wait(SOON + 200)
   const before = (await screen.probe()).layout
-  await wait(60)
-  return (await screen.probe()).layout !== before
+  // 流れているなら、勢いは1秒以上残る。混んだ機械で描くのが遅れても、動くのが見えるまで少し待つ。流れないなら、その間ずっと動かない
+  for (const end = Date.now() + 600; Date.now() < end; await wait(20)) {
+    if ((await screen.probe()).layout !== before) return true
+  }
+  return false
 }
 
 /** 本文を、読み進める向きに払う線。縦書きは右へ、横書きは上へ。 */
