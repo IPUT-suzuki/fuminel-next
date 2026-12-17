@@ -482,12 +482,14 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
   }
 
   for (const [direction, vertical] of LAYOUTS) {
-    await check(`指だけ・スマホ・${direction}：短い文の同じ所を続けて押しても、出てきた「切り取り」を押したことにならない`, async ({ open }) => {
+    await check(`指だけ・スマホ・${direction}：短い文の同じ所を続けて押しても、出てきた「切り取り」「貼り付け」を押したことにならない`, async ({ open }) => {
       // 帯が出る →「すべて選択」→「切り取り」が、どれも押している指の下に来る（#209）
       const { screen } = await begin(open, { vertical, text: '' })
       // 長押しで選んで帯が出た直後も、同じ所の押しは受けない
       let text = 'はじめの犬。'
       await screen.commit(text)
+      // 「貼り付け」に当たったときも、文が変わって分かるようにする
+      await fill(screen, PASTED)
       for (const [x, y] of [[202, 136], [60, 110], [300, 110], [350, 200]]) {
         await hold(screen, [x, y], 700)
         await screen.until((now) => now.toolCount > 0)

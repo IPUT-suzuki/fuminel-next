@@ -953,7 +953,11 @@ impl EditorView {
                 self.dragging = Some(event.position);
                 self.drag(window, cx);
             }
-            gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled => self.release(cx),
+            gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled => {
+                // 指を離すと帯が出る。離した所に出た「貼り付け」などを、続けて押したことにしない
+                self.tools.swap.mark_near(Instant::now(), event.position);
+                self.release(cx);
+            }
         }
     }
 
