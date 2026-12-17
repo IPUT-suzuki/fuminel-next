@@ -7,6 +7,7 @@ import { checkFingerTools } from './finger-tools.mjs'
 import { checkFling } from './fling.mjs'
 import { checkFonts } from './fonts.mjs'
 import { checkMisuse } from './misuse.mjs'
+import { checkRandom } from './random.mjs'
 import { checkRecord } from './record.mjs'
 import { checkRescue } from './rescue.mjs'
 import { checkVersion } from './version.mjs'
@@ -3209,6 +3210,7 @@ await checkMisuse({ check, server })
 await checkFling({ check })
 await checkFingerTools({ check, PHONE, SAMPLE, DIRECTION, touching, tap, flick, asksKeyboard })
 await checkRecord({ check, server, PHONE, SAMPLE, asksKeyboard })
+await checkRandom({ check, server })
 await checkVersion({ check, server, SAMPLE })
 await checkRescue({ check, server })
 
