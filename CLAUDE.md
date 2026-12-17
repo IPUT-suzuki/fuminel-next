@@ -22,7 +22,7 @@
 | CI と同じものをまとめて（ふだんは使わない） | `./scripts/check.sh`・`./scripts/browser/run.sh web platform-web` |
 | 鍵や `.env` を push の前に止める（clone ごとに1度） | `git config core.hooksPath scripts/hooks` |
 
-要るもの：Rust（版は `rust-toolchain.toml`）、`wasm-bindgen-cli`（`Cargo.lock` の `wasm-bindgen` と同じ版）。`CARGO_TARGET_DIR` を scratch に作らない（毎回一から組むことになる）。
+要るもの：Rust（版は `rust-toolchain.toml`）、`wasm-bindgen-cli`（`Cargo.lock` の `wasm-bindgen` と同じ版）。`CARGO_TARGET_DIR` を scratch に作らない（毎回一から組むことになる）。組んだ crate は VM の sccache で worktree の間で使い回している（当たりは `sccache --show-stats`、設定は `docs/operations.md`）。
 
 ## 構成
 
