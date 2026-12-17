@@ -149,15 +149,12 @@ jobs:
   # 本物の Safari（macOS の safaridriver）。1台に1つの session しか持てないので、台数で分け、1台の中では1件ずつ動かす（#248）。
   # 試験の環境は最新の版で回す。使った macOS と Safari の版は、仕事の要約に出る。
   # 回す場面（#239 のオーナーの決定）：dev への PR は、画面・入力・保存の場所が変わったときだけ。main への PR と夜の確認は、必ず。
-  # ジョブの中で飛ばすので、必須の確認（check）が「待ち続ける」ことは無い。
+  # ジョブの中で飛ばすので、必須の確認（check）が「待ち続ける」ことは無い。飛ばしたときは通し、回して落ちたら止める（check が見る）。
   safari:
     needs: [changes, web]
     if: github.event_name != 'push' && needs.changes.outputs.safari == 'true'
     runs-on: macos-latest
     timeout-minutes: 45
-    env:
-      # 撮った写真を残す（scripts/browser/env/webdriver.mjs）。落ちた試験で、何が写っていたかを見る
-      CHECK_SHOTS: ${{ runner.temp }}/shots
     strategy:
       fail-fast: false
       matrix:
@@ -188,7 +185,10 @@ jobs:
         continue-on-error: true
         run: node scripts/browser/env/diag-safari.mjs
         if: matrix.shard == 1
-      - run: CHECK_ENV=safari ./scripts/browser/run.sh --test --shard=${{ matrix.shard }}/${{ strategy.job-total }} ${{ needs.changes.outputs.browser }}
+      # 撮った写真を残す（scripts/browser/env/webdriver.mjs）。落ちた試験で、何が写っていたかを見る
+      - env:
+          CHECK_SHOTS: ${{ runner.temp }}/shots
+        run: CHECK_ENV=safari ./scripts/browser/run.sh --test --shard=${{ matrix.shard }}/${{ strategy.job-total }} ${{ needs.changes.outputs.browser }}
       - name: Safari を片付ける
         if: always()
         run: |
@@ -203,23 +203,24 @@ jobs:
           if-no-files-found: ignore
 
   # 必須の試験は、この check だけ。要らない仕事は飛ばしてよいが、落ちたものや止めたものがあれば通さない
+  # Safari も入れる：飛ばした（dev への PR で、画面・入力・保存の場所が変わっていない）ときは通し、回して落ちたら止める
   check:
-    needs: [changes, secrets, rust, web, browser]
+    needs: [changes, secrets, rust, web, browser, safari]
     if: always()
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - env:
-          RESULTS: ${{ needs.changes.result }} ${{ needs.secrets.result }} ${{ needs.rust.result }} ${{ needs.web.result }} ${{ needs.browser.result }}
+          RESULTS: ${{ needs.changes.result }} ${{ needs.secrets.result }} ${{ needs.rust.result }} ${{ needs.web.result }} ${{ needs.browser.result }} ${{ needs.safari.result }}
         run: |
           echo "$RESULTS"
-          [[ $RESULTS =~ ^success\ success(\ (success|skipped)){3}$ ]]
+          [[ $RESULTS =~ ^success\ success(\ (success|skipped)){4}$ ]]
 
   # 夜の確認が落ちたら、気づけるよう issue にする。同じ題の issue が開いていれば、そこへ書き足す。
   # 回し直して通すことはしない。直すまで、毎晩ここに書き足される。
   nightly:
-    needs: [check, safari]
-    if: always() && github.event_name == 'schedule' && (needs.check.result != 'success' || (needs.safari.result != 'success' && needs.safari.result != 'skipped'))
+    needs: [check]
+    if: always() && github.event_name == 'schedule' && needs.check.result != 'success'
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
@@ -227,7 +228,7 @@ jobs:
     steps:
       - env:
           GH_TOKEN: ${{ github.token }}
-          RESULTS: check=${{ needs.check.result }} safari=${{ needs.safari.result }}
+          RESULTS: check=${{ needs.check.result }}
           RUN: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
         run: |
           title='夜の確認が落ちた（dev 全体）'
