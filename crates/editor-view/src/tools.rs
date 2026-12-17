@@ -3,15 +3,15 @@
 use std::time::Duration;
 
 use gpui::{
-    AnyElement, AppContext as _, Context, Entity, InteractiveElement as _, IntoElement,
-    KeyDownEvent, ParentElement as _, Pixels, Point, Size, Styled as _, Subscription, Window, div,
-    point, prelude::FluentBuilder as _, px, size,
+    AnyElement, AppContext as _, Bounds, ClickEvent, Context, Entity, InteractiveElement as _,
+    IntoElement, KeyDownEvent, MouseButton, MouseDownEvent, ParentElement as _, Pixels, Point,
+    Size, Styled as _, Subscription, Window, div, point, prelude::FluentBuilder as _, px, size,
 };
 use ui::{InputEvent, InputState};
 use web_time::Instant;
 
 use crate::{
-    geometry::beside,
+    geometry::{Page, beside},
     view::{EditorView, Mode, report},
 };
 
@@ -20,24 +20,55 @@ const READING_WIDTH: Pixels = px(150.);
 /// 帯が入れ替わってから、押しを受けない間。連打している間は、押すたびに延びる。
 const SETTLE: Duration = Duration::from_millis(400);
 
-/// 帯が別の帯に入れ替わった直後の押しを、受けないための記録。
+/// 同じ所を続けて押しているとみなす近さ。
+const SAME_PLACE: Pixels = px(24.);
+
+/// 「コピーしました」を出しておく間。
+const COPIED: Duration = Duration::from_millis(1200);
+
+/// 道具の「コピー」で写せたあとの、帯のようす。選び直すか、書き換えると、ふだんの帯に戻る。
+pub(crate) enum Copied {
+    /// 帯の代わりに「コピーしました」を出している
+    Shown {
+        /// 消す時刻。知らせの上を押している間は延ばす
+        until: Instant,
+        /// 出していた帯の大きさ。続けて押した指が下の本文に届かないよう、同じ広さで押しを受け止める
+        size: Size<Pixels>,
+        /// 帯の左上から見た、「コピー」のボタンの中心。そこに出す
+        at: Point<Pixels>,
+    },
+    /// 知らせが消えた。帯も出さない
+    Gone,
+}
+
+/// 指の下に新しいボタンが出た直後の押しを、受けないための記録。
 ///
 /// 読みの欄が閉じて道具に替わると、「付ける」のあった所に別のボタンが出る。
 /// 続けて押した2回目が、そのボタン（「切り取り」など）を押してしまわないようにする。
+/// 本文を押して帯が出たときも同じだが、離れた所のボタンをすぐ押すことはあるので、同じ所の押しだけを断る。
 #[derive(Default)]
 pub(crate) struct Swap {
     since: Option<Instant>,
+    /// 断るのを、この近くの押しに限る。無ければ、どこの押しも断る
+    place: Option<Point<Pixels>>,
 }
 
 impl Swap {
     fn mark_at(&mut self, now: Instant) {
-        self.since = Some(now);
+        (self.since, self.place) = (Some(now), None);
+    }
+
+    /// `place` を押した。続けて同じ所を押しても、そこに出たボタンの押しにしない。
+    pub fn mark_near(&mut self, now: Instant, place: Point<Pixels>) {
+        (self.since, self.place) = (Some(now), Some(place));
     }
 
     /// 押しを受けてよいか。受けないときは、そこから数え直す（連打が止まるまで受けない）。
-    fn accepts_at(&mut self, now: Instant) -> bool {
+    fn accepts_at(&mut self, now: Instant, at: Point<Pixels>) -> bool {
+        let near = |place| (at - place).magnitude() <= f64::from(SAME_PLACE);
+        let near = self.place.is_none_or(near);
         match self.since {
-            Some(since) if now.saturating_duration_since(since) < SETTLE => {
+            Some(since) if near && now.saturating_duration_since(since) < SETTLE => {
                 self.since = Some(now);
                 false
             }
@@ -59,14 +90,17 @@ pub(crate) struct Tools {
     pub(crate) buttons: Vec<Point<Pixels>>,
     /// 描いた帯の大きさ
     pub(crate) size: Option<Size<Pixels>>,
-    /// 帯が入れ替わった時刻。直後の押しを受けない
-    swap: Swap,
+    /// 帯が入れ替わったか、本文を押した時刻。直後の押しを受けない
+    pub(crate) swap: Swap,
+    /// 道具の「コピー」で写せたか
+    pub(crate) copied: Option<Copied>,
 }
 
 impl Tools {
     pub fn close(&mut self) {
         self.reading = None;
         self.bare = false;
+        self.copied = None;
     }
 }
 
@@ -121,12 +155,18 @@ impl EditorView {
         self.mode() != Mode::ReadOnly
     }
 
-    /// 帯のボタンの押しを受けてよいか。帯が入れ替わった直後は、同じ所に別のボタンが出ているので受けない。
+    /// 帯のボタンの押しを受けてよいか。押した所に新しいボタンが出た直後は受けない（[`Swap`]）。
     /// 帯が消えても、描き直すまでは押しが届くので、それも受けない。
     ///
     /// 受けなかった押しでも、ボタンに移った入力先は本文へ戻す。戻さないと、本文を押し直すまで打てない。
-    fn accepts_press(&mut self, window: &mut Window, cx: &mut Context<Self>) -> bool {
-        let accepted = self.shows_tools() && self.tools.swap.accepts_at(Instant::now());
+    fn accepts_press(
+        &mut self,
+        event: &ClickEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let (now, at) = (Instant::now(), event.position());
+        let accepted = self.shows_tools() && self.tools.swap.accepts_at(now, at);
         if !accepted && self.tools.reading.is_none() {
             self.focus(window, cx);
         }
@@ -137,7 +177,137 @@ impl EditorView {
         let selection = self.editor.selection();
         let choosing = self.is_dragging() || self.editor.marked().is_some();
         let wanted = selection.start != selection.end || self.tools.bare;
-        wanted && !choosing && self.menu.is_none()
+        wanted && !choosing && self.menu.is_none() && self.tools.copied.is_none()
+    }
+
+    /// 道具の「コピー」。写せたと分かってから「コピーしました」に替え、少しして消す。
+    /// 選んだ所は残すので、続けて別の所へ移って貼り付けられる。
+    fn copy_from_tools(&mut self, pressed: Point<Pixels>, cx: &mut Context<Self>) {
+        let Some(written) = self.write_selection(cx) else {
+            return;
+        };
+        let near = |button: &&Point<Pixels>| (**button - pressed).magnitude();
+        let buttons = self.tools.buttons.iter();
+        let button = buttons.min_by(|a, b| near(a).total_cmp(&near(b))).copied();
+        let (Some(button), Some(origin), Some(size)) = (button, self.probe.tools, self.tools.size)
+        else {
+            return;
+        };
+        let selection = self.editor.selection();
+        cx.spawn(async move |view, cx| {
+            if !written.await {
+                return;
+            }
+            view.update(cx, |view, cx| {
+                // 待つ間に選び直したり、帯が替わったりしたら、その帯を隠さない
+                let same = view.editor.selection() == selection;
+                if same && view.shows_tools() && view.tools.reading.is_none() {
+                    let until = Instant::now() + COPIED;
+                    let at = button - origin;
+                    view.tools.copied = Some(Copied::Shown { until, size, at });
+                    cx.notify();
+                }
+            })
+            .ok();
+            while let Ok(Some(left)) = view.update(cx, |view, cx| view.hide_notice(cx)) {
+                cx.background_executor().timer(left).await;
+            }
+        })
+        .detach();
+    }
+
+    /// 時刻が来ていれば「コピーしました」を消す。まだなら、あとどれだけ出しておくかを返す。
+    fn hide_notice(&mut self, cx: &mut Context<Self>) -> Option<Duration> {
+        let Some(Copied::Shown { until, .. }) = self.tools.copied else {
+            return None;
+        };
+        let left = until.saturating_duration_since(Instant::now());
+        if left.is_zero() {
+            self.tools.copied = Some(Copied::Gone);
+            cx.notify();
+            return None;
+        }
+        Some(left)
+    }
+
+    /// 連打している間は、知らせを出し続ける。途中で消すと、残りの押しが本文に届いて、選んだ所が外れる。
+    fn keep_notice(&mut self) {
+        if let Some(Copied::Shown { until, .. }) = &mut self.tools.copied {
+            *until = Instant::now() + COPIED;
+        }
+    }
+
+    /// コピーのあと消えた帯を、選んだ所を指で押して、また出す。出したら true。
+    pub(crate) fn show_tools_again(
+        &mut self,
+        position: Point<Pixels>,
+        cx: &mut Context<Self>,
+    ) -> bool {
+        let gone = matches!(self.tools.copied, Some(Copied::Gone));
+        let Some(page) = self.page.filter(|_| gone && self.finger) else {
+            return false;
+        };
+        let spans = self.spans(self.editor.selection());
+        let mut bands = spans
+            .into_iter()
+            .map(|(start, span)| page.band(start, span));
+        if !bands.any(|band| band.contains(&position)) {
+            return false;
+        }
+        self.tools.copied = None;
+        cx.notify();
+        true
+    }
+
+    /// 帯のあった所に出す「コピーしました」。
+    fn copied_notice(&mut self, window: &Window, cx: &Context<Self>) -> Option<AnyElement> {
+        let Some(Copied::Shown { size, at, .. }) = self.tools.copied else {
+            return None;
+        };
+        let page = self.page?;
+        let (first, last) = self.tools_anchor(&page)?;
+        let origin = beside(self.area, page.vertical, first, last, size);
+        let label = "コピーしました";
+        let own = gpui::size(
+            button_width(label) + px(8.),
+            ui::control_height(window) + px(8.),
+        );
+        // 「コピー」の真上に重ねる。画面の端では、はみ出さない所までずらす
+        let (edge, area) = (px(8.), self.area.size);
+        let left = (origin.x + at.x - own.width / 2.).min(area.width - own.width - edge);
+        let top = (origin.y + at.y - own.height / 2.).min(area.height - own.height - edge);
+        let keep = cx.listener(|view, _: &MouseDownEvent, _, _| view.keep_notice());
+        let press = cx.listener(|view, _: &MouseDownEvent, _, _| view.keep_notice());
+        let notice = ui::tools(cx)
+            .absolute()
+            .left(left.max(edge))
+            .top(top.max(edge))
+            .w(own.width)
+            .h(own.height)
+            .items_center()
+            .justify_center()
+            .on_mouse_down(MouseButton::Left, press)
+            .child(label);
+        let shield = div()
+            .absolute()
+            .left(origin.x)
+            .top(origin.y)
+            .w(size.width)
+            .h(size.height)
+            .occlude()
+            .on_mouse_down(MouseButton::Left, keep);
+        let whole = div().absolute().top_0().left_0().size_0();
+        Some(whole.child(shield).child(notice).into_any_element())
+    }
+
+    /// 帯をそばに置く、選んだ所の始めと終わりの四角。見えていなければ `None`。
+    fn tools_anchor(&mut self, page: &Page) -> Option<(Bounds<Pixels>, Bounds<Pixels>)> {
+        let spans = self.spans(self.editor.selection());
+        let bands = spans
+            .into_iter()
+            .map(|(start, span)| page.band(start, span));
+        let bands: Vec<_> = bands.filter(|band| page.bounds.intersects(band)).collect();
+        Some((*bands.first()?, *bands.last()?))
     }
 
     fn is_selecting(&self) -> bool {
@@ -212,8 +382,8 @@ impl EditorView {
             .child(ui::field(input, window, cx).h(height - px(2.)).w_full());
         bar.add(field, READING_WIDTH);
         let apply = ui::tools_button("ruby-apply", "付ける", window, cx).on_click(cx.listener(
-            |view, _, window, cx| {
-                if view.accepts_press(window, cx) {
+            |view, event, window, cx| {
+                if view.accepts_press(event, window, cx) {
                     view.apply_reading(window, cx);
                     // Enter や Esc で閉じたときは、押した所が無いので印を付けない
                     view.tools.swap.mark_at(Instant::now());
@@ -232,8 +402,8 @@ impl EditorView {
         };
         if self.can_type() {
             let paste = ui::tools_button("paste", "貼り付け", window, cx).on_click(cx.listener(
-                |view, _, window, cx| {
-                    if view.accepts_press(window, cx) {
+                |view, event, window, cx| {
+                    if view.accepts_press(event, window, cx) {
                         view.paste(window, cx);
                         view.focus(window, cx);
                     }
@@ -243,9 +413,11 @@ impl EditorView {
         }
         if self.editor.document().utf16_len() > 0 {
             let all = ui::tools_button("select-all", "すべて選択", window, cx).on_click(
-                cx.listener(|view, _, window, cx| {
-                    if view.accepts_press(window, cx) {
+                cx.listener(|view, event, window, cx| {
+                    if view.accepts_press(event, window, cx) {
                         view.select_all(window, cx);
+                        // 選んだ文の道具に替わり、「切り取り」が同じ所に出ることがある
+                        view.tools.swap.mark_near(Instant::now(), event.position());
                         view.focus(window, cx);
                     }
                 }),
@@ -265,8 +437,8 @@ impl EditorView {
             let mut bar = self.reading_items(&input, window, cx);
             if !now.rubies.is_empty() {
                 let remove = ui::tools_button("ruby-remove", "外す", window, cx).on_click(
-                    cx.listener(|view, _, window, cx| {
-                        if view.accepts_press(window, cx) {
+                    cx.listener(|view, event, window, cx| {
+                        if view.accepts_press(event, window, cx) {
                             view.ruby(String::new(), window, cx);
                             view.close_reading(window, cx);
                             view.tools.swap.mark_at(Instant::now());
@@ -287,8 +459,8 @@ impl EditorView {
             if !now.takes_ruby && !now.rubies.is_empty() {
                 // 段落をまたいで付けることはできないが、まとめて外すことはできる
                 let remove = ui::tools_button("ruby-remove", "ルビを外す", window, cx).on_click(
-                    cx.listener(|view, _, window, cx| {
-                        if view.accepts_press(window, cx) {
+                    cx.listener(|view, event, window, cx| {
+                        if view.accepts_press(event, window, cx) {
                             view.ruby(String::new(), window, cx);
                             view.tools.swap.mark_at(Instant::now());
                             view.focus(window, cx);
@@ -300,8 +472,8 @@ impl EditorView {
                 let ruby = ui::tools_button("ruby", "ルビ", window, cx)
                     .disabled(!now.takes_ruby)
                     .when(!now.rubies.is_empty(), |this| this.bg(on))
-                    .on_click(cx.listener(|view, _, window, cx| {
-                        if view.accepts_press(window, cx) {
+                    .on_click(cx.listener(|view, event, window, cx| {
+                        if view.accepts_press(event, window, cx) {
                             view.open_reading(window, cx);
                         }
                     }));
@@ -310,8 +482,8 @@ impl EditorView {
             let emphasis = now.emphasis;
             let emphasize = ui::tools_button("emphasis", "傍点", window, cx)
                 .when(emphasis, |this| this.bg(on))
-                .on_click(cx.listener(|view, _, window, cx| {
-                    if view.accepts_press(window, cx) {
+                .on_click(cx.listener(|view, event, window, cx| {
+                    if view.accepts_press(event, window, cx) {
                         // 描いたときの値ではなく、今の値から決める。続けて押しても、1回ずつ入れ替わる
                         let now = report(view.editor.decorations()).unwrap_or_default();
                         view.emphasize(!now.emphasis, window, cx);
@@ -321,9 +493,9 @@ impl EditorView {
             bar.add(emphasize, button_width("傍点"));
         }
         let copy = ui::tools_button("copy", "コピー", window, cx).on_click(cx.listener(
-            |view, _, window, cx| {
-                if view.accepts_press(window, cx) {
-                    view.copy(cx);
+            |view, event, window, cx| {
+                if view.accepts_press(event, window, cx) {
+                    view.copy_from_tools(event.position(), cx);
                     view.focus(window, cx);
                 }
             },
@@ -331,8 +503,8 @@ impl EditorView {
         bar.add(copy, button_width("コピー"));
         if self.can_type() {
             let cut = ui::tools_button("cut", "切り取り", window, cx).on_click(cx.listener(
-                |view, _, window, cx| {
-                    if view.accepts_press(window, cx) {
+                |view, event, window, cx| {
+                    if view.accepts_press(event, window, cx) {
                         view.cut(window, cx);
                         view.focus(window, cx);
                     }
@@ -342,8 +514,8 @@ impl EditorView {
             // 指には右クリックが無いので、メニューの代わりに、ここから貼り付ける
             if self.finger {
                 let paste = ui::tools_button("paste", "貼り付け", window, cx).on_click(
-                    cx.listener(|view, _, window, cx| {
-                        if view.accepts_press(window, cx) {
+                    cx.listener(|view, event, window, cx| {
+                        if view.accepts_press(event, window, cx) {
                             view.paste(window, cx);
                             view.focus(window, cx);
                         }
@@ -356,10 +528,7 @@ impl EditorView {
     }
 
     /// 本文に描いたカーソルの四角。見えていなければ `None`。
-    pub(crate) fn caret_box(
-        &mut self,
-        page: &crate::geometry::Page,
-    ) -> Option<gpui::Bounds<Pixels>> {
+    pub(crate) fn caret_box(&mut self, page: &Page) -> Option<Bounds<Pixels>> {
         let index = self.editor.document().locate(self.editor.head()).0;
         let visible = self.visible();
         let start = visible.iter().find(|(shown, _)| *shown == index)?.1;
@@ -371,10 +540,13 @@ impl EditorView {
         &mut self,
         window: &mut Window,
         cx: &mut Context<Self>,
-    ) -> Option<impl IntoElement> {
+    ) -> Option<AnyElement> {
         self.probe.tools = None;
         self.tools.buttons.clear();
         self.tools.size = None;
+        if matches!(self.tools.copied, Some(Copied::Shown { .. })) {
+            return self.copied_notice(window, cx);
+        }
         if !self.shows_tools() {
             // 帯が消えたあとに新しく出る帯は、入れ替わりではない
             self.tools.swap = Swap::default();
@@ -382,13 +554,7 @@ impl EditorView {
         }
         let page = self.page?;
         let (first, last) = if self.is_selecting() {
-            let spans = self.spans(self.editor.selection());
-            let bands: Vec<_> = spans
-                .into_iter()
-                .map(|(start, span)| page.band(start, span))
-                .filter(|band| page.bounds.intersects(band))
-                .collect();
-            (*bands.first()?, *bands.last()?)
+            self.tools_anchor(&page)?
         } else {
             let caret = self.caret_box(&page)?;
             (caret, caret)
@@ -417,7 +583,8 @@ impl EditorView {
                 .left(at.x)
                 .top(at.y)
                 .when(stacked, |this| this.flex_col())
-                .children(bar.items),
+                .children(bar.items)
+                .into_any_element(),
         )
     }
 }
@@ -462,27 +629,43 @@ mod tests {
         let start = Instant::now();
         let at = |ms: u64| start + Duration::from_millis(ms);
         let mut swap = Swap::default();
+        let here = Point::default();
         // 入れ替わっていなければ、いつでも受ける
-        assert!(swap.accepts_at(at(0)));
+        assert!(swap.accepts_at(at(0), here));
         swap.mark_at(at(0));
-        assert!(!swap.accepts_at(at(120)));
+        assert!(!swap.accepts_at(at(120), here));
         // 連打は、止まるまで受けない（0.06秒おきに10回）
         for turn in 1..=10 {
-            assert!(!swap.accepts_at(at(120 + turn * 60)));
+            assert!(!swap.accepts_at(at(120 + turn * 60), here));
         }
         // 最後の押しから0.4秒を過ぎたら、1回で効く。そのあとの押しも
-        assert!(swap.accepts_at(at(720 + 401)));
-        assert!(swap.accepts_at(at(720 + 402)));
+        assert!(swap.accepts_at(at(720 + 401), here));
+        assert!(swap.accepts_at(at(720 + 402), here));
     }
 
     #[test]
     fn a_press_after_the_wait_is_accepted() {
         let start = Instant::now();
-        let mut swap = Swap::default();
+        let (mut swap, here) = (Swap::default(), Point::default());
         swap.mark_at(start);
-        assert!(!swap.accepts_at(start + Duration::from_millis(399)));
+        assert!(!swap.accepts_at(start + Duration::from_millis(399), here));
         swap.mark_at(start);
-        assert!(swap.accepts_at(start + Duration::from_millis(400)));
+        assert!(swap.accepts_at(start + Duration::from_millis(400), here));
+    }
+
+    #[test]
+    fn a_quick_press_is_ignored_only_where_the_text_was_pressed() {
+        let start = Instant::now();
+        let at = |ms: u64| start + Duration::from_millis(ms);
+        let (mut swap, pressed) = (Swap::default(), point(px(200.), px(136.)));
+        swap.mark_near(start, pressed);
+        // 指の少しのずれは、同じ所
+        assert!(!swap.accepts_at(at(100), pressed + point(px(10.), px(-12.))));
+        assert!(!swap.accepts_at(at(300), pressed));
+        // 離れたボタンは、すぐ押しても効く
+        assert!(swap.accepts_at(at(350), pressed + point(px(0.), px(40.))));
+        swap.mark_near(start, pressed);
+        assert!(swap.accepts_at(at(400), pressed));
     }
 
     #[test]

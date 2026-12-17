@@ -300,7 +300,8 @@ impl Render for EditorView {
                 // 勢いで送られている間、この面の外に置いた指は、止めずにふつうの指として扱う（#189）
                 window.insert_fling_hitbox(&area);
                 view.update(cx, |view, cx| {
-                    let moved = view.fit(bounds, narrow) && view.shows_tools();
+                    let moved = view.fit(bounds, narrow)
+                        && (view.shows_tools() || view.tools.copied.is_some());
                     if moved || view.bar_is_stale() {
                         // 道具の帯とスクロールバーは、前の面で置いてある
                         cx.on_next_frame(window, |_, _, cx| cx.notify());

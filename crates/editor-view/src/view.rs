@@ -12,7 +12,7 @@ use crate::{
     bar::Bar,
     geometry::{Follow, Page, Split, follow},
     menu::Menu,
-    tools::Tools,
+    tools::{Copied, Tools},
     words,
 };
 
@@ -798,9 +798,15 @@ impl EditorView {
     }
 
     pub(crate) fn copy(&mut self, cx: &mut Context<Self>) {
-        if let Some(text) = self.selected_text() {
-            Self::write_clipboard(text, cx).detach();
+        if let Some(written) = self.write_selection(cx) {
+            written.detach();
         }
+    }
+
+    /// 選んだ文を写し、写せたかを返す。選んでいなければ `None`。
+    pub(crate) fn write_selection(&mut self, cx: &mut Context<Self>) -> Option<Task<bool>> {
+        let text = self.selected_text()?;
+        Some(Self::write_clipboard(text, cx))
     }
 
     /// コピーできたと分かってから消す。できなかったり、待つ間に選択や本文が変わったりしたら消さない。
@@ -863,6 +869,10 @@ impl EditorView {
         window.focus(&self.focus, cx);
         self.land();
         self.finger = window.last_input_was_touch();
+        self.tools.swap.mark_near(Instant::now(), event.position);
+        if event.click_count == 1 && self.show_tools_again(event.position, cx) {
+            return;
+        }
         // 指で、カーソルのある所をもう一度軽く押したら、貼り付けなどの帯を出す。出ていれば消す。
         // 空の作品ではどこを押してもカーソルの所になるので、消さないと、押しても帯が残り続ける
         let again = self.finger
@@ -1424,6 +1434,8 @@ impl EditorView {
         place("bar", self.probe.bar.map(|bar| bar.center()));
         place("menu", self.menu.as_ref().map(|menu| menu.at));
         set("toolCount", self.tools.buttons.len() as f64);
+        let copied = matches!(self.tools.copied, Some(Copied::Shown { .. }));
+        set("copied", copied.into());
         if let Some(size) = self.tools.size {
             set("toolsW", f32::from(size.width).into());
             set("toolsH", f32::from(size.height).into());
