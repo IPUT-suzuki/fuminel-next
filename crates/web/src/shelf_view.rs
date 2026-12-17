@@ -828,10 +828,13 @@ impl Render for ShelfView {
                 .child(measured(self.list_bounds.clone()))
                 .into_any_element()
         };
+        let focus = self.keep_focus(window, cx);
         let overlays = self.render_ops(window, cx);
         div()
             .relative()
             .size_full()
+            .track_focus(&focus)
+            .on_key_down(cx.listener(|view, event, _, cx| view.on_key(event, cx)))
             .flex()
             .flex_col()
             .bg(ground)

@@ -7,13 +7,13 @@ use std::{cell::Cell, cell::RefCell, collections::HashMap, rc::Rc, time::Duratio
 
 use app::{Access, Erase, Row};
 use gpui::{
-    AnyElement, App, AppContext as _, AsyncApp, Bounds, Context, Div, Entity,
-    InteractiveElement as _, IntoElement, MouseButton, ParentElement as _, Pixels, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
+    AnyElement, App, AppContext as _, AsyncApp, Bounds, Context, Div, Entity, FocusHandle,
+    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
     prelude::FluentBuilder as _, px, relative,
 };
 use js_sys::{Array, Date, Object, Reflect};
-use ui::{Icon, InputEvent, InputState};
+use ui::{InputEvent, InputState};
 use wasm_bindgen::JsValue;
 
 use crate::{book::Book, shelf_view::ShelfView};
@@ -50,6 +50,7 @@ pub struct Ops {
     /// 題名を変えるために開いている作品
     renaming: Option<Book>,
     spots: Spots,
+    focus: Option<FocusHandle>,
 }
 
 /// 描いた場所を `cell` に書く、見えない要素。
@@ -123,13 +124,31 @@ pub fn more_button(
         .hover(move |style| style.bg(colors.hover))
         .on_click(move |_, _, cx| {
             let _ = view.update(cx, |view, cx| {
+                view.ops.toast = None;
                 view.ops.menu = Some(name.clone());
                 cx.notify();
             });
         })
-        .child(Icon::More.shown(colors.text, if narrow { 18. } else { 20. }, cx))
+        .child(dots(colors.text, cx))
         .child(measured(cell))
         .into_any_element()
+}
+
+/// 「…」の3つの点。線の細い見た目でも読めるよう、図形ではなく塗った点で描く。文言と同じ濃さ。
+fn dots(color: gpui::Hsla, cx: &App) -> Div {
+    let square = ui::book_kind(cx) == ui::Kind::Dot;
+    let dot = move || {
+        div()
+            .size(px(4.))
+            .bg(color)
+            .when(!square, |this| this.rounded_full())
+    };
+    div()
+        .flex()
+        .gap(px(3.))
+        .child(dot())
+        .child(dot())
+        .child(dot())
 }
 
 /// 押したときに、押しを後ろに渡さない。
@@ -161,6 +180,7 @@ impl ShelfView {
     /// 帯の「ゴミ箱」から呼ぶ。
     pub fn open_trash(&mut self, cx: &mut Context<Self>) {
         self.ops.menu = None;
+        self.ops.toast = None;
         self.ops.trash = true;
         cx.notify();
     }
@@ -202,6 +222,61 @@ impl ShelfView {
             self.say(text, cx);
         }
         cx.notify();
+    }
+
+    /// Esc。いちばん上の窓を1つだけ閉じる。閉じたら真。
+    fn close_top(&mut self, cx: &mut Context<Self>) -> bool {
+        let composing = self
+            .ops
+            .rename
+            .as_ref()
+            .is_some_and(|rename| rename.input.read(cx).is_composing());
+        if composing {
+            return false;
+        }
+        let ops = &mut self.ops;
+        let closed = if ops.confirm.is_some() {
+            ops.confirm = None;
+            true
+        } else if ops.rename.is_some() {
+            ops.rename = None;
+            true
+        } else if ops.menu.is_some() {
+            ops.menu = None;
+            true
+        } else if ops.trash {
+            ops.trash = false;
+            true
+        } else {
+            false
+        };
+        if closed {
+            cx.notify();
+        }
+        closed
+    }
+
+    /// 窓が出ている間、窓の中に焦点を置いておく（Esc を受けるため）。題名の欄が焦点を持つ間は、そのまま。
+    pub fn keep_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) -> FocusHandle {
+        let handle = self
+            .ops
+            .focus
+            .get_or_insert_with(|| cx.focus_handle())
+            .clone();
+        if self.ops.open_window()
+            && self.ops.rename.is_none()
+            && !handle.contains_focused(window, cx)
+        {
+            window.focus(&handle, cx);
+        }
+        handle
+    }
+
+    /// Esc の押し。
+    pub fn on_key(&mut self, event: &KeyDownEvent, cx: &mut Context<Self>) {
+        if event.keystroke.key == "escape" && self.close_top(cx) {
+            cx.stop_propagation();
+        }
     }
 
     fn now() -> u64 {
@@ -350,7 +425,7 @@ impl ShelfView {
     /// 重ねるもの全部。
     pub fn render_ops(&mut self, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut layers = Vec::new();
-        if self.ops.trash {
+        if self.ops.trash && self.ops.confirm.is_none() {
             layers.push(self.render_trash(window, cx));
         }
         if let Some(name) = self.ops.menu.clone() {
@@ -637,6 +712,7 @@ impl ShelfView {
             .on_click(cx.listener({
                 let (name, title) = (name.clone(), title.clone());
                 move |view, _, _, cx| {
+                    view.ops.toast = None;
                     view.ops.confirm = Some((name.clone(), title.clone()));
                     cx.notify();
                 }

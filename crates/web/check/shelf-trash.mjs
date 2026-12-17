@@ -130,5 +130,39 @@ export const checkShelfTrash = async ({ check, server }) => {
       assert.equal((await first.probe()).mode, 'Writable')
       assert.deepEqual([...first.errors, ...second.errors], [])
     }, options)
+
+    await desktopOnly(`本棚：${env.name}：Esc で、いちばん上の窓だけが閉じ、古い知らせは窓と並ばない（確かめる窓の下のゴミ箱の窓は隠れる）`, async ({ context }) => {
+      const screen = await shelfOf(context)
+      const before = await fill(screen, 4)
+      const target = before.books[1].name
+      const esc = () => screen.page.keyboard.press('Escape')
+      // 作品の操作
+      await openMenu(screen, target)
+      await esc()
+      await screen.until((now) => !now.menu)
+      // ゴミ箱に入れた知らせは、ゴミ箱を開くと消える
+      await openMenu(screen, target)
+      await press(screen, 'ops:trash')
+      await screen.until((now) => now.toast)
+      await openTrash(screen)
+      assert.ok(!(await screen.until((now) => now.trashOpen && !now.toast)).toast, '古い知らせが窓と並んでいる')
+      // 確かめる窓：下のゴミ箱の窓は隠れ、Esc で確かめる窓だけが閉じる
+      await press(screen, `erase:${target}`)
+      const confirming = await screen.until((now) => now.confirm && !now.spots[`erase:${target}`])
+      assert.ok(confirming.trashOpen)
+      await esc()
+      const back = await screen.until((now) => !now.confirm && now.spots[`erase:${target}`])
+      assert.ok(back.trashOpen, 'Esc で下のゴミ箱の窓まで閉じた')
+      assert.equal(back.trashRows.length, 1, 'Esc で作品が消えた')
+      await esc()
+      await screen.until((now) => !now.trashOpen)
+      // 題名を変える窓
+      await openMenu(screen, before.books[0].name)
+      await press(screen, 'ops:rename')
+      await screen.until((now) => now.renameOpen)
+      await esc()
+      await screen.until((now) => !now.renameOpen)
+      assert.deepEqual(screen.errors, [])
+    }, options)
   }
 }
