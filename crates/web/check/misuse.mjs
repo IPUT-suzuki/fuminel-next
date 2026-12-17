@@ -954,6 +954,14 @@ export const checkMisuse = async ({ check, server }) => {
       await pressBody(screen)
       await tools(screen)
     }, env.options)
+    for (let turn = 2; turn <= (env.phone ? 1 : 40); turn++) {
+    await check(`変な操作：本文を続けて押す、選んだ文の道具の連打、ずらして離す、閉じる途中に押す・${env.name}・${turn}回目`, async ({ open }) => {
+      const screen = await open(init())
+      await prepare(screen)
+      await pressBody(screen)
+      await tools(screen)
+    }, env.options)
+    }
 
     await check(`変な操作：ルビの読みに、空・空白だけ・とても長い文・絵文字・制御文字を入れて付ける・${env.name}`, async ({ open }) => {
       const screen = await open(init())
