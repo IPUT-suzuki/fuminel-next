@@ -276,13 +276,13 @@ export class Screen {
    */
   async quiet(span = 500, timeout = 20000 * slack) {
     const end = Date.now() + timeout
-    // 描いた回数は増えるだけなので、描き終わりを待たずに読む（止まったかは、`span` のあいだ増えないことで見る）
-    let now = await this.#read()
+    // 読むたびに描き終わりを待つ。待たずに読むと、操作の効きが遅れて描かれる混んだ機械で、描く前の回数を見て早く止まったと見なす
+    let now = await this.probe()
     let since = Date.now()
     while (Date.now() - since < span) {
       if (Date.now() > end) throw new Error(`${timeout}ミリ秒たっても描くのが止まらない：${JSON.stringify(now)}`)
       await new Promise((done) => setTimeout(done, 20))
-      const next = await this.#read()
+      const next = await this.probe()
       if (next.paints !== now.paints) since = Date.now()
       now = next
     }
