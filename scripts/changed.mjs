@@ -4,6 +4,7 @@
 // `code`    文書のほかに変わったものがあれば true
 // `browser` 回すブラウザの試験。無ければ空
 // `shards`  ブラウザの試験を分ける台の番号。試験が増えたら、台数も増える
+// `safari_shards`  本物の Safari（macOS）の台の番号。Safari は1台に1つの session しか持てず、1件が遅いので、台数で分ける
 import { execFileSync } from 'node:child_process'
 import { readdirSync, readFileSync } from 'node:fs'
 
@@ -48,3 +49,7 @@ const count = browser
   .reduce((sum, file) => sum + (readFileSync(file, 'utf8').match(/^\s*await check(Speed)?\(/gm)?.length ?? 0), 0)
 const shards = Math.min(MOST_SHARDS, Math.max(1, Math.ceil(count / PER_SHARD)))
 console.log(`shards=${JSON.stringify(Array.from({ length: shards }, (_, i) => i + 1))}`)
+/** macOS のランナーは、同時に動かせるのが5台まで（リポジトリが公開の間）。ほかの PR と分け合う。 */
+const MOST_SAFARI_SHARDS = 4
+const safari = Math.min(MOST_SAFARI_SHARDS, Math.max(1, Math.ceil(count / 60)))
+console.log(`safari_shards=${JSON.stringify(Array.from({ length: safari }, (_, i) => i + 1))}`)

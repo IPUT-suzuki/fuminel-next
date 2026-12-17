@@ -2,7 +2,7 @@
 // 使い方：../build.sh && pnpm install && pnpm run check [試験の名前の一部]
 import assert from 'node:assert/strict'
 import * as suite from '../../../scripts/browser/suite.mjs'
-import { borrow, channel, fakeKeyboard, faulty, keyboard, killable, launchScaled, Screen, serve, tell, TITLE_AT } from './browser.mjs'
+import { borrow, channel, fakeKeyboard, faulty, healthy, keyboard, killable, launchScaled, Screen, serve, tell, TITLE_AT } from './browser.mjs'
 import { checkFingerTools } from './finger-tools.mjs'
 import { checkFling } from './fling.mjs'
 import { checkFonts } from './fonts.mjs'
@@ -1453,7 +1453,7 @@ await check('保存した文章が壊れていたら、新しい作品として�
   await reopens(broken, () => broken.press('Tab', 'Enter'))
   assert.equal((await broken.probe()).dialog, '文章を読めませんでした')
   await broken.page.close()
-  await context.unroute('**/worker.js')
+  await healthy(context)
   assert.equal(await (await open()).text(), '大事な文')
 })
 

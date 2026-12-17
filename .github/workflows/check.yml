@@ -23,6 +23,7 @@ jobs:
       code: ${{ steps.changes.outputs.code }}
       browser: ${{ steps.changes.outputs.browser }}
       shards: ${{ steps.changes.outputs.shards }}
+      safari_shards: ${{ steps.changes.outputs.safari_shards }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -130,6 +131,49 @@ jobs:
           npm install --global pnpm@12.26.0
           # CHECK_ENV を付けないので、Chromium（パソコンとスマホのまね）で回す
           ./scripts/browser/run.sh --test --shard=${{ matrix.shard }}/${{ strategy.job-total }} ${{ needs.changes.outputs.browser }}
+
+  # 本物の Safari（macOS の safaridriver）。1台に1つの session しか持てないので、台数で分け、1台の中では1件ずつ動かす（#248）。
+  # 試験の環境は最新の版で回す。使った macOS と Safari の版は、仕事の要約に出る。
+  safari:
+    needs: [changes, web]
+    if: github.event_name == 'pull_request' && needs.changes.outputs.browser != ''
+    runs-on: macos-latest
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        shard: ${{ fromJSON(needs.changes.outputs.safari_shards) }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: built
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: 24
+      - name: 道具を入れ、Safari を自動で動かせるようにする
+        run: |
+          tar -xf built.tar
+          npm install --global pnpm@12.26.0
+          sudo safaridriver --enable
+          # https でも localhost でもないアドレス（Chromium の --host-resolver-rules の代わり）
+          echo '127.0.0.1 insecure.test' | sudo tee -a /etc/hosts
+          # 前の仕事が残した Safari と safaridriver があれば片付ける（同時に1つの session しか持てない）
+          pkill -x Safari || true
+          pkill -x safaridriver || true
+      - name: Safari の調べもの（試験の道具が頼りにすること）
+        # 落としても、試験は動かす。結果は仕事の要約に出る
+        continue-on-error: true
+        run: node scripts/browser/env/diag-safari.mjs
+        if: matrix.shard == 1
+      - run: CHECK_ENV=safari ./scripts/browser/run.sh --test --shard=${{ matrix.shard }}/${{ strategy.job-total }} ${{ needs.changes.outputs.browser }}
+      - name: Safari を片付ける
+        if: always()
+        run: |
+          pkill -x Safari || true
+          pkill -x safaridriver || true
 
   # 必須の試験は、この check だけ。要らない仕事は飛ばしてよいが、落ちたものや止めたものがあれば通さない
   check:

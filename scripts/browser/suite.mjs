@@ -1,4 +1,5 @@
 // ブラウザの試験を1件ずつ動かし、結果を集める。crates/web/check と crates/platform-web/check が使う。
+import { execFileSync } from 'node:child_process'
 import { appendFileSync, readFileSync } from 'node:fs'
 import { env, missing } from './env/index.mjs'
 
@@ -39,6 +40,7 @@ export const onFinish = (hook) => hooks.push(hook)
 
 const os = () => {
   try {
+    if (process.platform === 'darwin') return `macOS ${execFileSync('sw_vers', ['-productVersion'], { encoding: 'utf8' }).trim()}`
     return readFileSync('/etc/os-release', 'utf8').match(/^PRETTY_NAME="?([^"\n]+)/m)?.[1]
   } catch {
     return undefined

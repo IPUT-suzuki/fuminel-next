@@ -84,10 +84,12 @@ export const can = (need, name = env.name) => {
 /** 環境 `name` が持たない機能のうち、`needs` にあるものの理由。すべて持っていれば空。 */
 export const missing = (needs = [], name = env.name) => [...new Set(needs.filter((need) => !can(need, name)).map((need) => OUT[need][name]))]
 
-/** 環境ごとの実装を取る。Playwright は試験の側の node_modules にあるので、`playwright` を渡してもらう。 */
-export const backend = async (playwright, name = env.name) => {
-  if (name !== 'chromium') {
-    throw new Error(`環境 ${name} の実装はまだ無い（android は #247、safari は #248、iphone・ipad は #249）`)
-  }
-  return (await import('./chromium.mjs')).chromium(playwright)
+/**
+ * 環境ごとの実装を取る。Playwright は試験の側の node_modules にあるので、`playwright` を渡してもらう。
+ * `scripts` は、開く前の台本の置き場（`register(本文)` が番号を返し、`get(番号)` が本文を返す）。WebDriver の環境が使う。
+ */
+export const backend = async (playwright, name = env.name, scripts = { register: () => { throw new Error('台本を差し込めない') }, get: () => undefined }) => {
+  if (name === 'chromium') return (await import('./chromium.mjs')).chromium(playwright)
+  if (name === 'safari') return (await import('./safari.mjs')).safari({ scripts })
+  throw new Error(`環境 ${name} の実装はまだ無い（android は #247、iphone・ipad は #249）`)
 }
