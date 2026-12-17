@@ -393,6 +393,11 @@ pub fn apply(kind: Kind, tuning: &Tuning, dark: bool) -> Look {
 }
 
 impl Look {
+    /// この見た目を、画面で使っているか。全体の見た目か、部品ごとの差し替えのどれかがそうなら真。
+    pub fn uses(&self, kind: Kind) -> bool {
+        self.kind == kind || self.tuning.parts.contains(&Some(kind))
+    }
+
     /// この部品を描く見た目。
     pub fn skin(&self, part: Part) -> Skin<'_> {
         let own = self.tuning.parts[part.index()];
@@ -442,6 +447,16 @@ mod tests {
         Some(0x7a4bff),
         Some(0x3a3f47),
     ];
+
+    #[test]
+    fn uses_the_main_look_and_the_looks_of_parts() {
+        let mut tuning = Tuning::default();
+        tuning.parts[0] = Some(Kind::Machine);
+        let look = apply(Kind::Cursor, &tuning, false);
+        assert!(look.uses(Kind::Cursor));
+        assert!(look.uses(Kind::Machine));
+        assert!(!look.uses(Kind::Dot));
+    }
 
     #[test]
     fn every_pair_of_text_and_ground_is_readable() {

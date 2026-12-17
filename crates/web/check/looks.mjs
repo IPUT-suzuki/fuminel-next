@@ -55,13 +55,14 @@ const pickLook = async (page, index) => {
 /**
  * 描き直しが止まるまで待つ。決まった時間は待たない。次の3つが揃ったら止まったと見なす。
  * - 書体など、返していない頼みが無い（届くと描き直す）
+ * - ページの中で読んでいる見た目の書体が無い（返したあと、読み終えて登録するまでに時間がかかり、届くと描き直す）
  * - 時間を置いて起きること（`setTimeout`）が残っていない
  * - 描いた回数が、`quiet` コマ続けて増えない。動きの途中は1コマごとに描いて増え続けるので、着くまで待つことになる。
- *   遅い機械（`SLOW=4`）では、描く側が2、3コマおきになるので、2コマでは足りない。6コマにする（コマの数なので、遅い機械ではそのぶん長くなる）
  */
-const calm = async (page, server, quiet = 6) => {
+const calm = async (page, server, quiet = 2) => {
   // 書体が届くと描き直す。届くのを待ってから、描くのが止まるのを見る
   await eventually(() => server.open, (count) => count === 0, '頼んだものがまだ届かない（返していない頼みの数）')
+  await eventually(() => page.evaluate(() => window.fuminel.look_fonts_loading()), (count) => count === 0, '見た目の書体を、まだ読んでいる（読んでいる数）')
   // 時間を置いて描き直す続き（動きの待ち、読み直しの待ち）が残っているうちは、止まったと見なさない
   await eventually(() => page.evaluate(() => window.timers()), (count) => count === 0, '時間を置いて起きることが、まだ残っている（頼んだ時間の数）')
   return page.evaluate(
@@ -116,6 +117,9 @@ export const checkLooks = async ({ check, server }) => {
     const before = await frames(page)
     await calm(page, server, 30)
     assert.equal((await frames(page)) - before, 0, '止まったあとにも描いた')
+    // 見た目の書体を、重ねてサーバーへ頼まない（2度目からは端末の保存から出る）
+    const asked = server.fonts().filter((name) => /^fonts\/(machine|morph|dot)-/.test(name))
+    assert.deepEqual(asked, [...new Set(asked)], `見た目の書体を重ねて頼んだ：${asked}`)
     assert.deepEqual(errors, [])
   }, PC)
   await check('見た目の部品：「動きを減らす」では、見た目を替えても動かず、すぐ着く。減らさないときは、動いて着く', async ({ context }) => {

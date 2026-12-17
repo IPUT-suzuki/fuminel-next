@@ -109,6 +109,12 @@ pub fn parts_paints() -> u32 {
     parts::paints()
 }
 
+/// ページの中で読んでいる見た目の書体の数。試験で使う。
+#[wasm_bindgen]
+pub fn look_fonts_loading() -> u32 {
+    looks::loading()
+}
+
 /// 動きの目標が替わった回数。「動いて着く」と「すぐ着く」を、空白でつないで返す。試験で使う。
 /// 描く速さに関わらず、「動きを減らす」ときは「動いて着く」が増えない。
 #[wasm_bindgen]
