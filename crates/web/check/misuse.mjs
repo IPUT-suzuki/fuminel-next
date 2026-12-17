@@ -212,6 +212,14 @@ const copied = async (clipboard, expected, message) => {
   while ((await clipboard()) !== expected && Date.now() < end) await wait(50)
   assert.equal(await clipboard(), expected, message)
 }
+/**
+ * 画面の時計で `ms` ミリ秒待つ。画面が止まっていた間に溜まった押しも、先に処理される。
+ * 試験側の時計で待つと、画面が止まった間に、前の押しと次の押しが続けて届き、連打に数えられる。
+ */
+export const quiet = async (screen, ms) => {
+  await screen.page.evaluate((ms) => new Promise((done) => setTimeout(done, ms)), ms)
+  await screen.settle()
+}
 export const calm = async (screen) => {
   await wait(150)
   await screen.settle()
@@ -869,7 +877,7 @@ export const checkMisuse = async ({ check, server }) => {
       await calm(screen)
       assert.equal(await chosen(), '吾輩', '2回押して、単語が選ばれない')
       await tap(...BLANK)
-      await wait(600)
+      await quiet(screen, 600)
       for (let i = 0; i < 3; i++) {
         await tap(bandX, bandY)
         await wait(120)
@@ -878,7 +886,7 @@ export const checkMisuse = async ({ check, server }) => {
       assert.equal(await chosen(), SAMPLE.split('\n')[0], '3回押して、段落が選ばれない')
       // なぞって選ぶ（パソコンはドラッグ、スマホは長押ししてから、そのままなぞる）。本文は変わらない
       await tap(...BLANK)
-      await wait(600)
+      await quiet(screen, 600)
       const along = env.vertical ? [0, 1] : [1, 0]
       if (env.phone) {
         const touch = touching(screen)
@@ -895,7 +903,7 @@ export const checkMisuse = async ({ check, server }) => {
       assert.equal(await screen.text(), SAMPLE)
       // 10回押しても、本文は変わらず、選んだ所は本文の中にある
       await tap(...BLANK)
-      await wait(600)
+      await quiet(screen, 600)
       await mash([bandX, bandY], 10)
       await calm(screen)
       const now = await screen.probe()
@@ -1299,10 +1307,13 @@ export const checkMisuse = async ({ check, server }) => {
           assert.deepEqual([now.menuX, now.menuY], at, `選んだ文のメニューのあと、${at}を右クリック ${first}`)
         }
         await screen.press('Escape')
+        await calm(screen)
+        assert.equal((await screen.probe()).menuX, undefined, '閉じたはずのメニューが残った')
         // 「貼り付け」を10回押しても、貼るのは1回
         await screen.page.evaluate(() => navigator.clipboard.writeText('貼る字'))
         await right(...MIDDLE)
         await calm(screen)
+        assert.equal((await screen.probe()).start, (await screen.probe()).end, '字の無い所の右クリックで、選びが残った')
         await mash(await spot(2), 10)
         await calm(screen)
         await wait(150)
