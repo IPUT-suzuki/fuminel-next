@@ -180,6 +180,39 @@ impl Travel {
     }
 }
 
+/// 切り替えた直後の、連打の続きの押しを断る決まり。
+///
+/// gpui の Web の層は、押しの数え（`click_count`）をウィンドウに1つだけ持つ。本棚の行を続けて押すと、1回目で
+/// 作品が開き、残りの押しは、開いたばかりの本文への2回目・3回目の押しとして届く。本文は2回目で単語を、3回目で
+/// 段落を選ぶので、次に打った字が選択を置き換え、書いた原稿が消える（#319）。
+///
+/// 場所を替えたら [`Carry::moved`] を呼ぶ。あとは、数え直した押し（`click_count == 1`）が来るまで、連打の続き
+/// （`click_count > 1`）を [`Carry::accepts`] が断る。間を空けて押し直した押しは、ふつうに効く。
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Carry {
+    /// 場所を替えてから、数え直した押しがまだ来ていない
+    waiting: bool,
+}
+
+impl Carry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// 場所を替えた。
+    pub fn moved(&mut self) {
+        self.waiting = true;
+    }
+
+    /// この押し始めを、画面に届けてよいか。
+    pub fn accepts(&mut self, click_count: usize) -> bool {
+        if click_count <= 1 {
+            self.waiting = false;
+        }
+        !self.waiting
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -504,5 +537,38 @@ mod tests {
         travel.go(None, true);
         travel.release(true, true);
         assert!(!travel.should_reload(true), "作品を開いたら、頼みは消える");
+    }
+
+    // --- 切り替えた直後の連打 ---
+
+    #[test]
+    fn carry_accepts_any_press_before_moving() {
+        let mut carry = Carry::new();
+        for count in [1, 2, 3, 10] {
+            assert!(carry.accepts(count), "{count}回目");
+        }
+    }
+
+    #[test]
+    fn carry_refuses_the_rest_of_a_mash_after_moving_then_accepts_a_fresh_press() {
+        let mut carry = Carry::new();
+        carry.moved();
+        for count in [2, 3, 10] {
+            assert!(!carry.accepts(count), "{count}回目の続きは断る");
+        }
+        assert!(carry.accepts(1), "数え直した押しは受ける");
+        assert!(carry.accepts(2), "間を空けて押し直したあとの2回押しは効く");
+        assert!(carry.accepts(3));
+    }
+
+    #[test]
+    fn carry_keeps_refusing_after_moving_twice_until_a_fresh_press() {
+        let mut carry = Carry::new();
+        carry.moved();
+        assert!(!carry.accepts(2));
+        carry.moved();
+        assert!(!carry.accepts(3));
+        assert!(carry.accepts(1));
+        assert!(carry.accepts(2));
     }
 }
