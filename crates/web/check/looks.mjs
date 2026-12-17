@@ -91,22 +91,25 @@ export const checkLooks = async ({ check, server }) => {
     assert.deepEqual(errors, [])
   }, PC)
   await check('見た目の部品：「動きを減らす」では、見た目を替えても途中の形を描かない', async ({ context }) => {
+    const seen = []
     const count = async (reduced) => {
       const { page } = await openParts(context, ['machine', 'light', null])
       if (reduced) await page.emulateMedia({ reducedMotion: 'reduce' })
       await ready(page, server)
       await calm(page)
       const before = await frames(page)
+      const first = await state(page)
       await pickLook(page, 2)
       await wait(900 * slack)
       const used = (await frames(page)) - before
+      seen.push(`${reduced ? '減らす' : '減らさない'}：${first} → ${await state(page)}`)
       await page.close()
       return used
     }
     const moving = await count(false)
     const still = await count(true)
-    assert.ok(still <= 6, `動きを減らしても ${still} コマ描いた`)
-    assert.ok(moving > still, `動きを減らしても、減らさないとき（${moving}コマ）と変わらない（${still}コマ）`)
+    assert.ok(still <= 6, `動きを減らしても ${still} コマ描いた（${seen.join('、')}）`)
+    assert.ok(moving > still, `動きを減らしても、減らさないとき（${moving}コマ）と変わらない（${still}コマ）（${seen.join('、')}）`)
   }, PC)
   await check('見た目の部品：書体が届かないときも文言が読め、届いたら替わる', async ({ context }) => {
     server.answer = (name) => (name.startsWith('fonts/') && /^fonts\/(dot|machine)-/.test(name) ? 503 : undefined)

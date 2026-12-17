@@ -267,11 +267,15 @@ await check('書いていたタブが閉じたら、残りのタブが引き継�
 // 止める処理は次の周回で始め、始める用意ができたところで返す（`end` が、止め終わるときに済む）。
 // WebDriver は1つの session で同時に1つの命令しか動かせないので、止めている間も、ほかのタブへの命令が通るようにする
 const freeze = async (page, ms) => {
+  // 別の窓のページでは、setTimeout が遅らされて止まらないことがあるので、遅らされない MessageChannel で始める
   await page.evaluate((ms) => {
-    setTimeout(() => {
+    const { port1, port2 } = new MessageChannel()
+    port1.onmessage = () => {
+      port1.close()
       const start = performance.now()
       while (performance.now() - start < ms);
-    }, 0)
+    }
+    port2.postMessage(0)
   }, ms)
   return { end: new Promise((done) => setTimeout(done, ms)) }
 }
@@ -490,14 +494,18 @@ await check('壊れたファイルは、上書きせずに知らせる', async (
         const root = await navigator.storage.getDirectory()
         const directory = await (await root.getDirectoryHandle('works')).getDirectoryHandle(work)
         const sizes = []
+        let stage = ''
         for (let tries = 0; ; tries++) {
           try {
             sizes.length = 0
             for (const name of ['a', 'b']) {
+              stage = `${name} を開く`
               const file = await directory.getFileHandle(name)
+              stage = `${name} の大きさ`
               const { size } = await file.getFile()
               sizes.push(size)
               if (!size || byte === undefined) continue
+              stage = `${name} に書く`
               if (file.createWritable) {
                 const stream = await file.createWritable({ keepExistingData: true })
                 await stream.write({ type: 'write', position: 5, data: new Uint8Array([byte]) })
@@ -529,7 +537,8 @@ await check('壊れたファイルは、上書きせずに知らせる', async (
             return sizes
           } catch (error) {
             // 前の裏の処理が置き場を放すまで待つ（Safari は、ページを離れたあと、放すのが少し遅れる）
-            if (tries >= 50 || !['InvalidStateError', 'NoModificationAllowedError'].includes(error.name)) throw error
+            if (tries >= 50 || !['InvalidStateError', 'NoModificationAllowedError'].includes(error.name))
+              throw new Error(`${error.name}：${error.message}（${stage}、${tries}回目）`)
             await new Promise((done) => setTimeout(done, 100))
           }
         }

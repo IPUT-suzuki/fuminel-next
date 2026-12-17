@@ -971,16 +971,19 @@ await check('編集を頼んだタブがすぐ閉じても、その間に打っ�
     const second = await open()
     await second.page.mouse.click(820, 72)
     const closing = second.page.close()
+    const trail = []
     for (let i = 0; i < 25; i++) {
       await first.page.keyboard.type('a')
       if (i === 12) await first.press('Enter')
-      modes.add(JSON.parse(await first.page.evaluate(() => window.fuminel.probe())).mode)
+      const now = JSON.parse(await first.page.evaluate(() => window.fuminel.probe()))
+      modes.add(now.mode)
+      trail.push(now.mode[0])
     }
     await closing
     await first.until((now) => now.mode === 'Writable')
     text = `${'a'.repeat(13)}\n${'a'.repeat(12)}${text}`
     const where = await first.page.evaluate(() => ({ focus: document.hasFocus(), active: document.activeElement?.tagName, visible: document.visibilityState }))
-    assert.equal(await first.text(), text, `${round + 1}回目：${JSON.stringify({ ...where, modes: [...modes] })}`)
+    assert.equal(await first.text(), text, `${round + 1}回目：${JSON.stringify({ ...where, modes: [...modes], trail: trail.join('') })}`)
     await first.press('Control+Home')
   }
   assert.deepEqual(first.errors, [])

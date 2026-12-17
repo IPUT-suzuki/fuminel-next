@@ -211,6 +211,55 @@ try {
     say('窓を閉じる直前に Worker へ送った頼みと、ページを離れる処理', `失敗：${error.message}`)
   }
 
+  // --- 別の窓にいる間、タイマーが動くか。ページを離れたあと、同期の書き口がいつ放されるか ---
+  // 「前のタブが答えなければ」の試験は、別の窓のページを busy loop で止める。タイマーが遅れれば止まらない。
+  // 「壊れたファイル」の試験は、ページを離れたあと、前の Worker が置き場を放すのを待つ
+  try {
+    const start = await driver.session('GET', '/window')
+    const { handle: back } = await driver.session('POST', '/window/new', { type: 'window' })
+    await driver.session('POST', '/window', { handle: back })
+    await driver.session('POST', '/url', { url })
+    await run('window.t0 = Date.now(); window.late = -1; setTimeout(() => { window.late = Date.now() - window.t0 }, 0); return 1')
+    await driver.session('POST', '/window', { handle: start })
+    await wait(2000)
+    await driver.session('POST', '/window', { handle: back })
+    const late = await run('return window.late')
+    say('別の窓にいる間の setTimeout 0 の遅れ（ミリ秒、-1 は2秒たっても動かない）', String(late))
+    await driver.session('POST', '/window', { handle: start })
+    await driver.session('POST', '/window', { handle: back })
+    const hold = `
+      const done = arguments[arguments.length - 1]
+      const source = "onmessage = async () => { const root = await navigator.storage.getDirectory(); const file = await root.getFileHandle('diag-lock', { create: true }); const handle = await file.createSyncAccessHandle(); postMessage('held') }"
+      const worker = new Worker(URL.createObjectURL(new Blob([source])))
+      worker.onmessage = () => done('held')
+      worker.onerror = (event) => done('error ' + event.message)
+      worker.postMessage(1)`
+    say('同期の書き口を持った Worker', await driver.session('POST', '/execute/async', { script: hold, args: [] }))
+    await driver.session('POST', '/url', { url: `${url}?next` })
+    const probe = `
+      const done = arguments[arguments.length - 1]
+      const began = Date.now()
+      const source = "onmessage = async () => { try { const root = await navigator.storage.getDirectory(); const file = await root.getFileHandle('diag-lock'); const handle = await file.createSyncAccessHandle(); handle.close(); postMessage('ok') } catch (error) { postMessage(error.name) } }"
+      const tries = []
+      const attempt = () => {
+        const worker = new Worker(URL.createObjectURL(new Blob([source])))
+        worker.onmessage = (event) => {
+          worker.terminate()
+          tries.push(event.data)
+          if (event.data === 'ok' || Date.now() - began > 20000) done((Date.now() - began) + 'ms ' + tries.slice(-1) + ' 試み' + tries.length + '回 ' + tries[0])
+          else setTimeout(attempt, 100)
+        }
+        worker.postMessage(1)
+      }
+      attempt()`
+    say('ページを離れたあと、同期の書き口を取れるまで', await driver.session('POST', '/execute/async', { script: probe, args: [] }))
+    await driver.session('POST', '/window', { handle: back })
+    await driver.session('DELETE', '/window')
+    await driver.session('POST', '/window', { handle: start })
+  } catch (error) {
+    say('別の窓のタイマーと、同期の書き口の放し方', `失敗：${error.message}`)
+  }
+
   // --- 本物の日本語入力 ---
   // 入力ソース（日本語のローマ字入力）を有効にして選び、System Events で字を打ち、ページが受ける出来事の順を記録する。
   say('入力ソース（初め）', sh('defaults', ['read', 'com.apple.HIToolbox', 'AppleEnabledInputSources']).replace(/\s+/g, ' ').slice(0, 300))

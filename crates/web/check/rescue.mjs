@@ -225,6 +225,7 @@ export const checkRescue = async ({ check, server }) => {
       assert.equal(await screen.text(), `${BODY}${WORD}`)
       await screen.press('Control+End')
       await screen.commit('続き')
+      assert.equal(await screen.text(), `${BODY}${WORD}続き`, '「作品を開く」のあと、打った字が本文に入っていない')
       await screen.saved()
       await screen.page.reload()
       await screen.ready()
