@@ -25,9 +25,20 @@ const SAMPLE = `　吾輩は猫である。名前はまだ無い。
 「え、12月25日!?　それは本当ですか」
 　彼は Rust と gpui で書かれたエディタを、ゆっくりと開いた。「速い……」——そう呟いた。`
 
-/** 試験ごとに、何も保存していないブラウザで開く。`start` に `launch` を渡すと、閉じて開き直せる。 */
-const check = (name, run, options, start = borrow, alone = false) =>
-  suite.check(name, async () => {
+/**
+ * 試験ごとに、何も保存していないブラウザで開く。`start` に `launch` を渡すと、閉じて開き直せる。
+ *
+ * 環境が持たない機能を使う試験は、`options.needs` に書く（scripts/browser/env/index.mjs の `OUT`）。
+ * スマホの画面のまね、拡大率、速さの上限は、渡した値から決める。`needs` は、ブラウザの `options` には渡さない。
+ */
+const check = (name, run, given, start = borrow, alone = false) => {
+  const { needs: written = [], ...rest } = given && typeof given === 'object' ? given : {}
+  const options = given && typeof given === 'object' ? rest : given
+  const needs = [...written]
+  if (options?.hasTouch || options?.isMobile) needs.push('phone')
+  if (start === launchScaled) needs.push('scale')
+  if (alone) needs.push('speed')
+  return suite.check(name, async () => {
     server.reset()
     const browser = await start(options)
     let { context } = browser
@@ -43,7 +54,8 @@ const check = (name, run, options, start = borrow, alone = false) =>
     } finally {
       await browser.close()
     }
-  }, { alone })
+  }, { alone, needs })
+}
 /** 速さの上限を見る試験。ほかの試験と同時に動かさない（suite.mjs）。 */
 const checkSpeed = (name, run, options) => check(name, run, options, borrow, true)
 const wait = (time) => new Promise((done) => setTimeout(done, time))
@@ -1455,8 +1467,7 @@ await check('端末に保存できないブラウザでは、そう知らせる'
 const PHONE = { viewport: { width: 390, height: 720 }, hasTouch: true, isMobile: true }
 /** パソコンの狭い窓。指ではないので、スマホにはならない。 */
 const NARROW = { viewport: PHONE.viewport }
-const touching = (screen) => (type, ...points) =>
-  screen.cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y]) => ({ x, y })) })
+const touching = (screen) => (type, ...points) => screen.touch(type, points)
 /**
  * 指で速くなぞって離す。指の速さは、動きに付いた時刻（`timeStamp`）で決まる。
  * 混んだ機械では動きの間が空き、ゆっくりなぞったことになって勢いが付かないので、

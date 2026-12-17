@@ -327,8 +327,7 @@ export const session = async ({ context, url, device }) => {
   await attach(await open())
 
   // --- 指とマウス ---
-  const touch = (type, ...points) =>
-    env.screen.cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y]) => ({ x, y })) })
+  const touch = (type, ...points) => env.screen.touch(type, points)
   const gesture = async (step) => {
     const { page } = env.screen
     const { at, path = [], ms = 0, second, repeat = 1, gap = 0 } = step

@@ -92,7 +92,7 @@ export const checkVersion = async ({ check, server, SAMPLE }) => {
       assert.ok(after.length > 0 && after.every((name) => versionOf(name) === NEXT), `開き直したあとに前の版を頼んだ：${after}`)
       assert.equal(await screen.page.evaluate((key) => sessionStorage.getItem(key), KEY), NEXT)
       return `最後の index.html のあとに頼んだ ${after.length}個、すべて新しい版`
-    })
+    }, { needs: ['clearCache'] })
   }
 
   await check('配信の版：index.html が読む boot.js の ?v= が、dist/boot.js の SHA-256 の頭16文字と同じ', async () => {
@@ -122,7 +122,7 @@ export const checkVersion = async ({ check, server, SAMPLE }) => {
     assert.ok(after.length > 0 && after.every((name) => versionOf(name) === NEXT), `開き直したあとに前の版を頼んだ：${after}`)
     assert.equal(await screen.page.evaluate((key) => sessionStorage.getItem(key), KEY), NEXT)
     return `旧 ${old}、最後の index.html のあとに頼んだ ${after.length}個、すべて新しい版`
-  })
+  }, { needs: ['clearCache'] })
 
   await check('配信の版：入れ替わっていないのに読めないときは、開き直さずに案内を出す。押して開き直しても、また案内を出す', async ({ context }) => {
     server.answer = (name) => (name.endsWith('/web.js') ? 404 : undefined)
@@ -179,7 +179,7 @@ export const checkVersion = async ({ check, server, SAMPLE }) => {
     const screen = await load(context, { init: denied })
     await told(screen)
     assert.equal(screen.navigations, 1)
-  })
+  }, { needs: ['clearCache'] })
 
   await check('配信の版：同じ版を2度目に開くとき、頼むのは index.html だけ（boot.js も v/ のファイルも頼まない）', async ({ context, open }) => {
     const first = await open()

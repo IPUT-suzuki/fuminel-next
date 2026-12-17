@@ -48,8 +48,7 @@ export const ENVS = [
 /** 道具のボタン1つの高さ。 */
 const bar = (env) => (env.phone ? 40 : 34)
 export const direction = (env) => `localStorage.setItem('fuminel-direction', '${env.vertical ? 'vertical' : 'horizontal'}')`
-export const touching = (screen) => (type, ...points) =>
-  screen.cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y]) => ({ x, y })) })
+export const touching = (screen) => (type, ...points) => screen.touch(type, points)
 
 /** パソコンはマウス、スマホは指で押す。待たずに続けて送れる。 */
 export const hand = (screen, env) => {

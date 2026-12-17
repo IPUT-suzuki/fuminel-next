@@ -1,6 +1,6 @@
 // `?record` で取った記録（crates/web/www/record.js）を、開いた画面に流す（#162）。
 //
-// 指は `touching` と同じ CDP の出来事で、見えている範囲は `fakeKeyboard` の値で、文字は同じ数の「あ」で、記録の時刻の順に流す。
+// 指は `Screen.touch` で、見えている範囲は `fakeKeyboard` の値で、文字は同じ数の「あ」で、記録の時刻の順に流す。
 // 記録に入っているのは、字数だけで、本文の文字は無い。流す画面には、取ったときと同じ本文を入れておく。
 // 画面は、`fakeKeyboard` を入れて開いたもの（`window.keyboard` がある）。
 import { setTimeout as wait } from 'node:timers/promises'
@@ -45,11 +45,11 @@ export const replay = async (screen, record, { speed = 1 } = {}) => {
   // 指の出来事の時刻は、記録の時刻どおりに決めて渡す。混んだ機械で流すのが遅れても、出来事の間は取ったときと同じになる
   let at = Date.now()
   const touch = (type, fingers) =>
-    screen.cdp.send('Input.dispatchTouchEvent', {
+    screen.touch(
       type,
-      touchPoints: [...fingers.values()].map(({ id, x, y }) => ({ id, x, y })),
-      timestamp: at / 1000,
-    })
+      [...fingers.values()].map(({ id, x, y }) => ({ id, x, y })),
+      { timestamp: at / 1000 },
+    )
   const fingers = new Map()
   // Safari の pointerId は、CDP が受ける範囲を超える大きな負の数なので、指ごとに 0 から振り直す
   const numbers = new Map()

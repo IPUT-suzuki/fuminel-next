@@ -23,9 +23,7 @@ const fling = async (screen, [x, y], [tx, ty], steps = 8) => {
   let index = 0
   const sent = []
   const touch = (type, ...points) =>
-    sent.push(
-      screen.cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y]) => ({ x, y })), timestamp: began + (index++ * 10) / 1000 }),
-    )
+    sent.push(screen.touch(type, points, { timestamp: began + (index++ * 10) / 1000 }))
   touch('touchStart', [x, y])
   for (let i = 1; i <= steps; i++) {
     await wait(10)

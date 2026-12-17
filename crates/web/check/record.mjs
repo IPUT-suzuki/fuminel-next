@@ -43,8 +43,7 @@ const init = (vertical) =>
 
 const dump = async (screen) => JSON.parse(await screen.page.evaluate(() => window.fuminelRecord()))
 const names = (record) => new Set(record.events.map(([, name]) => name))
-const touching = (screen) => (type, ...points) =>
-  screen.cdp.send('Input.dispatchTouchEvent', { type, touchPoints: points.map(([x, y]) => ({ x, y })) })
+const touching = (screen) => (type, ...points) => screen.touch(type, points)
 const tap = async (screen, [x, y]) => {
   const touch = touching(screen)
   await Promise.all([touch('touchStart', [x, y]), touch('touchEnd')])
