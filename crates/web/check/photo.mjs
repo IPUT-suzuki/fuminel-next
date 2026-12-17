@@ -237,7 +237,7 @@ for (const [width, height, touch] of [[900, 640, false], [390, 720, true]]) {
     await screen.paste(story)
     await screen.page.mouse.click(touch ? 60 : 90, 24)
     await screen.page.keyboard.press('Control+a')
-    await screen.commit('灯台守の手紙')
+    await screen.commit('灯台守の手紙の続き')
     await screen.press('Enter')
     await screen.until((now) => now.status === '保存済み')
     await screen.settle()

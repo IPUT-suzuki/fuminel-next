@@ -37,7 +37,7 @@ pub use popup::{
 };
 pub use rail::{Rail, rail};
 pub use rows::{Entry, Rows, rows};
-pub use status::{State, status};
+pub use status::{State, lamp, status};
 pub use swatch::swatch;
 pub use switch::switch;
 pub use theme::{

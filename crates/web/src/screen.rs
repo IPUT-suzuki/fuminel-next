@@ -69,6 +69,11 @@ struct Dialog {
     buttons: &'static [Answer],
 }
 
+thread_local! {
+    /// 題名のボタンの位置と大きさ（左・上・幅・高さ）。試験が、押せる大きさかを見る
+    static TITLE_BOUNDS: std::cell::Cell<[f32; 4]> = const { std::cell::Cell::new([0.; 4]) };
+}
+
 /// 直している途中の題名。
 struct TitleField {
     input: Entity<InputState>,
@@ -620,11 +625,27 @@ impl Screen {
         };
         let button = ui::button("title", window, cx)
             .flex_shrink(1.)
-            .min_w_0()
-            // 題名が1字でも、指で押せる幅にする。字は左に寄せたまま
-            .min_w(px(44.))
+            // 題名が短くても、7字ぶんの幅は空ける。帯のほかの部品に押されて、押せない細さにならない
+            .min_w(ui::TITLE * 7. + px(16.))
             .justify_start()
             .px(px(8.));
+        let button = button.child(
+            gpui::canvas(
+                |bounds, _, _| {
+                    TITLE_BOUNDS.set([
+                        f32::from(bounds.origin.x),
+                        f32::from(bounds.origin.y),
+                        f32::from(bounds.size.width),
+                        f32::from(bounds.size.height),
+                    ]);
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full(),
+        );
         ui::hinted(button, "題名を直す", fingers(window))
             .on_click(cx.listener(|screen, _, window, cx| screen.edit_title(window, cx)))
             .child(
@@ -715,6 +736,10 @@ impl Screen {
                             (false, "保存しています") => ui::State::Busy,
                             _ => ui::State::Idle,
                         };
+                        if !wide {
+                            // 狭い画面は、題名に場所をゆずり、札は印だけにする
+                            return this.child(ui::lamp("saved", state, cx));
+                        }
                         // 保存のたびに題名と字数が動かないよう、「保存しています」の幅を空けておく
                         this.child(
                             div()
@@ -962,6 +987,11 @@ impl Screen {
         let field = self.title.as_ref();
         let field = field.map(|field| field.input.read(cx).value().to_string());
         set("titleField", field.into());
+        let [x, y, width, height] = TITLE_BOUNDS.get();
+        set("titleX", f64::from(x).into());
+        set("titleY", f64::from(y).into());
+        set("titleW", f64::from(width).into());
+        set("titleH", f64::from(height).into());
         set("count", (editor.character_count() as f64).into());
         set("vertical", editor.style().vertical.into());
         set("phone", self.settings.phone.into());

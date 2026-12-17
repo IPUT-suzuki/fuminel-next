@@ -138,4 +138,30 @@ export const checkLooks = async ({ check, server }) => {
     assert.equal(await screen.page.evaluate(() => document.documentElement.dataset.look), 'cursor')
     assert.deepEqual([...errors, ...screen.errors], [])
   }, PC)
+  // スマホ幅の帯：題名のボタンは、保存の札が長い間も、7字ぶんの幅と、指で押せる幅がある
+  const TITLE = '夜の図書館の記録帳'
+  const needed = 15 * 7 + 16
+  for (const look of LOOKS) {
+    for (const width of [390, 360]) {
+      await check(`見た目の部品：書く画面・スマホ幅${width}・「${look}」：題名が7字ぶん見え、保存中でも指で押せば開く`, async ({ context }) => {
+        const init = `(${stored})(${JSON.stringify([look, 'light', null])}); localStorage.setItem('fuminel-direction', 'horizontal')`
+        const screen = await Screen.open(context, server.url, init, '&work=work')
+        const titleWidth = async () => (await screen.probe()).titleW
+        assert.ok((await titleWidth()) >= needed, `書く前の題名の幅が足りない（${await titleWidth()}）`)
+        // 書いた直後は「保存しています」で、札がいちばん長い
+        await screen.paste('本文のはじまり')
+        const busy = await screen.probe()
+        assert.ok(busy.titleW >= needed, `保存中の題名の幅が足りない（${busy.titleW}、${busy.status}）`)
+        await screen.page.touchscreen.tap(busy.titleX + busy.titleW / 2, busy.titleY + busy.titleH / 2)
+        await screen.until((now) => now.titleField !== undefined)
+        assert.equal(await screen.text(), '本文のはじまり', '題名を押したのに、本文が変わった')
+        await screen.commit(TITLE)
+        await screen.press('Enter')
+        await screen.until((now) => now.title === TITLE && now.status === '保存済み')
+        const saved = await screen.probe()
+        assert.ok(saved.titleW >= needed, `題名を付けたあとの幅が足りない（${saved.titleW}）`)
+        assert.equal(await screen.text(), '本文のはじまり')
+      }, { viewport: { width, height: 720 }, hasTouch: true })
+    }
+  }
 }

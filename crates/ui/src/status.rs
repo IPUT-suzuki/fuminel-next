@@ -26,6 +26,15 @@ pub enum State {
 
 /// 小さな札。印と文言を並べる。`id` は、動く印の名前。
 pub fn status(id: &'static str, text: impl Into<SharedString>, state: State, cx: &App) -> Div {
+    compose(id, Some(text.into()), state, cx)
+}
+
+/// 札の印だけ。狭い画面で、字を出す場所が無いときに使う。
+pub fn lamp(id: &'static str, state: State, cx: &App) -> Div {
+    compose(id, None, state, cx)
+}
+
+fn compose(id: &'static str, text: Option<SharedString>, state: State, cx: &App) -> Div {
     let skin = skin(Part::Status, cx);
     let c = skin.c;
     let zm = skin.zm;
@@ -169,7 +178,10 @@ pub fn status(id: &'static str, text: impl Into<SharedString>, state: State, cx:
             .shadow(vec![inner(0., 2., 6., hsla(0., 0., 0., 0.6))]),
         _ => base,
     };
-    base.text_color(if state == State::Bad { c.danger } else { ink })
-        .child(lamp)
-        .child(text.into())
+    let base = base.text_color(if state == State::Bad { c.danger } else { ink });
+    match text {
+        Some(text) => base.child(lamp).child(text),
+        // 字が無いときは、機材の枠（横の余白）も付けず、印だけにする
+        None => div().flex().items_center().child(lamp),
+    }
 }
