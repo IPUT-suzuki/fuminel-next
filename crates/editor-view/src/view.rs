@@ -12,7 +12,7 @@ use crate::{
     bar::Bar,
     geometry::{Follow, Page, Split, follow},
     menu::Menu,
-    tools::Tools,
+    tools::{Copied, Tools},
     words,
 };
 
@@ -49,6 +49,47 @@ pub enum EditorEvent {
     },
     /// クリップボードに文字が無かった
     NothingToPaste,
+}
+
+/// 指で払う送りが、今どの段か。写しの gpui は、指を離したあとの勢いも、指の送りと同じ `on_scroll` に渡す。
+///
+/// 届く順は、指を置いて動かす間が `Started`・`Moved`、離すときが `Ended`、そのあとの勢いが `Moved`、
+/// 勢いの最後が `Ended`。指で勢いを止めたときは、`Ended` のあとに `Started` が来る。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+enum Flick {
+    /// 指も勢いも無い
+    #[default]
+    Rest,
+    /// 指が置かれている
+    Finger,
+    /// 指を離した。次に `Moved` が来れば、勢い
+    Released,
+    /// 離したあとの勢いで動いている
+    Coasting,
+    /// カーソルを見せる頼みが出たので、勢いの送りは捨てている。次に指が置かれるまで続く
+    Dropped,
+}
+
+impl Flick {
+    /// 次の送りの段。
+    fn next(self, phase: gpui::TouchPhase) -> Self {
+        use gpui::TouchPhase::{Cancelled, Ended, Moved, Started};
+        match (phase, self) {
+            (Started, _) => Self::Finger,
+            (Moved, Self::Released) => Self::Coasting,
+            (Moved, now) => now,
+            (Ended, Self::Finger) => Self::Released,
+            (Ended | Cancelled, _) => Self::Rest,
+        }
+    }
+
+    /// カーソルを見せる頼みが出たあとの段。勢いが来る（かもしれない）間なら、捨てる。
+    fn after_want(self) -> Self {
+        match self {
+            Self::Released | Self::Coasting => Self::Dropped,
+            now => now,
+        }
+    }
 }
 
 /// 書き換える所。
@@ -238,8 +279,12 @@ pub struct EditorView {
     taken: Option<(Range<Pos>, String)>,
     /// ドラッグで選んでいる間の、指している位置
     dragging: Option<Point<Pixels>>,
+    /// 本文の長押しを受けている。離すまで続く
+    pub(crate) holding: bool,
     /// ドラッグで端の外に出て、送り続けている
     rolling: bool,
+    /// 指で払う送りの段。勢いで動いている間に打つと、勢いを捨てる
+    flick: Flick,
     pub(crate) tools: Tools,
     /// 最後に本文を押したのが指か。指なら、道具の帯に貼り付けなど、メニューの代わりを出す
     pub(crate) finger: bool,
@@ -317,7 +362,9 @@ impl EditorView {
             converting: false,
             taken: None,
             dragging: None,
+            holding: false,
             rolling: false,
+            flick: Flick::default(),
             tools: Tools::default(),
             finger: false,
             pasting: Asking::default(),
@@ -657,7 +704,10 @@ impl EditorView {
     }
 
     /// 次に描くとき、カーソルを見せる頼み。置き直す頼みが1つでもあれば、それに従う。
+    ///
+    /// 指を離したあとの勢いで動いている間なら、その勢いは捨てる。残すと、次のコマの勢いが、見せたカーソルをまた画面の外へ動かす（#212）。
     fn want(&mut self, rule: Follow) {
+        self.flick = self.flick.after_want();
         self.reveal = Some(self.reveal.map_or(rule, |old| old.merge(rule)));
     }
 
@@ -798,9 +848,15 @@ impl EditorView {
     }
 
     pub(crate) fn copy(&mut self, cx: &mut Context<Self>) {
-        if let Some(text) = self.selected_text() {
-            Self::write_clipboard(text, cx).detach();
+        if let Some(written) = self.write_selection(cx) {
+            written.detach();
         }
+    }
+
+    /// 選んだ文を写し、写せたかを返す。選んでいなければ `None`。
+    pub(crate) fn write_selection(&mut self, cx: &mut Context<Self>) -> Option<Task<bool>> {
+        let text = self.selected_text()?;
+        Some(Self::write_clipboard(text, cx))
     }
 
     /// コピーできたと分かってから消す。できなかったり、待つ間に選択や本文が変わったりしたら消さない。
@@ -863,6 +919,10 @@ impl EditorView {
         window.focus(&self.focus, cx);
         self.land();
         self.finger = window.last_input_was_touch();
+        self.tools.swap.mark_near(Instant::now(), event.position);
+        if event.click_count == 1 && self.show_tools_again(event.position, cx) {
+            return;
+        }
         // 指で、カーソルのある所をもう一度軽く押したら、貼り付けなどの帯を出す。出ていれば消す。
         // 空の作品ではどこを押してもカーソルの所になるので、消さないと、押しても帯が残り続ける
         let again = self.finger
@@ -926,6 +986,8 @@ impl EditorView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        use gpui::TouchPhase::{Cancelled, Ended};
+        self.holding = !matches!(event.phase, Ended | Cancelled);
         match event.phase {
             gpui::TouchPhase::Started => {
                 window.prevent_default();
@@ -943,7 +1005,12 @@ impl EditorView {
                 self.dragging = Some(event.position);
                 self.drag(window, cx);
             }
-            gpui::TouchPhase::Ended | gpui::TouchPhase::Cancelled => self.release(cx),
+            Ended | Cancelled => {
+                // 指の下に出た「貼り付け」などを、離してすぐ続けて押したことにしない
+                self.tools.swap.mark_near(Instant::now(), event.position);
+                self.release(cx);
+                cx.notify();
+            }
         }
     }
 
@@ -1003,6 +1070,14 @@ impl EditorView {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        if event.source == ScrollSource::Touch {
+            let was = self.flick;
+            self.flick = was.next(event.touch_phase);
+            // 捨てている間の勢いは、何もせずに返す。画面が変わらなければ、gpui が勢いを自分で終える（#174）
+            if was == Flick::Dropped && event.touch_phase != gpui::TouchPhase::Started {
+                return;
+            }
+        }
         let Some(page) = self.page else {
             return;
         };
@@ -1424,6 +1499,11 @@ impl EditorView {
         place("bar", self.probe.bar.map(|bar| bar.center()));
         place("menu", self.menu.as_ref().map(|menu| menu.at));
         set("toolCount", self.tools.buttons.len() as f64);
+        let copied = matches!(self.tools.copied, Some(Copied::Shown { .. }));
+        set("copied", copied.into());
+        let gone = matches!(self.tools.copied, Some(Copied::Gone));
+        set("copyGone", gone.into());
+        set("dragging", self.is_dragging().into());
         if let Some(size) = self.tools.size {
             set("toolsW", f32::from(size.width).into());
             set("toolsH", f32::from(size.height).into());
@@ -1459,6 +1539,42 @@ impl EditorView {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gpui::TouchPhase::{Cancelled, Ended, Moved, Started};
+
+    fn run(phases: &[gpui::TouchPhase]) -> Flick {
+        phases
+            .iter()
+            .fold(Flick::default(), |flick, phase| flick.next(*phase))
+    }
+
+    #[test]
+    fn a_move_after_the_release_is_a_fling() {
+        assert_eq!(run(&[Started, Moved, Moved]), Flick::Finger);
+        assert_eq!(run(&[Started, Moved, Ended]), Flick::Released);
+        assert_eq!(run(&[Started, Moved, Ended, Moved]), Flick::Coasting);
+        assert_eq!(run(&[Started, Moved, Ended, Moved, Moved]), Flick::Coasting);
+        assert_eq!(run(&[Started, Moved, Ended, Moved, Ended]), Flick::Rest);
+        assert_eq!(run(&[Started, Moved, Cancelled]), Flick::Rest);
+    }
+
+    #[test]
+    fn a_finger_that_stops_a_fling_starts_a_new_pan() {
+        // 勢いを止めた指は、勢いの `Ended` のあとに `Started` を送る
+        assert_eq!(run(&[Started, Ended, Moved, Ended, Started]), Flick::Finger);
+    }
+
+    #[test]
+    fn a_wish_to_show_the_caret_drops_only_a_fling() {
+        assert_eq!(Flick::Rest.after_want(), Flick::Rest);
+        assert_eq!(Flick::Finger.after_want(), Flick::Finger);
+        assert_eq!(Flick::Released.after_want(), Flick::Dropped);
+        assert_eq!(Flick::Coasting.after_want(), Flick::Dropped);
+        // 捨てている間は、勢いが来ても捨てたまま。指を置けば戻る
+        let dropped = Flick::Coasting.after_want();
+        assert_eq!(dropped.next(Moved), Flick::Dropped);
+        assert_eq!(dropped.next(Ended), Flick::Rest);
+        assert_eq!(dropped.next(Started), Flick::Finger);
+    }
 
     #[test]
     fn a_repeated_request_is_refused_until_the_wait_is_over() {

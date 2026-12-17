@@ -188,7 +188,11 @@ export const checkRecord = async ({ check, server, PHONE, SAMPLE, asksKeyboard }
       // 長押しで選び、コピーして、貼り付ける
       const chosen = await select(screen, pitch)
       await useTool(screen, chosen, 2)
-      await useTool(screen, await screen.probe(), 4)
+      // 写せたあとは「コピーしました」に替わって消える。選んだ所を押すと、帯がまた出る
+      const gone = await screen.until((now) => now.copied === 0 && now.toolCount === 0)
+      await wait(500)
+      await tap(screen, [gone.bandX, gone.bandY])
+      await useTool(screen, await screen.until((now) => now.toolCount > 0), 4)
       // なぞる。動きは 100 ミリ秒に1件なので、間を空けて動かす
       await slide(screen, vertical ? [150, 300] : [200, 500], vertical ? [100, 0] : [0, -120])
       // 指がシステムに取り消される

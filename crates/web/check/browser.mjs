@@ -199,7 +199,11 @@ export class Screen {
         await this.settle()
         return now
       }
-      if (Date.now() > end) throw new Error(`${test} にならない：${JSON.stringify(now)}`)
+      if (Date.now() > end) {
+        // キーが本文に届いていたかも分かるよう、入力先も出す
+        const focus = await this.page.evaluate(() => `${document.activeElement?.tagName}・${document.hasFocus() ? '前面' : '背面'}`)
+        throw new Error(`${test} にならない：${JSON.stringify(now)}　入力先 ${focus}`)
+      }
       await new Promise((done) => setTimeout(done, 20))
     }
   }
