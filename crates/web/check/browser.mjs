@@ -338,6 +338,23 @@ export const eventually = async (read, test, what, timeout = 15000 * slack) => {
   }
 }
 
+/**
+ * `read()` の返すものが、`span` ミリ秒のあいだ変わらなくなるまで待ち、そのときの値を返す。上限までに止まらなければ、`what` と今の値を出して落ちる。
+ * 裏の処理が書き終えるのを待つのに使う（書き終えたかが、画面の状態や1つの値に出ないとき）。
+ */
+export const steady = async (read, span, what, timeout = 20000 * slack) => {
+  const end = Date.now() + timeout
+  let last = JSON.stringify(await read())
+  let since = Date.now()
+  for (;;) {
+    await new Promise((done) => setTimeout(done, 20))
+    const now = await read()
+    if (JSON.stringify(now) !== last) [last, since] = [JSON.stringify(now), Date.now()]
+    else if (Date.now() - since >= span) return now
+    if (Date.now() > end) throw new Error(`${what}：${last}`)
+  }
+}
+
 /** 見えている範囲の下 `hidden` を隠す。 */
 export const keyboard = async (screen, hidden, top) => {
   // 組み直しは間を空けて行われる（150ミリ秒ごと）。組み直して描くのを待ち、描くのが止まるまで待つ

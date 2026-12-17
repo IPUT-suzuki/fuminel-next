@@ -824,13 +824,29 @@ await check('題名を直せて、残る。元に戻す操作は本文と混ざ�
 await check('打ち続けている間は「保存しています」のまま、止めると「保存済み」になる', async ({ open }) => {
   const screen = await open()
   await screen.until((now) => now.status === '保存済み')
-  const seen = []
-  for (let i = 0; i < 50; i++) {
-    await screen.page.keyboard.type('a')
-    seen.push((await screen.probe()).status)
+  await screen.page.keyboard.type('a')
+  await screen.until((now) => now.status === '保存しています')
+  // 状態は、ページの中で1コマごとに集める。試験からの往復を挟むと、混んだ機械で打つ間が 400 ミリ秒を超え、「済み」に戻ってしまう
+  await screen.page.evaluate(() => {
+    window.statuses = new Set()
+    const look = () => {
+      window.statuses.add(JSON.parse(window.fuminel.probe()).status)
+      window.looking = requestAnimationFrame(look)
+    }
+    look()
+  })
+  // 返事を待たずに送る。画面が止まっても、打鍵は順に溜まって続けて届く
+  const sent = []
+  for (let i = 1; i < 50; i++) {
+    sent.push(screen.page.keyboard.type('a'))
     await wait(60) // 残す：打つ間隔。保存を「済み」に戻す 400 ミリ秒より短く打ち続けること自体が試験の前提
   }
-  assert.deepEqual([...new Set(seen)], ['保存しています'])
+  await Promise.all(sent)
+  const seen = await screen.page.evaluate(() => {
+    cancelAnimationFrame(window.looking)
+    return [...window.statuses]
+  })
+  assert.deepEqual(seen, ['保存しています'])
   await screen.until((now) => now.status === '保存済み')
 })
 

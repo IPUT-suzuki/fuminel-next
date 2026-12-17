@@ -317,7 +317,7 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
       })
       // 勢いが止まってから、先頭へ戻る
       for (let before = -1, now = (await screen.probe()).position; before !== now; ) {
-        await wait(150)
+        await wait(150) // 状態を見直す間隔
         ;[before, now] = [now, (await screen.probe()).position]
       }
       await screen.press('Control+Home')

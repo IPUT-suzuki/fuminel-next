@@ -52,7 +52,7 @@ export const checkVersion = async ({ check, server, SAMPLE }) => {
   /** 案内が出て、そのあとしばらく、また開き直さないのを待つ。 */
   const told = async (screen) => {
     await screen.page.waitForFunction((text) => document.getElementById('status')?.textContent === text, MESSAGE, { timeout: 15_000 * slack })
-    await new Promise((done) => setTimeout(done, 1000))
+    await new Promise((done) => setTimeout(done, 1000)) // 残す：何も起きないことを、時間をおいて見る間。案内が出たあと、勝手に開き直さないこと
   }
   const lines = (server, from) => server.raw.slice(from).filter((name) => name.startsWith('v/'))
   const versionOf = (name) => name.split('/')[1]

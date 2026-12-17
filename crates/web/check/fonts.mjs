@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { setTimeout as wait } from 'node:timers/promises'
 import { slack } from '../../../scripts/browser/suite.mjs'
-import { channel, faulty, launch, TITLE_AT, tell } from './browser.mjs'
+import { channel, eventually, faulty, launch, TITLE_AT, tell } from './browser.mjs'
 
 /** 核に無い字（第2水準・人名用・異体字）を、7個の部品から使う。 */
 const RARE = `　鬱蒼とした森の奥で、朧な灯りが揺れていた。
@@ -33,7 +33,7 @@ const looksArrived = async (server) => {
   const end = Date.now() + 15000 * slack
   while (!LOOK.every((prefix) => server.fonts().some((name) => name.startsWith(prefix)))) {
     assert.ok(Date.now() < end, `見た目の書体が届かない：${server.fonts()}`)
-    await wait(100)
+    await wait(100) // 状態を見直す間隔
   }
 }
 
@@ -84,7 +84,7 @@ const untilSame = async (context, screen, wanted) => {
   for (let i = 0; i < 100; i++) {
     gaps = await compare(context, await shoot(screen), wanted)
     if (Object.values(gaps).every(same)) return gaps
-    await wait(100)
+    await wait(100) // 状態を見直す間隔
   }
   assert.fail(`部品の字が出ない：${JSON.stringify(gaps)}`)
 }
@@ -113,8 +113,13 @@ const rare = async (context, server, screen) => {
   await screen.press('Enter')
   await screen.saved()
   const end = Date.now() + 15000 * slack
-  while (new Set(server.parts()).size < PARTS && Date.now() < end) await wait(50)
-  await wait(500)
+  while (new Set(server.parts()).size < PARTS && Date.now() < end) await wait(50) // 状態を見直す間隔
+  // 届いた部品が、端末に残されるのを待つ（端末に残せないブラウザは、残さない）
+  await eventually(
+    () => screen.page.evaluate(async () => (window.caches ? (await (await caches.open('fuminel-fonts')).keys()).length : -1)),
+    (count) => count === -1 || count >= PARTS + 1,
+    '届いた部品が、端末に残らない（残った数）',
+  )
   await reload(screen)
   const shots = await shoot(screen)
   await reload(screen)
@@ -169,16 +174,15 @@ export const checkFonts = async ({ check, server, reopens, asks }) => {
     assert.ok(server.held.length > 1)
     while (server.held.length) {
       server.held.shift().send()
-      await wait(100)
+      await screen.quiet(100)
       layouts.add((await screen.probe()).layout)
     }
     const gaps = await untilSame(context, screen, whole)
     assert.deepEqual([...layouts], [layout])
     const asked = server.parts()
     assert.deepEqual([asked.length, new Set(asked).size], [PARTS, PARTS], '同じ部品を2度頼んだ')
-    const { paints } = await screen.probe()
-    await wait(1000)
-    assert.equal((await screen.probe()).paints, paints, '届いたあとも描き続けている')
+    // 届いたあとは、描き続けない。描くのが1秒止まるまで待ち、止まらなければ落ちる
+    await screen.quiet(1000)
     assert.deepEqual(screen.errors, [])
     return `違う画素：待つ間は題名 ${before.title.pixels}・本文 ${before.body.pixels}、届いたあと ${gaps.title.pixels}・${gaps.body.pixels}`
   }, { needs: ['clearCache'] })
@@ -211,7 +215,7 @@ export const checkFonts = async ({ check, server, reopens, asks }) => {
       for (let i = 0; i < 100; i++) {
         gap = await difference(blank, await screen.page.screenshot(), waiting)
         if (gap.pixels > 300) break
-        await wait(100)
+        await wait(100) // 状態を見直す間隔
       }
       await blank.close()
       assert.ok(gap.pixels > 300, `部品が届いても字が出ない：${JSON.stringify(gap)}`)
@@ -230,7 +234,7 @@ export const checkFonts = async ({ check, server, reopens, asks }) => {
     await forget(screen)
     server.asked.length = 0
     await reload(screen)
-    await wait(500)
+    await eventually(() => server.parts().length, (count) => count >= PARTS, '見えていない所の部品も頼まない（頼んだ数）')
     assert.equal(server.parts().length, PARTS)
   }, { needs: ['clearCache'] })
 
@@ -278,8 +282,8 @@ export const checkFonts = async ({ check, server, reopens, asks }) => {
       await cache.put('/fonts/cursor-ui-old.ttf', new Response('old'))
     })
     await reload(screen)
-    await wait(300)
-    assert.deepEqual(await names(), before)
+    // 前の版の分が消えるのを待つ
+    await eventually(names, (now) => JSON.stringify(now) === JSON.stringify(before), '前の版の分が消えない、または別のものが増えた。端末に残っているもの')
   })
 
   await check('フォント：通信が切れていても打てて、戻ったら直る。新しい版の案内は出さない', async ({ context, open }) => {
@@ -294,7 +298,7 @@ export const checkFonts = async ({ check, server, reopens, asks }) => {
     for (const { cut } of server.held) cut()
     await screen.page.keyboard.type('abc')
     assert.equal(await screen.text(), `abc${RARE}`)
-    await wait(1500)
+    await wait(1500) // 残す：何も起きないことを、時間をおいて見る間。通信が切れても、新しい版の案内を出さないこと
     assert.equal((await screen.probe()).notice, undefined)
     await screen.press('Backspace', 'Backspace', 'Backspace')
     server.answer = () => undefined
@@ -316,7 +320,7 @@ export const checkFonts = async ({ check, server, reopens, asks }) => {
     await reload(screen)
     const often = () => [...new Set(server.parts())].filter((name) => server.parts().filter((n) => n === name).length > 2)
     const end = Date.now() + 20000 * slack
-    while (often().length < PARTS && Date.now() < end) await wait(50)
+    while (often().length < PARTS && Date.now() < end) await wait(50) // 状態を見直す間隔
     assert.equal(often().length, PARTS, 'やり直していない')
     assert.equal((await screen.probe()).notice, undefined)
     server.answer = () => undefined
@@ -332,7 +336,7 @@ export const checkFonts = async ({ check, server, reopens, asks }) => {
     const told = await screen.until((now) => now.notice)
     assert.match(told.notice, renewal)
     const asked = server.parts().length
-    await wait(3500)
+    await wait(3500) // 残す：何も起きないことを、時間をおいて見る間。無い部品を、時間が過ぎても頼み続けないこと
     assert.equal(server.parts().length, asked, '無い部品を頼み続けている')
     assert.equal(await isNew(screen), false)
 
@@ -344,8 +348,7 @@ export const checkFonts = async ({ check, server, reopens, asks }) => {
     assert.equal(await screen.text(), '前の文。鬱蒼たる竈')
     const after = await screen.probe()
     assert.deepEqual([after.title, after.notice], ['灯台守の鱻', undefined])
-    await wait(500)
-    assert.ok(server.parts().length > asked, '新しい版で部品を読んでいない')
+    await eventually(() => server.parts().length, (count) => count > asked, '新しい版で部品を読んでいない（頼んだ数）')
   })
 
   await check('新しい版：本棚にいるときも案内し、「開き直す」で、同じ本棚のまま新しい版を開く（行き来）', async ({ open }) => {
@@ -408,7 +411,7 @@ export const checkFonts = async ({ check, server, reopens, asks }) => {
     await tell(screen, false)
     // 保存できるようになったら案内に戻る。やめた開き直しを、あとから勝手に始めない
     await screen.until((now) => now.saved && renewal.test(now.notice))
-    await wait(1000)
+    await wait(1000) // 残す：何も起きないことを、時間をおいて見る間。やめた開き直しを、あとから始めないこと
     assert.equal(await screen.page.evaluate(() => window.before), true)
     await reopens(screen, () => pressRenew(screen))
     assert.equal(await screen.text(), '鬱蒼満杯')
@@ -421,8 +424,7 @@ export const checkFonts = async ({ check, server, reopens, asks }) => {
     await forget(first)
     server.answer = parts(404)
     const second = await open()
-    await wait(500)
-    assert.match((await second.probe()).notice, /別のタブで開いている/)
+    assert.match((await second.until((now) => /別のタブで開いている/.test(now.notice))).notice, /別のタブで開いている/)
     await second.page.mouse.click(820, 72)
     await second.until((now) => now.mode === 'Writable')
     assert.match((await second.probe()).notice, renewal)
@@ -456,15 +458,14 @@ export const checkFonts = async ({ check, server, reopens, asks }) => {
       const type = async () => {
         for (let i = 0; i < 10; i++) {
           await screen.commit('字')
-          await wait(50)
+          await wait(50) // 残す：打つ間隔
         }
       }
       runs['待つ間に打つ'].push(...(await tasks(screen, type)))
       const arrive = async () => {
         server.answer = () => undefined
         for (const { send } of server.held) send()
-        await wait(800)
-        await screen.settle()
+        await screen.quiet(300)
       }
       runs['まとめて届く'].push(...(await tasks(screen, arrive)))
       await screen.saved()
