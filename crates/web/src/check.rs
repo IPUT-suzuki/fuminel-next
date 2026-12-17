@@ -5,7 +5,7 @@ use tategaki::{Metrics, Typesetter, parse};
 use wasm_bindgen::prelude::*;
 use web_time::Instant;
 
-use crate::with_screen;
+use crate::{with_desk, with_screen};
 
 /// 画面の今の状態（JSON）。
 #[wasm_bindgen]
@@ -14,7 +14,7 @@ pub fn probe() -> String {
     let set = |key: &str, item: JsValue| {
         let _ = Reflect::set(&value, &key.into(), &item);
     };
-    with_screen(|screen, cx| screen.probe(cx, &set));
+    with_desk(|desk, cx| desk.probe(cx, &set));
     JSON::stringify(&value).map_or_else(|_| String::new(), String::from)
 }
 

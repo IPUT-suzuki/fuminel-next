@@ -1,0 +1,422 @@
+//! 机。画面の根元。フォントと本棚の記録を持ち、今いる場所（本棚か、開いている作品）の画面を1つ出す。
+//!
+//! 作品の画面（[`Screen`]）は、開いている間だけ持つ。行き来はページを読み直さず、アドレスだけを替える。
+//! 作品を閉じるときは、書いたものが全部端末に残ってから手放す（[`Screen::leave`]）。
+
+use std::{cell::Cell, rc::Rc};
+
+use fonts::Fonts;
+use gpui::{
+    AnyElement, App, AppContext as _, Bounds, Context, Entity, FontWeight, InteractiveElement as _,
+    IntoElement, MouseButton, ParentElement as _, Pixels, Render, Styled as _, Subscription,
+    Window, canvas, div, prelude::FluentBuilder as _, px,
+};
+use js_sys::Function;
+use wasm_bindgen::JsValue;
+
+use crate::{
+    address::{self, Mode},
+    book::Library,
+    screen::{Screen, ScreenEvent},
+    shelf_view::{ShelfEvent, ShelfView},
+};
+
+/// 左の帯の幅。
+const RAIL: f32 = 72.;
+
+enum Place {
+    Shelf {
+        view: Entity<ShelfView>,
+        _events: Subscription,
+    },
+    Work {
+        screen: Entity<Screen>,
+        _events: Subscription,
+    },
+}
+
+/// 最後に頼まれた行き先。閉じる流れが済んだら、そこへ行く。
+struct Pending {
+    /// `None` は本棚
+    target: Option<String>,
+    /// 行き先を押して頼んだ。済んだときにアドレスを足す。「戻る」「進む」なら、アドレスはもう替わっている
+    pushes: bool,
+}
+
+pub struct Desk {
+    fonts: Fonts,
+    library: Library,
+    place: Place,
+    pending: Option<Pending>,
+    /// 本棚か作品か、開けない理由を描けたら1度だけ呼ぶ
+    ready: Option<Function>,
+    /// 左の帯の「本棚へ」「本棚」の場所（試験用）
+    rail_item: Rc<Cell<Bounds<Pixels>>>,
+    _history: address::Listener,
+}
+
+/// gpui の外から届く知らせを、画面を借りてから渡す。
+pub(crate) fn outside<V: 'static, T: 'static>(
+    window: &Window,
+    cx: &Context<V>,
+    run: fn(&mut V, T, &mut Window, &mut Context<V>),
+) -> impl Fn(T) + use<V, T> {
+    let (app, window, view) = (cx.to_async(), window.window_handle(), cx.weak_entity());
+    move |value| {
+        let ran = app.update(|cx| {
+            window.update(cx, |_, window, cx| {
+                view.update(cx, |view, cx| run(view, value, window, cx))
+            })
+        });
+        let _ = ran;
+    }
+}
+
+impl Desk {
+    pub fn new(
+        fonts: Fonts,
+        worker: String,
+        ready: Function,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        crate::mark("screen");
+        let changed = outside(window, cx, |desk: &mut Self, (), window, cx| {
+            desk.on_shelf_changed(window, cx);
+        });
+        let library = Library::new(worker, move || changed(()));
+        let history = outside(window, cx, |desk: &mut Self, work, window, cx| {
+            desk.go(work, false, window, cx);
+        });
+        let history = address::listen(history);
+        // 本棚の記録は、本棚を出すときに開く。作品を直接開いたときは、作品が書けるようになってから開く
+        let (place, ready) = match address::current() {
+            Some(name) => (
+                Self::work_place(&fonts, &library, name, Some(ready), window, cx),
+                None,
+            ),
+            None => (Self::shelf_place(&library, window, cx), Some(ready)),
+        };
+        let mut desk = Self {
+            fonts,
+            library,
+            place,
+            pending: None,
+            ready,
+            rail_item: Rc::default(),
+            _history: history,
+        };
+        desk.show_when_ready(window, cx);
+        desk
+    }
+
+    // --- 場所 ---
+
+    fn shelf_place(library: &Library, window: &mut Window, cx: &mut Context<Self>) -> Place {
+        library.open();
+        let view = cx.new(|_| ShelfView::new(library.clone()));
+        let subscription = cx.subscribe_in(&view, window, Self::on_shelf_event);
+        Place::Shelf {
+            view,
+            _events: subscription,
+        }
+    }
+
+    fn work_place(
+        fonts: &Fonts,
+        library: &Library,
+        name: String,
+        ready: Option<Function>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Place {
+        let (fonts, library) = (fonts.clone(), library.clone());
+        let screen = cx.new(|cx| Screen::new(fonts, library, name, ready, window, cx));
+        let subscription = cx.subscribe_in(&screen, window, Self::on_screen_event);
+        Place::Work {
+            screen,
+            _events: subscription,
+        }
+    }
+
+    /// 本棚を出し終えたら、読み込み中の画面を外してよいと知らせる。
+    fn show_when_ready(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let Place::Shelf { view, .. } = &self.place else {
+            return;
+        };
+        if !view.read(cx).can_draw() {
+            return;
+        }
+        if let Some(ready) = self.ready.take() {
+            // 描いた画面を見せてから、読み込み中の画面を外す
+            cx.on_next_frame(window, move |_, window, cx| {
+                cx.on_next_frame(window, move |_, _, _| {
+                    crate::mark("opened");
+                    let _ = ready.call0(&JsValue::NULL);
+                });
+                cx.notify();
+            });
+        }
+    }
+
+    fn on_shelf_changed(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if let Place::Shelf { view, .. } = &self.place {
+            view.update(cx, |_, cx| cx.notify());
+        }
+        self.show_when_ready(window, cx);
+    }
+
+    // --- 行き来 ---
+
+    /// `target` へ行く。作品の中なら、まず閉じる流れで保存を済ませる。
+    ///
+    /// `pushes` は、利用者が押して頼んだとき真。行き先に着いたらアドレスを足す。「戻る」「進む」では、アドレスはもう
+    /// 替わっている。閉じる間に、また頼まれたら、あとのものだけを行き先にする。
+    fn go(
+        &mut self,
+        target: Option<String>,
+        pushes: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match &self.place {
+            Place::Shelf { .. } => {
+                self.pending = None;
+                match target {
+                    Some(name) => self.arrive(Some(name), pushes, window, cx),
+                    // 本棚にいて、本棚へ。アドレスだけを合わせる
+                    None => address::go(None, Mode::Replace),
+                }
+            }
+            Place::Work { screen, .. } => {
+                if target.as_deref() == Some(screen.read(cx).name()) {
+                    // この作品に残る。閉じる途中だったら、やめる
+                    self.pending = None;
+                    let screen = screen.clone();
+                    screen.update(cx, |screen, cx| screen.stay(cx));
+                    address::go(target.as_deref(), Mode::Replace);
+                    return;
+                }
+                self.pending = Some(Pending { target, pushes });
+                let screen = screen.clone();
+                screen.update(cx, |screen, cx| screen.leave(window, cx));
+            }
+        }
+    }
+
+    /// 行き先に着く。作品の画面を手放したあと、または本棚から作品を開くとき。
+    fn arrive(
+        &mut self,
+        target: Option<String>,
+        pushes: bool,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        if pushes {
+            address::go(target.as_deref(), Mode::Push);
+        }
+        // 本文の入力欄から焦点を外し、スマホのキーボードを閉じる
+        window.blur(cx);
+        window.dismiss_virtual_keyboard();
+        self.place = match target {
+            Some(name) => Self::work_place(&self.fonts, &self.library, name, None, window, cx),
+            None => Self::shelf_place(&self.library, window, cx),
+        };
+        self.show_when_ready(window, cx);
+        cx.notify();
+    }
+
+    fn on_screen_event(
+        &mut self,
+        screen: &Entity<Screen>,
+        event: &ScreenEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            ScreenEvent::ToShelf => self.go(None, true, window, cx),
+            ScreenEvent::Left => {
+                // 作品の窓口は、その知らせの中で手放さない。次の処理に送ってから手放す
+                let screen = screen.downgrade();
+                cx.spawn_in(window, async move |desk, cx| {
+                    let _ = desk.update_in(cx, |desk, window, cx| {
+                        desk.release(&screen, window, cx);
+                    });
+                })
+                .detach();
+            }
+            ScreenEvent::Stayed => {
+                // 作品に残る。「戻る」で替わったアドレスは、作品に戻す
+                if self.pending.take().is_some()
+                    && let Place::Work { screen, .. } = &self.place
+                {
+                    address::go(Some(screen.read(cx).name()), Mode::Replace);
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    /// 閉じる流れが済んだ作品の画面を手放し、最後に頼まれた行き先へ行く。
+    fn release(
+        &mut self,
+        screen: &gpui::WeakEntity<Screen>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Place::Work { screen: shown, .. } = &self.place else {
+            return;
+        };
+        let Some(screen) = screen.upgrade().filter(|screen| screen == shown) else {
+            return;
+        };
+        let Some(pending) = self.pending.take() else {
+            return;
+        };
+        // 知らせてから手放すまでの間に、打った字や変換の途中の字があれば、もう一度済ませてから
+        if !screen.read(cx).can_release(cx) {
+            self.pending = Some(pending);
+            screen.update(cx, |screen, cx| screen.leave(window, cx));
+            return;
+        }
+        self.arrive(pending.target, pending.pushes, window, cx);
+    }
+
+    fn on_shelf_event(
+        &mut self,
+        _: &Entity<ShelfView>,
+        event: &ShelfEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            ShelfEvent::Open(name) => self.go(Some(name.clone()), true, window, cx),
+            ShelfEvent::New => {
+                let name = self
+                    .library
+                    .session()
+                    .map(|session| session.update(|shelf, _| shelf.create()));
+                if let Some(name) = name {
+                    self.go(Some(name), true, window, cx);
+                }
+            }
+        }
+    }
+
+    // --- 試験と、JavaScript からの口 ---
+
+    pub fn screen(&self) -> Option<&Entity<Screen>> {
+        match &self.place {
+            Place::Work { screen, .. } => Some(screen),
+            Place::Shelf { .. } => None,
+        }
+    }
+
+    pub fn text_length(&self, cx: &App) -> usize {
+        self.screen()
+            .map_or(0, |screen| screen.read(cx).text_length(cx))
+    }
+
+    pub fn has_unsaved(&self, cx: &App) -> bool {
+        self.screen()
+            .is_some_and(|screen| screen.read(cx).has_unsaved(cx))
+    }
+
+    pub fn room_text(&self, cx: &App) -> Option<String> {
+        self.screen()?.read(cx).room_text()
+    }
+
+    pub fn probe(&self, cx: &App, set: &dyn Fn(&str, JsValue)) {
+        match &self.place {
+            Place::Work { screen, .. } => {
+                set("place", "work".into());
+                screen.read(cx).probe(cx, set);
+            }
+            Place::Shelf { view, .. } => {
+                set("place", "shelf".into());
+                view.read(cx).probe(set);
+            }
+        }
+        set("pending", self.pending.is_some().into());
+        let item = self.rail_item.get();
+        if item.size.width > px(0.) {
+            set("railX", f32::from(item.center().x).into());
+            set("railY", f32::from(item.center().y).into());
+        }
+    }
+
+    /// 左の帯。作品の中では「本棚へ」、本棚では「本棚」を出す。
+    fn render_rail(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let colors = ui::palette(cx).clone();
+        let here = matches!(self.place, Place::Shelf { .. });
+        let bounds = self.rail_item.clone();
+        let item = ui::button(if here { "rail-here" } else { "rail-shelf" }, window, cx)
+            .w(px(RAIL - 8.))
+            .h(px(56.))
+            .justify_center()
+            .when(here, |this| this.bg(colors.selection))
+            // 押しても、本文から焦点を取らない。保存を待つ間も、打った字を受けられる
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .when(!here, |this| {
+                this.on_click(cx.listener(|desk, _, window, cx| desk.go(None, true, window, cx)))
+            })
+            .child(
+                canvas(move |at, _, _| bounds.set(at), |_, (), _, _| {})
+                    .absolute()
+                    .size_full(),
+            )
+            .child(if here { "本棚" } else { "本棚へ" });
+        div()
+            .flex_none()
+            .w(px(RAIL))
+            .h_full()
+            .flex()
+            .flex_col()
+            .items_center()
+            .pt(px(8.))
+            .border_r_1()
+            .border_color(colors.line)
+            .text_color(colors.text)
+            .font_family(ui::FONT)
+            .text_size(ui::TEXT)
+            .child(item)
+            .into_any_element()
+    }
+}
+
+impl Render for Desk {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let colors = ui::palette(cx).clone();
+        let wide = !ui::is_narrow(window);
+        let content: AnyElement = match &self.place {
+            Place::Shelf { view, .. } => view.clone().into_any_element(),
+            Place::Work { screen, .. } => {
+                let shown = screen.read(cx).is_shown();
+                div()
+                    .size_full()
+                    .child(screen.clone())
+                    // 開けるまでの間は、地の色だけを出す
+                    .when(!shown, |this| {
+                        this.child(
+                            div()
+                                .absolute()
+                                .top_0()
+                                .left_0()
+                                .size_full()
+                                .occlude()
+                                .bg(colors.background),
+                        )
+                    })
+                    .into_any_element()
+            }
+        };
+        let rail = wide.then(|| self.render_rail(window, cx));
+        div()
+            .size_full()
+            .bg(colors.background)
+            .flex()
+            .font_weight(FontWeight::NORMAL)
+            .children(rail)
+            .child(div().relative().flex_1().min_w_0().h_full().child(content))
+    }
+}

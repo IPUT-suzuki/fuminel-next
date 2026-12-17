@@ -16,15 +16,17 @@ const rescuing = query.has('rescue')
 // 同じ作品が続けて止まったかを見るための記録。使えないブラウザでは、いつも続けて止まったことにする（出しすぎても害が無い）
 const STOPPED = 'fuminel-stopped'
 const AGAIN = 10 * 60 * 1000
-/** 作品の名前。決め方は Rust の側（`book.rs`）と同じ：英小文字と数字だけの64字まで、ほかは `work` */
+/**
+ * 今のアドレスが指す作品の名前。決め方は Rust の側（`app::work_in`）と同じ：英小文字と数字だけの64字まで。
+ * 無いか使えない名前なら `null`（本棚）。ページを読み直さずに行き来するので、起動時ではなく、止まった時点で読む
+ */
 const workName = () => {
-  const asked = query.get('work')
-  return asked !== null && /^[a-z0-9]{1,64}$/.test(asked) ? asked : 'work'
+  const asked = new URLSearchParams(location.search).get('work')
+  return asked !== null && /^[a-z0-9]{1,64}$/.test(asked) ? asked : null
 }
-/** 今止まったことを記録し、同じ作品が10分以内にも止まっていたかを返す。 */
-const stoppedAgain = () => {
+/** 今止まったことを記録し、同じ作品が10分以内にも止まっていたかを返す。作品の名前は、止まった時点のアドレスから取る。 */
+const stoppedAgain = (work) => {
   try {
-    const work = workName()
     const now = Date.now()
     let before = null
     try {
@@ -44,8 +46,9 @@ const watch = (error) => {
   if (stopped || !(error instanceof WebAssembly.RuntimeError || error instanceof RangeError)) return
   stopped = true
   find('loading')?.remove()
-  // 取り出す画面が止まったときは、記録も、取り出しの案内も出さない。開き直すだけにする
-  if (!rescuing && stoppedAgain()) {
+  // 取り出す画面が止まったときと、本棚で止まったときは、記録も、取り出しの案内も出さない。開き直すだけにする
+  const work = workName()
+  if (!rescuing && work !== null && stoppedAgain(work)) {
     find('stopped-title').textContent = '画面がまた止まりました'
     find('stopped-text').textContent =
       '開き直しても止まるときは、書いた文章を取り出せます。文章は、最後に保存した所まで、この端末に残っています。'
