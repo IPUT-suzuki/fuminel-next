@@ -2,6 +2,7 @@
 # ブラウザの試験を、まっさらな機械で組み立てから回す。CI で使う。
 # 使い方：./scripts/browser/run.sh [--build | --test] [--shard=1/3] web platform-web
 # --build は組み立てるだけ、--test は組み立て済みのものを試すだけ。--shard は、何台かに分けるときの自分の番。
+# CHECK_ENV で、試験を動かす環境を選ぶ（既定は chromium）。
 # 組み立てには rustup の wasm32-unknown-unknown、試験には node と pnpm が要る。Chromium と wasm-bindgen は、無ければ取る。
 set -euo pipefail
 cd "$(dirname "$0")/../.."
@@ -45,6 +46,7 @@ for name in "$@"; do
   checks+=("crates/$name/check/check.mjs")
 done
 [ -n "$test" ] || exit 0
-pnpm --dir "crates/$1/check" exec playwright install --no-shell chromium
+# Chromium を取るのは、Chromium で試すときだけ
+[ "${CHECK_ENV:-chromium}" != chromium ] || pnpm --dir "crates/$1/check" exec playwright install --no-shell chromium
 # 待つ時間の長い試験が多いので、CPU の数より1つ多く動かす
 node scripts/browser/parallel.mjs "--shard=$shard" $(($(nproc) + 1)) "${checks[@]}"

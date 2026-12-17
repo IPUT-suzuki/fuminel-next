@@ -1,6 +1,6 @@
 // `?record` で取った記録（crates/web/www/record.js）を、開いた画面に流す（#162）。
 //
-// 指は `touching` と同じ CDP の出来事で、見えている範囲は `fakeKeyboard` の値で、文字は同じ数の「あ」で、記録の時刻の順に流す。
+// 指は `Screen.touch` で、見えている範囲は `fakeKeyboard` の値で、文字は同じ数の「あ」で、記録の時刻の順に流す。
 // 記録に入っているのは、字数だけで、本文の文字は無い。流す画面には、取ったときと同じ本文を入れておく。
 // 画面は、`fakeKeyboard` を入れて開いたもの（`window.keyboard` がある）。
 import { setTimeout as wait } from 'node:timers/promises'
@@ -25,6 +25,24 @@ export const parse = (record) => {
 /** 記録に残った「キーボードを頼んだ」回数（`inputmode` を `text` にした回数）。 */
 export const asked = (record) => parse(record).events.filter(([, name, value]) => name === 'inputmode' && value === 'text').length
 
+/** この `pointerdown`（`index`）から、次の `pointerdown` までの間に、クリップボードへの書き込みがあるか。道具のボタンを押した印。 */
+const pressesTool = (events, index) => {
+  for (let next = index + 1; next < events.length && events[next][1] !== 'pointerdown'; next++) {
+    if (events[next][1] === 'clipboard') return true
+  }
+  return false
+}
+
+/** この `pointerup`（`index`）が、長押しの終わりで、次の押しが道具のボタンか。長押しは、動かさずに 500ms 以上押したもの。 */
+const holdsForTool = (events, index) => {
+  const [time, , id] = events[index]
+  const down = events.slice(0, index).findLast(([, name, own]) => name === 'pointerdown' && own === id)
+  if (!down || time - down[0] < 500) return false
+  if (events.slice(events.indexOf(down), index).some(([, name, own]) => name === 'pointermove' && own === id)) return false
+  const next = events.findIndex(([, name], at) => at > index && name === 'pointerdown')
+  return next >= 0 && pressesTool(events, next)
+}
+
 /** 記録の終わりの、見えている範囲と canvas の位置。 */
 export const lastView = (record) => {
   const entry = parse(record).events.findLast(([, name]) => name === 'vv-resize' || name === 'vv-scroll' || name === 'resize')
@@ -45,11 +63,11 @@ export const replay = async (screen, record, { speed = 1 } = {}) => {
   // 指の出来事の時刻は、記録の時刻どおりに決めて渡す。混んだ機械で流すのが遅れても、出来事の間は取ったときと同じになる
   let at = Date.now()
   const touch = (type, fingers) =>
-    screen.cdp.send('Input.dispatchTouchEvent', {
+    screen.touch(
       type,
-      touchPoints: [...fingers.values()].map(({ id, x, y }) => ({ id, x, y })),
-      timestamp: at / 1000,
-    })
+      [...fingers.values()].map(({ id, x, y }) => ({ id, x, y })),
+      { timestamp: at / 1000 },
+    )
   const fingers = new Map()
   // Safari の pointerId は、CDP が受ける範囲を超える大きな負の数なので、指ごとに 0 から振り直す
   const numbers = new Map()
@@ -147,11 +165,16 @@ export const replay = async (screen, record, { speed = 1 } = {}) => {
     const began = performance.now()
     const wall = Date.now()
     const first = events.find(([, name]) => REPLAYED.has(name))?.[0] ?? 0
-    for (const entry of events) {
+    for (const [index, entry] of events.entries()) {
       if (!REPLAYED.has(entry[1])) continue
       at = wall + (entry[0] - first) / speed
       const left = began + (entry[0] - first) / speed - performance.now()
       if (left > 1) await wait(left)
+      // 長押しで選んだ文の道具を、そのあと押している記録は、選ぶのが済むまで指を離さず、道具が描かれるまで次を押さない。
+      // 遅い機械では、長押しの時間が来る前に指を離したことになって選べず、次の押しが道具でなく本文に当たり、
+      // キーボードを頼む回数が増える（#216）
+      if (entry[1] === 'pointerup' && holdsForTool(events, index)) await screen.until((now) => now.start !== now.end || now.toolsX !== undefined)
+      if (entry[1] === 'pointerdown' && pressesTool(events, index)) await screen.until((now) => now.toolsX !== undefined)
       await act(entry)
       played++
     }

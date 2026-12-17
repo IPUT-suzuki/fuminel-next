@@ -181,7 +181,7 @@ export const checkFonts = async ({ check, server, reopens, asks }) => {
     assert.equal((await screen.probe()).paints, paints, '届いたあとも描き続けている')
     assert.deepEqual(screen.errors, [])
     return `違う画素：待つ間は題名 ${before.title.pixels}・本文 ${before.body.pixels}、届いたあと ${gaps.title.pixels}・${gaps.body.pixels}`
-  })
+  }, { needs: ['clearCache'] })
 
   for (const [name, init] of [['縦書き'], ['横書き', horizontal]]) {
     await check(`フォント：${name}で、珍しい漢字（𰻞・龘・简）が四角にならず、部品が読まれて出る`, async ({ context, open }) => {
@@ -220,7 +220,7 @@ export const checkFonts = async ({ check, server, reopens, asks }) => {
       assert.equal(after.layout, before.layout, '部品が届いて字の位置が動いた')
       assert.deepEqual(screen.errors, [])
       return `待つ間と届いたあとの違う画素 ${gap.pixels}、読んだ部品 ${[...new Set(partNumbers(server))].join('・')}`
-    })
+    }, { needs: ['clearCache'] })
   }
 
   await check('フォント：開いたときに、見えていない所の部品も頼む', async ({ open }) => {
@@ -232,7 +232,7 @@ export const checkFonts = async ({ check, server, reopens, asks }) => {
     await reload(screen)
     await wait(500)
     assert.equal(server.parts().length, PARTS)
-  })
+  }, { needs: ['clearCache'] })
 
   await check('フォント：2度目に開くとき、通信で読まない。新しい作品では部品を読まない', async ({ context, open, restart }) => {
     const screen = await open(choose)
@@ -252,7 +252,7 @@ export const checkFonts = async ({ check, server, reopens, asks }) => {
     assert.ok(server.asked.includes('web.js'))
     assert.deepEqual(server.fonts(), [])
     return `1度目 ${first}個、ブラウザを閉じて開き直した2度目 0個`
-  }, {}, launch)
+  }, { needs: ['clearCache'] }, launch)
 
   await check('フォント：端末に残せないブラウザでも読める', async ({ context, open }) => {
     const screen = await open(() => delete window.caches)
@@ -300,7 +300,7 @@ export const checkFonts = async ({ check, server, reopens, asks }) => {
     server.answer = () => undefined
     await context.setOffline(false)
     await untilSame(context, screen, whole)
-  })
+  }, { needs: ['clearCache'] })
 
   await check('フォント：サーバーが失敗か別のものを返しても、残さずにやり直す', async ({ context, open }) => {
     const screen = await open()
@@ -322,7 +322,7 @@ export const checkFonts = async ({ check, server, reopens, asks }) => {
     server.answer = () => undefined
     await untilSame(context, screen, whole)
     return `${PARTS}個の部品で、合わせて${tries}回の失敗のあと`
-  })
+  }, { needs: ['clearCache'] })
 
   await check('新しい版：部品が無くなったら案内し、「開き直す」で文も題名も失わずに開く', async ({ open }) => {
     const screen = await open()
@@ -429,7 +429,7 @@ export const checkFonts = async ({ check, server, reopens, asks }) => {
     await second.commit('続き')
     await reopens(second, () => pressRenew(second))
     assert.equal(await second.text(), '続き鬱蒼')
-  })
+  }, { needs: ['clearCache'] })
 
   await check('新しい版：開くときに核が無ければ、読み込めなかったと出す', async ({ context }) => {
     server.answer = (name) => (name.startsWith('fonts/core-') ? 404 : undefined)
@@ -474,5 +474,5 @@ export const checkFonts = async ({ check, server, reopens, asks }) => {
     const note = `5回の最大：${Object.entries(runs).map(text).join('、')}`
     for (const all of Object.values(runs)) assert.ok(most(all, 'cpu') > 0 && most(all, 'cpu') <= 16.7, note)
     return note
-  })
+  }, { needs: ['clearCache', 'trace'] })
 }
