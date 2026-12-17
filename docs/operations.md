@@ -132,9 +132,9 @@ VM の利用者全体の設定で、worktree の間で組んだ crate を使い�
 - `~/.cargo/config.toml` に `[build]` の `rustc-wrapper = "/home/aidev/.local/bin/sccache"`
 - `~/.config/sccache/config` の先頭に `basedirs = ["/home/aidev/orca/workspaces/fuminel-next"]`（#295。worktree のパスの違いを当たりの鍵から外す。0.21 の機能で、環境変数 `SCCACHE_BASEDIRS` でも同じ）。続けて `[cache.disk]` の `dir = "/home/aidev/.cache/sccache"`、`size = 64424509440`（60GiB。ディスクは 385GB 空き）
 - 当たりは `sccache --show-stats`（`--zero-stats` で数え直し）。止めるときは `RUSTC_WRAPPER= cargo ...`
-- 新しい worktree の最初の組み立て（目安）：`cargo test -p tategaki --no-run` 12秒 → 7秒、`PROFILE=fast ./crates/web/build.sh` 91秒 → 73秒
+- 新しい worktree の最初の組み立て（目安）：`cargo test -p tategaki --no-run` 12秒 → 7秒、`PROFILE=fast ./crates/web/build.sh` は、sccache を入れる前が 91秒、入れて 73秒（#285。どちらも fast が既定になる前の数字）。fast が既定になったあとの今日の測定（#295）は、`basedirs` なし 51秒（外れ59）、あり 43秒（外れ17）
 - #295 の測定（dev の fast、新しい worktree の最初の組み立て、外れ数）：`basedirs` なし 51秒・外れ59、あり 43秒・外れ17。残る17は自分の crate と gpui 系で、当たらない。試した別の方法：`--remap-path-prefix=$PWD=/w`（`RUSTFLAGS`）は引数が worktree ごとに違うので、全部が外れる（96秒・外れ288）。固定のパスへの置き換えは worktree 名を含むので同じ。そのため入れていない。`RUSTFLAGS` を変えると全部組み直しになり、ほかの設定とも混ざる
-- incremental は変えない。dev の incremental は自分の crate（パスの依存）だけで、パスが worktree ごとに違うので、sccache の当たりにならない。外の crate は incremental ではなく、`CARGO_INCREMENTAL=0` でも時間は同じだった（7秒・73秒に対して 6秒・72秒）。2回目以降の組み直しは incremental のほうが速いので、そのままにする
+- incremental は変えない。dev の incremental は自分の crate（パスの依存）だけで、パスが worktree ごとに違うので、sccache の当たりにならない。外の crate は incremental ではなく、`CARGO_INCREMENTAL=0` でも時間は同じだった（#285 の測定で、7秒・73秒に対して 6秒・72秒。73秒は fast が既定になる前の数字）。2回目以降の組み直しは incremental のほうが速いので、そのままにする
 
 ## 入口
 
