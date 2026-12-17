@@ -33,7 +33,12 @@ const wait = (ms) => new Promise((done) => setTimeout(done, ms))
 say('macOS', sh('sw_vers', ['-productVersion']))
 say('Safari', sh('defaults', ['read', '/Applications/Safari.app/Contents/Info', 'CFBundleShortVersionString']))
 
+const beacons = []
 const page = createServer((request, response) => {
+  if (request.url.startsWith('/beacon')) {
+    beacons.push(request.url)
+    return response.writeHead(204).end()
+  }
   response.writeHead(200, { 'content-type': 'text/html' })
   response.end('<!doctype html><meta charset="utf-8"><textarea id="t" rows="6" cols="40">あいうえお\nかきくけこ\nさしすせそ</textarea><div style="height:3000px"></div>')
 }).listen(0, '127.0.0.1')
@@ -178,6 +183,32 @@ try {
     await driver.session('POST', '/window', { handle: first })
   } catch (error) {
     say('止めた窓のほかの窓へ命令が通るまで', `失敗：${error.message}`)
+  }
+
+  // --- 窓を閉じるとき、ページを離れる処理と、裏の処理が動くか ---
+  // 「打った直後に閉じても残る」の確かめが、Safari で落ちる。閉じるときに、裏の処理（Worker）へ送った頼みが届くかを見る
+  try {
+    const first = await driver.session('GET', '/window')
+    const { handle: closing } = await driver.session('POST', '/window/new', { type: 'window' })
+    await driver.session('POST', '/window', { handle: closing })
+    await driver.session('POST', '/url', { url })
+    await run(`
+      const source = "onmessage = (event) => fetch('/beacon?worker-' + event.data)"
+      const worker = new Worker(URL.createObjectURL(new Blob([source])))
+      window.worker = worker
+      addEventListener('pagehide', () => { worker.postMessage('pagehide'); navigator.sendBeacon('/beacon?main-pagehide') })
+      document.addEventListener('visibilitychange', () => worker.postMessage('visibility-' + document.visibilityState))
+      worker.postMessage('before')
+    `)
+    await wait(500)
+    beacons.length = 0
+    await run('window.worker.postMessage("just-before-close"); return 1')
+    await driver.session('DELETE', '/window')
+    await driver.session('POST', '/window', { handle: first })
+    await wait(2000)
+    say('窓を閉じる直前に Worker へ送った頼みと、ページを離れる処理', beacons.length ? beacons.join(' ') : '何も届かなかった')
+  } catch (error) {
+    say('窓を閉じる直前に Worker へ送った頼みと、ページを離れる処理', `失敗：${error.message}`)
   }
 
   // --- 本物の日本語入力 ---

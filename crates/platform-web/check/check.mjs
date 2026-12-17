@@ -282,7 +282,9 @@ await check('前のタブが答えなければ、奪わずに知らせ、前の�
   const reader = await open(context, url, { work })
   const stuck = await freeze(writer, 12_000)
   await takeOver(reader)
-  await until(reader, 'read-only')
+  await until(reader, 'read-only').catch(async (error) => {
+    throw new Error(`${error.message}：${JSON.stringify(await state(reader))}`)
+  })
   assert.equal((await state(reader)).problem, 'TakeOver(NoAnswer)')
   await stuck.end
   // 止まっている間に溜まった古い頼みでは、手放さない
@@ -488,40 +490,49 @@ await check('壊れたファイルは、上書きせずに知らせる', async (
         const root = await navigator.storage.getDirectory()
         const directory = await (await root.getDirectoryHandle('works')).getDirectoryHandle(work)
         const sizes = []
-        for (const name of ['a', 'b']) {
-          const file = await directory.getFileHandle(name)
-          const { size } = await file.getFile()
-          sizes.push(size)
-          if (!size || byte === undefined) continue
-          if (file.createWritable) {
-            const stream = await file.createWritable({ keepExistingData: true })
-            await stream.write({ type: 'write', position: 5, data: new Uint8Array([byte]) })
-            await stream.close()
-          } else {
-            // Safari は、ページの側からは書けない。裏の処理（Worker）から、同期の書き口で書く
-            const source = `onmessage = async ({ data }) => {
-              try {
-                const handle = await data.file.createSyncAccessHandle()
-                handle.write(new Uint8Array([data.byte]), { at: 5 })
-                handle.flush()
-                handle.close()
-                postMessage('ok')
-              } catch (error) {
-                postMessage('失敗 ' + error)
+        for (let tries = 0; ; tries++) {
+          try {
+            sizes.length = 0
+            for (const name of ['a', 'b']) {
+              const file = await directory.getFileHandle(name)
+              const { size } = await file.getFile()
+              sizes.push(size)
+              if (!size || byte === undefined) continue
+              if (file.createWritable) {
+                const stream = await file.createWritable({ keepExistingData: true })
+                await stream.write({ type: 'write', position: 5, data: new Uint8Array([byte]) })
+                await stream.close()
+              } else {
+                // Safari は、ページの側からは書けない。裏の処理（Worker）から、同期の書き口で書く
+                const source = `onmessage = async ({ data }) => {
+                  try {
+                    const handle = await data.file.createSyncAccessHandle()
+                    handle.write(new Uint8Array([data.byte]), { at: 5 })
+                    handle.flush()
+                    handle.close()
+                    postMessage('ok')
+                  } catch (error) {
+                    postMessage('失敗 ' + error)
+                  }
+                }`
+                const worker = new Worker(URL.createObjectURL(new Blob([source])))
+                const answer = new Promise((done, fail) => {
+                  worker.onmessage = (event) => done(event.data)
+                  worker.onerror = (event) => fail(new Error(event.message))
+                })
+                worker.postMessage({ file, byte })
+                const result = await answer
+                worker.terminate()
+                if (result !== 'ok') throw new Error(result)
               }
-            }`
-            const worker = new Worker(URL.createObjectURL(new Blob([source])))
-            const answer = new Promise((done, fail) => {
-              worker.onmessage = (event) => done(event.data)
-              worker.onerror = (event) => fail(new Error(event.message))
-            })
-            worker.postMessage({ file, byte })
-            const result = await answer
-            worker.terminate()
-            if (result !== 'ok') throw new Error(result)
+            }
+            return sizes
+          } catch (error) {
+            // 前の裏の処理が置き場を放すまで待つ（Safari は、ページを離れたあと、放すのが少し遅れる）
+            if (tries >= 50 || !['InvalidStateError', 'NoModificationAllowedError'].includes(error.name)) throw error
+            await new Promise((done) => setTimeout(done, 100))
           }
         }
-        return sizes
       },
       [work, byte],
     )

@@ -58,6 +58,16 @@ function collect() {
     true,
   )
 
+  // --- 窓の焦点と見えているか ---
+  // Playwright は、どのページも「焦点があり、見えている」ことにして動かす。WebDriver の窓は、ほかの窓へ移ったり、重なったりすると、
+  // 焦点を失い、見えない扱いになる。アプリは、焦点を失うと題名の欄を閉じるなどの動きをするので、Playwright と同じに、いつも焦点があり、
+  // 見えていることにする。試験が `visibilityState` を自分で替える場合（隠れたときの動き）は、それが先に効く。
+  for (const type of ['blur', 'focus']) addEventListener(type, (event) => event.target === window && event.stopImmediatePropagation(), true)
+  document.addEventListener('visibilitychange', (event) => event.isTrusted && event.stopImmediatePropagation(), true)
+  Object.defineProperty(Document.prototype, 'visibilityState', { get: () => 'visible', configurable: true })
+  Object.defineProperty(Document.prototype, 'hidden', { get: () => false, configurable: true })
+  Document.prototype.hasFocus = () => true
+
   // --- ページの移り変わり（`framenavigated`） ---
   // 前のページが知らせる前に次のページへ移ることがあるので、sessionStorage に貯めて、次のページが読めるようにする
   const nav = (url) => {
