@@ -18,8 +18,24 @@
       <div class="card" role="alertdialog" aria-modal="true" aria-labelledby="stopped-title" aria-describedby="stopped-text">
         <h2 id="stopped-title">画面が止まりました</h2>
         <p id="stopped-text">開き直すと、最後に保存した所から続けられます。止まる直前の数秒に書いた文章は、残っていないことがあります。</p>
-        <button id="reopen">開き直す</button>
+        <div class="buttons">
+          <button id="take-out" class="outline" hidden>文章を取り出す</button>
+          <button id="reopen">開き直す</button>
+        </div>
       </div>
     </div>
+    <main id="rescue" hidden>
+      <div class="card" aria-labelledby="rescue-title">
+        <h1 id="rescue-title">文章を取り出す</h1>
+        <p id="rescue-text"></p>
+        <p id="rescue-note" hidden>ルビと傍点は、《　》を使った書き方で入っています。</p>
+        <div class="buttons">
+          <button id="rescue-copy">全文をコピー</button>
+          <button id="rescue-save" class="outline">ファイルに書き出す</button>
+          <button id="rescue-open" class="outline">作品を開く</button>
+        </div>
+        <p id="rescue-result" role="status"></p>
+      </div>
+    </main>
   </body>
 </html>

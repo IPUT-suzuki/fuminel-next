@@ -15,7 +15,7 @@ use platform_web::{Closing, Session, ShelfSession};
 
 /// アドレスに `?work=` が無いか、使えない名前のときに開く作品。本棚が無かった頃に書いた作品の名前。
 const WORK: &str = "work";
-const DEVICE: model::DeviceId = 1;
+pub(crate) const DEVICE: model::DeviceId = 1;
 
 #[derive(Clone)]
 pub struct Book(Rc<Inner>);
@@ -50,7 +50,7 @@ fn work_in(search: &str) -> String {
         .to_owned()
 }
 
-fn work_in_address() -> String {
+pub(crate) fn work_in_address() -> String {
     let window = web_sys::window();
     let search = window.and_then(|window| window.location().search().ok());
     work_in(&search.unwrap_or_default())

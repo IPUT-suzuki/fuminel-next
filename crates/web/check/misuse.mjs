@@ -738,6 +738,19 @@ export const checkMisuse = async ({ check, server }) => {
         assert.equal((await screen.probe()).marked, 0, `${name}：変換の途中のまま`)
         assert.deepEqual(screen.errors, [], name)
       }
+      // 開いたまま、戻らずに閉じる。見えていた途中の文字も残る（#204）
+      for (const [name, at] of Object.entries({ 表示: env.view, 題名: env.title })) {
+        await screen.compose(word)
+        await calm(screen)
+        await tap(...at)
+        await calm(screen)
+        const shown = await screen.text()
+        await screen.saved()
+        await screen.page.reload()
+        await screen.ready()
+        assert.equal(await screen.text(), shown, `「${name}」を開いたまま閉じると、変換の途中の文字が消えた`)
+        await tap(...BLANK)
+      }
       await ordinary(screen, env)
     }
 
