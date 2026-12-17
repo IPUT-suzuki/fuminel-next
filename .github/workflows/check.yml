@@ -4,9 +4,8 @@ on:
   pull_request:
     branches: [dev, main]
   push:
-    # dev のキャッシュを作る。PR からは dev のキャッシュを読める
+    # dev に入ったあとは、全部を回す（#282）。PR で回さなかった試験と、ほかの環境もここで見る。キャッシュもここで作る
     branches: [dev]
-    paths: [Cargo.lock, rust-toolchain.toml, .github/workflows/check.yml]
   # dev 全体を、毎晩、全部の環境で回す（日本時間の午前2時。#239 のオーナーの決定）。
   # 定期の実行は、既定の枝（main）の workflow で動くので、この定めが main に入るまで動かない。
   schedule:
@@ -16,7 +15,8 @@ on:
 
 concurrency:
   group: check-${{ github.event_name }}-${{ github.ref }}
-  cancel-in-progress: true
+  # PR は新しい push で古い回を止める。dev への push と夜の確認は、止めずに最後まで見る
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 
 permissions:
   contents: read
@@ -38,11 +38,11 @@ jobs:
           fetch-depth: 2
           # 夜の確認は dev を回す。手で回すときは、選んだ枝
           ref: ${{ github.event_name == 'schedule' && 'dev' || '' }}
-      # main への PR、夜の確認、手で回すときは、変わった場所に関わらず、全部を回す
+      # main への PR、dev への push、夜の確認、手で回すときは、変わった場所に関わらず、全部を回す
       - name: 変わった場所から、回すものを決める
         id: changes
         run: |
-          node scripts/changed.mjs HEAD^1 HEAD ${{ (github.event_name != 'pull_request' && github.event_name != 'push' || github.base_ref == 'main') && '--all' || '' }} >> "$GITHUB_OUTPUT"
+          node scripts/changed.mjs HEAD^1 HEAD ${{ (github.event_name != 'pull_request' || github.base_ref == 'main') && '--all' || '' }} >> "$GITHUB_OUTPUT"
           cat "$GITHUB_OUTPUT"
 
   # 手元の pre-push で調べずに上げたものに備える。文書だけの変更でも調べる
@@ -90,7 +90,7 @@ jobs:
 
   web:
     needs: changes
-    if: needs.changes.outputs.code == 'true' && (github.event_name == 'push' || needs.changes.outputs.browser != '')
+    if: needs.changes.outputs.code == 'true' && needs.changes.outputs.browser != ''
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     env:
@@ -110,12 +110,10 @@ jobs:
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
           save-if: ${{ github.ref == 'refs/heads/dev' }}
-      - run: ./scripts/browser/run.sh --build ${{ github.event_name == 'push' && 'web platform-web' || needs.changes.outputs.browser }}
+      - run: ./scripts/browser/run.sh --build ${{ needs.changes.outputs.browser }}
       - name: 組んだものをまとめる
-        if: github.event_name != 'push'
         run: tar -cf built.tar $(ls -d dist target/platform-web 2>/dev/null)
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        if: github.event_name != 'push'
         with:
           name: built
           path: built.tar
@@ -123,7 +121,7 @@ jobs:
 
   browser:
     needs: [changes, web]
-    if: github.event_name != 'push' && needs.changes.outputs.browser != ''
+    if: needs.changes.outputs.browser != ''
     # 試験の環境は最新の版で回す（.claude/rules/tests.md の「環境の版」）。使った版は、仕事の要約に出る
     runs-on: ubuntu-latest
     timeout-minutes: 20
@@ -148,11 +146,12 @@ jobs:
 
   # 本物の Safari（macOS の safaridriver）。1台に1つの session しか持てないので、台数で分け、1台の中では1件ずつ動かす（#248）。
   # 試験の環境は最新の版で回す。使った macOS と Safari の版は、仕事の要約に出る。
-  # 回す場面（#239 のオーナーの決定）：dev への PR は、画面・入力・保存の場所が変わったときだけ。main への PR と夜の確認は、必ず。
+  # 回す場面（#239 のオーナーの決定、#282）：dev への PR は、画面・入力・保存の場所が変わったときだけ、入力・保存・組版の試験だけ。
+  # main への PR、dev への push、夜の確認は、必ず、全部。
   # ジョブの中で飛ばすので、必須の確認（check）が「待ち続ける」ことは無い。飛ばしたときは通し、回して落ちたら止める（check が見る）。
   safari:
     needs: [changes, web]
-    if: github.event_name != 'push' && needs.changes.outputs.safari == 'true'
+    if: needs.changes.outputs.safari == 'true'
     runs-on: macos-latest
     timeout-minutes: 45
     strategy:
@@ -194,6 +193,8 @@ jobs:
       # 撮った写真を残す（scripts/browser/env/webdriver.mjs）。落ちた試験で、何が写っていたかを見る
       - env:
           CHECK_SHOTS: ${{ runner.temp }}/shots
+          # dev への PR だけ、入力・保存・組版の試験に絞る。試験に領域の印が入る（#286）までの、名前での仮の絞り込み
+          CHECK_ONLY: ${{ github.event_name == 'pull_request' && github.base_ref != 'main' && '変換|入力|打|キー|文字|字詰め|組版|禁則|折り返|縦書き|横書き|貼り付け|範囲|保存|タブ|書く|書け|ファイル|裏の処理|本棚|作品|消|フォルダ|書き出し|取り出し|閉じ' || '' }}
         run: CHECK_ENV=safari ./scripts/browser/run.sh --test --shard=${{ matrix.shard }}/${{ strategy.job-total }} ${{ needs.changes.outputs.browser }}
       - name: Safari を片付ける
         if: always()

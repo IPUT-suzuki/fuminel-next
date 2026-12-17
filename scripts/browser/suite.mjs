@@ -130,6 +130,8 @@ export const check = async (name, run, { alone = false, needs = [], known } = {}
       throw new Error(`既知の失敗の印（${name}・${where}）には、issue の番号（'#123'）と、落ち方の見分け（like：RegExp）が要る`)
   }
   if (process.argv[2] && !name.includes(process.argv[2])) return
+  // 名前で絞る（正規表現）。dev への PR で Safari の試験を絞るのに使う。領域の印（#286）が入るまでの仮の形
+  if (process.env.CHECK_ONLY && !new RegExp(process.env.CHECK_ONLY).test(name)) return
   if (!(await claim(name, alone))) return
   const began = Date.now()
   const result = { name, ok: true }

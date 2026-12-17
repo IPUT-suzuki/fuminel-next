@@ -74,6 +74,7 @@ issue の設計に、変える操作ごとの行と4列（パソコン・縦書�
 | Android のエミュレーター（Chrome） | Linux | 入力・保存・組版の領域だけ |
 
 - 全部は dev への push と夜間に回す
+- Safari の PR の絞り込みは、#286 の領域の印が入るまで、workflow の `CHECK_ONLY`（試験の名前に当てる正規表現。`scripts/browser/suite.mjs`）で仮に行う。印が入ったら、印で選ぶ形に替える
 - Chromium だけの機能（CDP の変換のまねなど）に頼る試験は、ほかの環境で同じことを確かめる方法を添えるか、`対象外：<理由>` と書く
 - 環境は `CHECK_ENV`（`chromium`・`android`・`safari`・`iphone`・`ipad`。付けなければ `chromium`）で選ぶ。環境ごとの動かし方（起動、変換、文字、指）は `scripts/browser/env/` にあり、試験の本文は `Screen`（`compose`・`commit`・`touch`）だけを使う。`Screen.open` に渡す開く前の台本は、試験のサーバーが `index.html` に差し込む（`addInitScript` を使わない）。Safari とシミュレーターは同時に1つの session しか持てないので、同時に動かす数が1になる
 - Chromium だけの機能に頼る試験は、`check` の `needs` に、要る機能の名前を書く（`scripts/browser/env/index.mjs` の `OUT` にある `cdp`・`touch`・`phone`・`clearCache`・`trace`・`crash`・`quota`・`scale`・`shiftKeys`・`speed`・`throttle`・`outside`・`plainCtrlClick`）。環境が持たなければ、黙って飛ばさず、`対象外：<理由>` の結果になり、要約に数が出る。理由の文は `OUT` に1か所だけ書く。スマホの画面のまね、拡大率、速さの上限は、渡した値から自動で決まる
