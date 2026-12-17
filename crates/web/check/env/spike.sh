@@ -19,12 +19,21 @@ run() {
     tail -30 "$log"
     failed=1
   fi
+  # Safari は1台に1つしか session を持てない。終わったプロセスが閉じなかった session を片付ける
+  if [ "$env" = safari ]; then pkill -x Safari; pkill -x safaridriver; sleep 2; fi
 }
 if [ "$env" = android ]; then
   adb devices
   adb shell getprop ro.build.version.release
   adb shell dumpsys package com.android.chrome | grep -m1 versionName | tee "$out/chrome-version.txt"
   run crates/web/check 'スマホ：本文を押すと、いつもキーボードを出す'
+  run crates/web/check '変換の途中と確定で文字が消えず'
+  run crates/web/check 'Android：押すと、今までどおり'
+fi
+if [ "$env" = safari ]; then
+  node crates/web/check/env/diag-safari.mjs > "$out/diag-safari.log" 2>&1
+  cat "$out/diag-safari.log"
+  pkill -x Safari; pkill -x safaridriver; sleep 2
 fi
 run crates/web/check '矢印は書く向きに合わせて動く'
 run crates/web/check '文字・改行・削除・切り取り・貼り付け・元に戻す・やり直す'
