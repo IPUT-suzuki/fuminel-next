@@ -8,11 +8,16 @@ const number = (value) => (Number.isFinite(value) ? Math.round(value) : null)
 const rows = (core) => {
   const [page] = performance.getEntriesByType('navigation')
   const wasm = performance.getEntriesByType('resource').find((entry) => new URL(entry.name).pathname.endsWith('/web_bg.wasm'))
+  const boot = performance.getEntriesByType('resource').find((entry) => new URL(entry.name).pathname === '/boot.js')
   return [
     ['ページの受け取りが始まった', page?.responseStart],
     ['ページの受け取りが終わった', page?.responseEnd],
+    ['入口（boot.js）を受け取った', boot?.responseEnd],
+    ['入口が動き始めた', mark('boot')],
+    ['画面のプログラムが動き始めた', mark('main')],
     ['プログラムの受け取りが終わった', wasm?.responseEnd],
     ['プログラムの準備が終わった', mark('init')],
+    ['フォントを控えに見つけた', mark('font-found')],
     ['フォントを読み終えた', mark('font')],
     ['画面を作り始めた', mark('start')],
     ['画面の準備が終わった', mark('screen')],
@@ -58,6 +63,7 @@ export const show = ({ app, core }) => {
       <tbody>${body.join('')}</tbody>
     </table>
     <p>単位はミリ秒。「差」は前の行から。プログラムとフォントは並んで読むので、終わった順に並べている。</p>
+    <p>${mark('read-only') === undefined ? '書く権利：取れた' : '書く権利：取れなかった（読むだけで開いた）'}</p>
     <p>ブラウザ：${browser()}<br>画面：${innerWidth}×${innerHeight}<br>プログラム：${source(wasm)}<br>フォント：${source(font)}<br>本文：${app.text_length()}字</p>
     <p>もう一度測るときは、ブラウザを終わらせてから開いてください。</p>
     <p>押すと消えます。</p>`

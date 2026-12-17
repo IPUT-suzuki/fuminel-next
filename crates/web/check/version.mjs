@@ -1,6 +1,7 @@
 // プログラムを版ごとのフォルダ（v/<番号>/）に置いたことで、版を入れ替えている最中に開いても新旧が混ざらないことを確かめる（#84）。
 // check.mjs から呼ぶ。
 import assert from 'node:assert/strict'
+import { createHash } from 'node:crypto'
 import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -94,6 +95,35 @@ export const checkVersion = async ({ check, server, SAMPLE }) => {
     })
   }
 
+  await check('配信の版：index.html が読む boot.js の ?v= が、dist/boot.js の SHA-256 の頭16文字と同じ', async () => {
+    const index = readFileSync(join(server.dist, 'index.html'), 'utf8')
+    const hash = createHash('sha256').update(readFileSync(join(server.dist, 'boot.js'))).digest('hex').slice(0, 16)
+    assert.match(index, new RegExp(`<script src="\\./boot\\.js\\?v=${hash}"`))
+  })
+
+  await check('配信の版：boot.js を頼んだ所で版が入れ替わっても、自動で1回だけ開き直し、新しい版だけで開く。前に書いた文章が残っている', async ({ open, context }) => {
+    await written(open, context)
+    const old = current(server)
+    const root = later(server)
+    server.reset()
+    let at = null
+    server.answer = (name) => {
+      if (at === null && name === 'boot.js') {
+        at = server.raw.length
+        server.root = root
+      }
+    }
+    const screen = await load(context)
+    await opened(screen)
+    assert.notEqual(at, null, 'boot.js を頼んでいない')
+    assert.equal(screen.navigations, 2, '開き直しが1回ではない')
+    assert.equal(await screen.text(), SAMPLE)
+    const after = lines(server, server.raw.lastIndexOf('index.html'))
+    assert.ok(after.length > 0 && after.every((name) => versionOf(name) === NEXT), `開き直したあとに前の版を頼んだ：${after}`)
+    assert.equal(await screen.page.evaluate((key) => sessionStorage.getItem(key), KEY), NEXT)
+    return `旧 ${old}、最後の index.html のあとに頼んだ ${after.length}個、すべて新しい版`
+  })
+
   await check('配信の版：入れ替わっていないのに読めないときは、開き直さずに案内を出す。押して開き直しても、また案内を出す', async ({ context }) => {
     server.answer = (name) => (name.endsWith('/web.js') ? 404 : undefined)
     const screen = await load(context)
@@ -151,7 +181,7 @@ export const checkVersion = async ({ check, server, SAMPLE }) => {
     assert.equal(screen.navigations, 1)
   })
 
-  await check('配信の版：同じ版を2度目に開くとき、v/ のファイルを1つも頼まない。index.html と boot.js は毎回頼む', async ({ context, open }) => {
+  await check('配信の版：同じ版を2度目に開くとき、頼むのは index.html だけ（boot.js も v/ のファイルも頼まない）', async ({ context, open }) => {
     const first = await open()
     assert.ok(lines(server, 0).length >= 5, `1度目に頼んだ ${lines(server, 0)}`)
     await first.page.close()
@@ -160,7 +190,8 @@ export const checkVersion = async ({ check, server, SAMPLE }) => {
     await opened(again)
     const now = server.raw.slice(asked)
     assert.deepEqual(lines(server, asked), [], '2度目にも v/ のファイルを頼んだ')
-    assert.ok(now.includes('index.html') && now.includes('boot.js'), `入口を頼んでいない：${now}`)
+    assert.ok(now.includes('index.html'), `入口を頼んでいない：${now}`)
+    assert.ok(!now.includes('boot.js'), `boot.js を頼んだ：${now}`)
     assert.equal(again.navigations, 1)
     return `1度目 ${lines(server, 0).length - lines(server, asked).length}個、2度目 0個（頼んだのは ${now.filter((name) => !name.startsWith('fonts/')).join('、')}）`
     // 本物のブラウザと同じに、ディスクに控えを置くブラウザで開く。無痕の窓の控えは小さく、プログラムが入らない

@@ -77,6 +77,7 @@ addEventListener('beforeunload', (event) => {
 // 組版と描画の両方で使うので、フォントの核を読み終わってから始める。名前は build.sh が書き込む
 // 起動の時間の印（?times で表にする）。数が決まっていて軽いので、いつも付ける
 const mark = (name) => performance.mark(`fuminel:${name}`)
+mark('main')
 const core = 'CORE_FONT'
 // 見た目ごとの文言用の書体。build.sh が「見た目の名前: ファイル名」の表を書き込む
 const lookFonts = JSON.parse('LOOK_FONTS')
@@ -97,7 +98,7 @@ const worker = new URL('./worker.js', import.meta.url).href
 // 取り出す画面は、本文を描かないので、本文のフォントを読まない
 const lookFont = lookFonts[chosenLook()]
 const [font, uiFont] = await Promise.all([
-  rescuing ? null : read(core).then((bytes) => (mark('font'), bytes)),
+  rescuing ? null : read(core, { found: () => mark('font-found') }).then((bytes) => (mark('font'), bytes)),
   // 選んだ見た目の文言用の書体は、核と並べて読む。読めなくても始める（同梱の書体で出て、届いたら替わる）
   rescuing || !lookFont ? null : read(lookFont).catch(() => null),
   init().then(() => mark('init')),

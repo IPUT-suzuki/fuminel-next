@@ -14,10 +14,12 @@ const isIntact = async (name, bytes) => {
   return name.includes(Array.from(hash, (byte) => byte.toString(16).padStart(2, '0')).join(''))
 }
 
-export const read = async (name) => {
+/** `found` は、端末の控えに見つけたとき（ArrayBuffer にする前）に呼ぶ。通信で読んだときは呼ばない。 */
+export const read = async (name, { found: onFound } = {}) => {
   // 端末に残せないときは、毎回読む
   const kept = await open().catch(() => null)
   const found = await kept?.match(place(name)).catch(() => null)
+  if (found) onFound?.()
   if (found) return new Uint8Array(await found.arrayBuffer())
   // 途中で止まった通信を、いつまでも待たない
   const response = await fetch(place(name), { signal: AbortSignal.timeout(30_000) })

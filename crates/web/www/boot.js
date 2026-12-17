@@ -11,9 +11,11 @@
   document.documentElement.dataset.theme = theme ?? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
 }
 
-// このファイルと index.html だけが、毎回確かめて読まれる。プログラムは版ごとのフォルダ（v/<番号>/）に置いてあり、
-// 1回の読み込みでは、index.html が指す1つの版だけを使う（#84）
+// index.html だけが、毎回確かめて読まれる。このファイルは ?v=<中身の SHA-256 の頭16文字> 付きで読まれ、2回目からは通信しない（#128）。
+// プログラムは版ごとのフォルダ（v/<番号>/）に置いてあり、1回の読み込みでは、index.html が指す1つの版だけを使う（#84）。
+// 版の入れ替えの途中は、古い index.html が新しいこのファイルを読むことがある。data-version だけから版を読み、#loading・#status・#retry だけを使うこと
 {
+  performance.mark('fuminel:boot')
   const version = document.currentScript.dataset.version
   const find = (id) => document.getElementById(id)
   // 開き直したあとで、同じ番号へ続けて開き直さないための印。使えないブラウザでは、自動では開き直さない
