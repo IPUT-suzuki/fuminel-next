@@ -5,6 +5,24 @@ import { env, missing } from './env/index.mjs'
 /** CI の機械は遅く、ほかの仕事で待たされることもある。速さや待ち時間の上限に掛ける。 */
 export const slack = process.env.CI ? 5 : 1
 
+/**
+ * 定期の回（schedule）と、main への PR のときだけ動かす試験。`schedule-only.txt` に、1行1つ、試験の名前の一部を書く。
+ * `#` から後ろは注釈で、理由の issue 番号を書く。それ以外（dev への PR、手元）では、合う試験を飛ばし、対象外に数える。
+ * 手元で動かしたいときは、`CHECK_SCHEDULED=1` を付ける。
+ */
+export const parseScheduleOnly = (text) =>
+  text
+    .split('\n')
+    .map((line) => ({ part: line.replace(/#.*$/, '').trim(), reason: line.match(/#(.*)$/)?.[1].trim() ?? '' }))
+    .filter(({ part }) => part)
+
+export const isScheduled = (env = process.env) =>
+  env.CHECK_SCHEDULED === '1' || env.GITHUB_EVENT_NAME === 'schedule' || env.GITHUB_BASE_REF === 'main'
+
+const scheduleOnly = parseScheduleOnly(
+  readFileSync(process.env.CHECK_SCHEDULE_ONLY_FILE ?? new URL('./schedule-only.txt', import.meta.url), 'utf8'),
+)
+
 /** これより長くかかる試験は、終わらないものとして失敗にする。 */
 const LIMIT = 180_000
 
@@ -110,7 +128,12 @@ export const check = async (name, run, { alone = false, needs = [] } = {}) => {
   try {
     // 環境が持たない機能が要る試験は、黙って飛ばさず、理由を付けて対象外にする
     const lacking = missing(needs)
-    if (lacking.length) {
+    const later = isScheduled() ? undefined : scheduleOnly.find(({ part }) => name.includes(part))
+    if (later) {
+      // 黙って減らさないよう、飛ばした試験は、名前を1行ずつ出す（下の出力）
+      result.skipped = true
+      result.note = `定期の回だけで動かす（schedule-only.txt）${later.reason ? `：${later.reason}` : ''}`
+    } else if (lacking.length) {
       result.skipped = true
       result.note = lacking.join('。')
     } else result.note = await within(run(), LIMIT)
