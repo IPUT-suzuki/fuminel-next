@@ -6,14 +6,16 @@ cd "$(dirname "$0")/../../../.."
 env=$1 out=$2
 mkdir -p "$out"
 export CHECK_ENV=$env CI=1
-failed=0
+failed=0 count=0
 run() {
   local dir=$1 name=$2 log
-  log="$out/$(echo "$dir-$name" | tr -c 'A-Za-z0-9\n' '_' | head -c 60).log"
-  if (cd "$dir" && timeout 600 node check.mjs "$name") > "$log" 2>&1; then
-    echo "成功　$dir　$name" | tee -a "$out/results.txt"
+  count=$((count + 1))
+  log="$out/$count-$(basename "$(dirname "$dir")").log"
+  # macOS には timeout が無いので、時間の上限は workflow の timeout-minutes に任せる
+  if (cd "$dir" && node check.mjs "$name") > "$log" 2>&1; then
+    echo "成功　$count　$dir　$name" | tee -a "$out/results.txt"
   else
-    echo "失敗　$dir　$name" | tee -a "$out/results.txt"
+    echo "失敗　$count　$dir　$name" | tee -a "$out/results.txt"
     tail -30 "$log"
     failed=1
   fi
