@@ -2,12 +2,15 @@
 //!
 //! 値は #149 の見本の CSS から写した（設計：#219）。本の大きさは「部品の大きさ」の倍率を掛けない。
 
-use std::ops::Range;
+use std::{cmp::Ordering, ops::Range};
 
 use crate::look::Kind;
 
 /// 題名が空の作品に出す名前。薄い色で出す。
 pub const UNTITLED: &str = "無題の作品";
+
+/// この冊数からは、探す欄と並べ替えを出す。
+pub const MANY: usize = 8;
 
 /// 空（空白だけも含む）の題名か。
 pub fn is_untitled(title: &str) -> bool {
@@ -237,4 +240,267 @@ pub fn spine_color(name: &str) -> usize {
         hash = hash.wrapping_mul(0x0100_0193);
     }
     (hash % 4) as usize
+}
+
+/// 出している題名（題名の無い作品は「無題の作品」）に、探す言葉が含まれるもの。英字の大文字と小文字は区別しない。
+/// 探す言葉が空なら、全部。`title` は、作品から題名を取り出す。
+pub fn filter_by<T: Clone>(rows: &[T], query: &str, title: impl Fn(&T) -> &str) -> Vec<T> {
+    if query.is_empty() {
+        return rows.to_vec();
+    }
+    let query = query.to_ascii_lowercase();
+    rows.iter()
+        .filter(|row| {
+            shown_title(title(row))
+                .to_ascii_lowercase()
+                .contains(&query)
+        })
+        .cloned()
+        .collect()
+}
+
+/// 字数の多い順に並べる。同じものは、元の並びのまま。読めない字数は最後。
+pub fn sort_by_count<T>(rows: &mut [T], count: impl Fn(&T) -> Option<usize>) {
+    rows.sort_by(|a, b| match (count(a), count(b)) {
+        (Some(a), Some(b)) => b.cmp(&a),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    });
+}
+
+/// 題名の順に並べる。題名の無い作品は最後。同じものは、元の並びのまま。
+/// `compare` は題名どうしの比べ方（画面では日本語の並び）。
+pub fn sort_by_title<T>(
+    rows: &mut [T],
+    title: impl Fn(&T) -> &str,
+    compare: impl Fn(&str, &str) -> Ordering,
+) {
+    rows.sort_by(|a, b| {
+        let (a, b) = (title(a), title(b));
+        is_untitled(a)
+            .cmp(&is_untitled(b))
+            .then_with(|| compare(a, b))
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const KINDS: [Kind; 5] = [
+        Kind::Machine,
+        Kind::Morph,
+        Kind::Cursor,
+        Kind::Margin,
+        Kind::Dot,
+    ];
+
+    #[test]
+    fn length_is_counted_by_chars_and_blank_counts_as_untitled() {
+        assert_eq!(length("123456789"), Length::Short);
+        assert_eq!(length("1234567890"), Length::Medium);
+        assert_eq!(length("123456789012345"), Length::Medium);
+        assert_eq!(length("1234567890123456"), Length::Long);
+        // 空は「無題の作品」の5字。空白だけも同じ
+        assert_eq!(length(""), Length::Short);
+        assert_eq!(length("　 "), Length::Short);
+        // 絵文字や珍しい漢字も1字
+        assert_eq!(length("😀😀😀😀😀😀😀😀😀"), Length::Short);
+        assert_eq!(length("𠮷野家𠮷野家𠮷野家𠮷野家"), Length::Medium);
+    }
+
+    #[test]
+    fn untitled_shows_its_name() {
+        assert_eq!(shown_title(""), UNTITLED);
+        assert_eq!(shown_title(" \u{3000}"), UNTITLED);
+        assert_eq!(shown_title("夜"), "夜");
+    }
+
+    #[test]
+    fn pack_fills_rows_and_keeps_wide_books_alone() {
+        // 入るだけ詰める。間（gap）も数える
+        assert_eq!(pack(&[50., 50., 50.], 110., 5.), vec![0..2, 2..3]);
+        assert_eq!(pack(&[50., 50., 50.], 160., 5.), vec![0..3]);
+        // ちょうど入る
+        assert_eq!(pack(&[50., 50.], 105., 5.), vec![0..2]);
+        assert_eq!(pack(&[50., 50.], 104.9, 5.), vec![0..1, 1..2]);
+        // 棚より広い本は、それだけで1段
+        assert_eq!(pack(&[10., 300., 10.], 100., 0.), vec![0..1, 1..2, 2..3]);
+        assert_eq!(pack(&[], 100., 0.), Vec::<Range<usize>>::new());
+        assert_eq!(pack(&[40.], 0., 0.), vec![0..1]);
+    }
+
+    #[test]
+    fn pack_covers_every_book_once_in_order() {
+        let widths: Vec<f32> = (0..300).map(|k| 50. + (k * 37 % 45) as f32).collect();
+        for shelf in [0., 80., 358., 960.] {
+            let rows = pack(&widths, shelf, 9.);
+            let mut next = 0;
+            for row in &rows {
+                assert_eq!(row.start, next);
+                assert!(row.end > row.start, "空の段がある");
+                if row.len() > 1 {
+                    let used: f32 =
+                        widths[row.clone()].iter().sum::<f32>() + 9. * (row.len() - 1) as f32;
+                    assert!(used <= shelf, "段が棚より広い");
+                }
+                next = row.end;
+            }
+            assert_eq!(next, widths.len());
+        }
+    }
+
+    #[test]
+    fn spine_width_grows_with_count_and_stops_at_150_thousand() {
+        for kind in KINDS {
+            for narrow in [false, true] {
+                let at = |count| spine_width(count, 1, Length::Short, kind, narrow);
+                assert_eq!(at(None), 50.);
+                assert_eq!(at(Some(0)), 50.);
+                let thick = if narrow { 26. } else { 44. };
+                assert_eq!(at(Some(150_000)), 50. + thick);
+                assert_eq!(at(Some(10_000_000)), at(Some(150_000)));
+                assert!(at(Some(1_000)) < at(Some(50_000)));
+                assert!(at(Some(50_000)) < at(Some(150_000)));
+            }
+        }
+    }
+
+    #[test]
+    fn spine_width_takes_title_columns_when_wider_than_count() {
+        // 字数が少なくても、題名の列が多ければ列の幅を取る
+        let few = spine_width(Some(10), 1, Length::Short, Kind::Margin, false);
+        let many = spine_width(Some(10), 3, Length::Short, Kind::Margin, false);
+        assert_eq!(few, 50.);
+        // 3列 × 18 × 1.3 + 12 = 82.2
+        assert_eq!(many, 82.);
+        // 機材とドットは余白が広い
+        assert_eq!(
+            spine_width(Some(10), 3, Length::Short, Kind::Machine, false),
+            92.
+        );
+        assert_eq!(
+            spine_width(Some(10), 3, Length::Short, Kind::Dot, false),
+            90.
+        );
+        // 厚い本は、題名の列が少なければ字数で決まる
+        assert_eq!(
+            spine_width(Some(150_000), 1, Length::Long, Kind::Margin, false),
+            94.
+        );
+    }
+
+    #[test]
+    fn spine_title_shrinks_with_length_and_loses_room_by_look() {
+        for kind in KINDS {
+            for narrow in [false, true] {
+                let short = spine_title(kind, narrow, Length::Short);
+                let medium = spine_title(kind, narrow, Length::Medium);
+                let long = spine_title(kind, narrow, Length::Long);
+                assert!(short.size > medium.size && medium.size > long.size);
+                assert_eq!(long.pitch, long.size * TITLE_PITCH);
+                assert_eq!(long.max_lines, TITLE_LINES);
+            }
+        }
+        assert_eq!(spine_title(Kind::Margin, false, Length::Short).extent, 154.);
+        assert_eq!(
+            spine_title(Kind::Machine, false, Length::Short).extent,
+            132.
+        );
+        assert_eq!(spine_title(Kind::Margin, true, Length::Short).extent, 112.);
+    }
+
+    #[test]
+    fn dims_differ_for_narrow_and_look() {
+        for kind in KINDS {
+            assert_eq!(dims(kind, false).open_width, Some(336.));
+            assert_eq!(dims(kind, true).open_width, None);
+            assert!(dims(kind, true).height < dims(kind, false).height);
+        }
+        // 余白は、本の間を空けない
+        assert_eq!(dims(Kind::Margin, false).book_gap, 0.);
+        assert_eq!(dims(Kind::Margin, true).book_gap, 0.);
+        assert!(dims(Kind::Dot, false).pad_side > dims(Kind::Machine, false).pad_side);
+    }
+
+    #[test]
+    fn count_label_writes_thousands_and_tenths_of_ten_thousand() {
+        assert_eq!(count_label(None), None);
+        assert_eq!(count_label(Some(0)).as_deref(), Some("0字"));
+        assert_eq!(count_label(Some(999)).as_deref(), Some("999字"));
+        assert_eq!(count_label(Some(3_210)).as_deref(), Some("3,210字"));
+        assert_eq!(count_label(Some(9_999)).as_deref(), Some("9,999字"));
+        assert_eq!(count_label(Some(10_000)).as_deref(), Some("1万字"));
+        assert_eq!(count_label(Some(61_999)).as_deref(), Some("6.1万字"));
+        assert_eq!(count_label(Some(60_999)).as_deref(), Some("6万字"));
+        assert_eq!(count_label(Some(1_000_000)).as_deref(), Some("100万字"));
+    }
+
+    #[test]
+    fn spine_color_is_stable_and_in_range() {
+        assert_eq!(spine_color("seed1"), spine_color("seed1"));
+        let colors: std::collections::HashSet<usize> =
+            (0..40).map(|k| spine_color(&format!("seed{k}"))).collect();
+        assert!(colors.iter().all(|color| *color < 4));
+        assert_eq!(colors.len(), 4, "40冊で4色とも使う");
+        // FNV-1a（32bit）の既知の値：空は 0x811c9dc5、4で割った余りは1
+        assert_eq!(spine_color(""), 1);
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
+    struct Book {
+        title: &'static str,
+        count: Option<usize>,
+    }
+
+    fn book(title: &'static str, count: Option<usize>) -> Book {
+        Book { title, count }
+    }
+
+    #[test]
+    fn filter_matches_shown_title_ignoring_ascii_case() {
+        let rows = [
+            book("星の王子", Some(1)),
+            book("Rust 入門", Some(2)),
+            book("", Some(3)),
+            book("  ", None),
+        ];
+        let titles = |found: Vec<Book>| found.iter().map(|b| b.title).collect::<Vec<_>>();
+        assert_eq!(titles(filter_by(&rows, "", |b| b.title)).len(), 4);
+        assert_eq!(titles(filter_by(&rows, "星", |b| b.title)), ["星の王子"]);
+        assert_eq!(titles(filter_by(&rows, "rust", |b| b.title)), ["Rust 入門"]);
+        assert_eq!(titles(filter_by(&rows, "RUST", |b| b.title)), ["Rust 入門"]);
+        // 題名が空の作品は、「無題の作品」に当たる
+        assert_eq!(titles(filter_by(&rows, "無題", |b| b.title)), ["", "  "]);
+        assert!(filter_by(&rows, "ぜったいにない", |b| b.title).is_empty());
+    }
+
+    #[test]
+    fn sort_by_count_puts_unreadable_last_and_keeps_ties_in_order() {
+        let mut rows = vec![
+            book("a", Some(10)),
+            book("b", None),
+            book("c", Some(300)),
+            book("d", Some(10)),
+            book("e", None),
+        ];
+        sort_by_count(&mut rows, |b| b.count);
+        let order: Vec<_> = rows.iter().map(|b| b.title).collect();
+        assert_eq!(order, ["c", "a", "d", "b", "e"]);
+    }
+
+    #[test]
+    fn sort_by_title_puts_untitled_last_and_keeps_ties_in_order() {
+        let mut rows = vec![
+            book("", Some(1)),
+            book("ろ", Some(2)),
+            book("い", Some(3)),
+            book(" ", Some(4)),
+            book("い", Some(5)),
+        ];
+        sort_by_title(&mut rows, |b| b.title, |a, b| a.cmp(b));
+        let order: Vec<_> = rows.iter().map(|b| b.count.unwrap()).collect();
+        assert_eq!(order, [3, 5, 2, 1, 4]);
+    }
 }
