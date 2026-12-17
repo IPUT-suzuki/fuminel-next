@@ -170,7 +170,8 @@ try {
       !!window.fuminel && !document.getElementById('loading') && !!document.querySelector('textarea') &&
       [...document.querySelectorAll('canvas')].some((canvas) => canvas.width > 1)
     if (await driver.execute(ready)) break
-    if (i > 600) throw new Error('ページが読み終わらない')
+    // 起動して初めの Safari は遅いので、2分まで待つ
+    if (i > 1200) throw new Error('ページが読み終わらない')
     await wait(100)
   }
   versions.safari = await driver.execute(() => navigator.userAgent.match(/Version\/[\d.]+/)?.[0] ?? navigator.userAgent)

@@ -85,10 +85,13 @@ jobs:
         env:
           SHIM: '1'
         run: node keyboard.mjs ${{ matrix.device }} "$RUNNER_TEMP/sim"
+      # 帯の出ない、起動して初めの Safari で流すため、シミュレーターを止めてから流す
       - name: 今のままで、同じ操作を送る
         if: always()
         working-directory: crates/web/check/sim
-        run: node keyboard.mjs ${{ matrix.device }} "$RUNNER_TEMP/sim"
+        run: |
+          xcrun simctl shutdown all || true
+          node keyboard.mjs ${{ matrix.device }} "$RUNNER_TEMP/sim"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
