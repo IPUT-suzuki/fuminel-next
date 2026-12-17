@@ -63,12 +63,15 @@ const BOOT = `(() => {
  * フォルダも含めた名前は `raw` に入る。`root` を替えると、以後はそちらのフォルダを配る（版の入れ替えのまね）。
  * `answer(name)` が返すもので、応答を変える：'hold'（`held` に入れて待たせる。送るか切るかは試験が決める）、
  * 数（その状態で失敗）、文字列（別の中身）、ほか（ふつうに配る）
+ * `open` は、まだ返し終えていない頼みの数（`hold` で待たせているものも含む）。
  */
 export const serve = async () => {
-  const state = { asked: [], raw: [], held: [], root: dist, answer: () => undefined }
+  const state = { asked: [], raw: [], held: [], open: 0, root: dist, answer: () => undefined }
   faults.worker = undefined
   const server = createServer((request, response) => {
     const { pathname, searchParams } = new URL(request.url, 'http://localhost')
+    state.open += 1
+    response.on('close', () => (state.open -= 1))
     const name = pathname === '/' ? 'index.html' : pathname.slice(1)
     // 試験の道具の頼み。配るものの記録には入れない
     const script = name.match(INIT)
@@ -203,6 +206,10 @@ export class Screen {
   /** 描き終えた画面の状態。 */
   async probe() {
     await this.settle()
+    return this.#read()
+  }
+
+  async #read() {
     return JSON.parse(await this.page.evaluate(() => window.fuminel.probe()))
   }
 
@@ -210,15 +217,21 @@ export class Screen {
     return this.page.evaluate(() => window.fuminel.text())
   }
 
-  /** 状態が `test` を満たし、その絵が出るまで待つ。 */
+  /**
+   * 状態が `test` を満たし、その絵が出るまで待つ。
+   * 待つ間は、描き終わりを待たずに状態だけを読む。満たしたときにだけ描き終わりを待ち、読み直して、
+   * 描き終えた状態でも満たしていれば返す（操作の効きが出る前の古い状態で満たしたときは、待ち続ける）。
+   */
   async until(test, timeout = 15000 * slack) {
     const end = Date.now() + timeout
     for (;;) {
-      const now = await this.probe()
+      let now = await this.#read()
       if (test(now)) {
         // 状態が変わった直後は、前の絵のままのボタンが残っていて、押しても効かない
         await this.settle()
-        return now
+        const drawn = await this.#read()
+        if (test(drawn)) return drawn
+        now = drawn
       }
       if (Date.now() > end) {
         // キーが本文に届いていたかも分かるよう、入力先も出す
@@ -231,6 +244,18 @@ export class Screen {
 
   saved() {
     return this.until((now) => now.saved)
+  }
+
+  /**
+   * ページが頼んだ短い `setTimeout` が1つも残らなくなるまで待つ（`trackTimers` を入れたときだけ）。
+   * 画面の大きさや指の知らせに続く読み直しは、描く・時間を置く、の順に進み、時間を置く所がもう無ければ、続きは起きない。
+   * 「このあと頼みが増えない」ことを、決まった時間でなく、続きが無くなったことで確かめる。
+   */
+  async idle(what = '頼んだ時間が、まだ残っている', timeout = 20000 * slack) {
+    // 描く側の続き（2コマ）が、時間を置く側を頼むのを待ってから数える
+    await this.settle()
+    await eventually(() => this.page.evaluate(() => window.timers()), (count) => count === 0, what, timeout)
+    await this.settle()
   }
 
   /**
@@ -251,12 +276,13 @@ export class Screen {
    */
   async quiet(span = 500, timeout = 20000 * slack) {
     const end = Date.now() + timeout
-    let now = await this.probe()
+    // 描いた回数は増えるだけなので、描き終わりを待たずに読む（止まったかは、`span` のあいだ増えないことで見る）
+    let now = await this.#read()
     let since = Date.now()
     while (Date.now() - since < span) {
       if (Date.now() > end) throw new Error(`${timeout}ミリ秒たっても描くのが止まらない：${JSON.stringify(now)}`)
       await new Promise((done) => setTimeout(done, 20))
-      const next = await this.probe()
+      const next = await this.#read()
       if (next.paints !== now.paints) since = Date.now()
       now = next
     }
@@ -328,6 +354,29 @@ export const tell = (screen, message) =>
 /** `tell` で何か伝えると、裏の処理が止まる。 */
 export const killable = `${channel}
   channel.onmessage = () => { throw new Error('試験のために止める') }`
+
+/**
+ * ページが頼んだ `setTimeout` のうち、まだ来ていない短い（5秒以下の）ものを数える。開く前の台本に `(${trackTimers})()` で入れる。
+ * `window.timers()` が数を返す。`Screen.idle` が、「このあと、時間を置いて起きることはもう無い」と確かめるのに使う。
+ * 読み込みの上限（10秒）など、長い待ちは数えない。再試行の間隔（1・2・4秒…）は数える。
+ */
+export const trackTimers = () => {
+  const waiting = new Map()
+  const { setTimeout: later, clearTimeout: cancel } = window
+  window.setTimeout = (run, ms, ...rest) => {
+    const id = later(() => {
+      waiting.delete(id)
+      return run(...rest)
+    }, ms)
+    waiting.set(id, ms)
+    return id
+  }
+  window.clearTimeout = (id) => {
+    waiting.delete(id)
+    return cancel(id)
+  }
+  window.timers = () => [...waiting.values()].filter((ms) => !(ms > 5000)).length
+}
 
 /**
  * キーボードで見えている範囲が狭くなったまねをする。本物のキーボードは、試験のブラウザでは出せない。

@@ -2,7 +2,7 @@
 // 使い方：../build.sh && pnpm install && pnpm run check [試験の名前の一部]
 import assert from 'node:assert/strict'
 import * as suite from '../../../scripts/browser/suite.mjs'
-import { borrow, channel, eventually, fakeKeyboard, faulty, healthy, keyboard, killable, launchScaled, Screen, serve, tell, TITLE_AT } from './browser.mjs'
+import { borrow, channel, eventually, fakeKeyboard, faulty, healthy, keyboard, killable, launchScaled, Screen, serve, tell, TITLE_AT, trackTimers } from './browser.mjs'
 import { checkFingerTools } from './finger-tools.mjs'
 import { inked as inkOf } from './picture.mjs'
 import { checkFling } from './fling.mjs'
@@ -883,14 +883,16 @@ await check('保存できていない間だけ、閉じる前に確かめる', a
 })
 
 await check('データを消さないようブラウザに頼むのは、書いて保存が済んでから1度だけ', async ({ open }) => {
-  const screen = await open(() => {
+  const count = () => {
     window.persisted = 0
     // Safari は、`navigator.storage` に代入しても効かない（取るたびに別のものが返る）。持ち主の側を替える
     StorageManager.prototype.persist = async () => ++window.persisted > 0
-  })
+  }
+  const screen = await open(`(${trackTimers})(); (${count})()`)
   const times = () => screen.page.evaluate(() => window.persisted)
   await screen.saved()
-  await wait(1500) // 残す：何も起きないことを確かめる間。「何も書かないうちは頼まない」は、時間が過ぎても頼まないこと
+  // 何も書かないうちは頼まない。時間を置いて起きることが、もう残っていないところで確かめる
+  await screen.idle('何も書かないうちに、時間を置いて起きることが残っている')
   assert.equal(await times(), 0, '何も書かないうちに頼んだ')
   await screen.commit('あ')
   await screen.saved()
@@ -2848,7 +2850,7 @@ await check('スマホ・縦書きで書く：キーボードを閉じてフォ�
 }, PHONE)
 
 await check('スマホ：キーボードが出ているのに offsetTop が残るときは、scrollTo を1度だけ頼む。指で触っている間は頼まない', async ({ open }) => {
-  const screen = await open(SPLIT)
+  const screen = await open(`${SPLIT}; (${trackTimers})()`)
   await screen.paste(Array(4).fill(SAMPLE).join('\n'))
   await splitUp(screen)
   // scrollTo で戻る端末：頼んで、戻る
@@ -2867,13 +2869,14 @@ await check('スマホ：キーボードが出ているのに offsetTop が残�
   const touch = touching(screen)
   await touch('touchStart', [300, 300])
   await screen.page.evaluate(() => window.keyboard(300, 190))
-  await wait(1200) // 残す：指を置いている間に頼まないこと。時間が過ぎても頼まないのを確かめる間
+  // 画面の大きさの知らせに続く読み直しが、すべて済むまで待つ（指を置いたまま）。決まった時間でなく、続きが無くなるまで
+  await screen.idle('指を置いている間の読み直しが終わらない')
   assert.equal(await scrolled(screen), 1, '指で触っている間に頼んだ')
   await touch('touchEnd')
   // 離すと、あと1度だけ頼む
   await eventually(() => scrolled(screen), (count) => count >= 2, '離しても頼まない')
   assert.equal(await scrolled(screen), 2, '離しても頼まない')
-  await wait(1500) // 残す：頼むのが1度で止まること。時間が過ぎても増えないのを確かめる間
+  await screen.idle('離したあとの読み直しが終わらない')
   assert.equal(await scrolled(screen), 2, '何度も頼んでいる')
   // 指を離すたびに、あと1度ずつ頼める。触っていない間は増えない
   for (const total of [3, 4]) {
@@ -2882,7 +2885,7 @@ await check('スマホ：キーボードが出ているのに offsetTop が残�
     await eventually(() => scrolled(screen), (count) => count >= total, `${total - 2}回目に離しても頼まない`)
     assert.equal(await scrolled(screen), total, `${total - 2}回目に離しても頼まない`)
   }
-  await wait(1500) // 残す：触っていない間は増えないこと。時間が過ぎても増えないのを確かめる間
+  await screen.idle('触っていない間の読み直しが終わらない')
   assert.equal(await scrolled(screen), 4, '触っていないのに頼んでいる')
   assert.deepEqual(screen.errors, [])
 }, PHONE)

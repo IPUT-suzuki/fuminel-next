@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { setTimeout as wait } from 'node:timers/promises'
 import { slack } from '../../../scripts/browser/suite.mjs'
-import { eventually, Screen } from './browser.mjs'
+import { eventually, Screen, trackTimers } from './browser.mjs'
 
 const LOOKS = ['machine', 'morph', 'cursor', 'margin', 'dot']
 const PC = { viewport: { width: 900, height: 640 } }
@@ -25,6 +25,7 @@ const openParts = async (context, init) => {
   page.on('console', (message) => {
     if (message.type() === 'error') errors.push(message.text())
   })
+  await page.addInitScript(trackTimers)
   await page.addInitScript(stored, init)
   // `SLOW=16` で、16分の1の速さの端末をまねる（手元の道具。Chromium だけ）
   if (process.env.SLOW && context.newCDPSession) {
@@ -51,16 +52,36 @@ const pickLook = async (page, index) => {
   await page.mouse.click(20 + ((width - 40) / 5) * (index + 0.5), 70)
 }
 
-/** 描き直しが止まるまで待つ（400ms 続けて増えなくなるまで）。 */
-const calm = async (page) => {
-  let last = -1
-  for (let tries = 0; tries < 60; tries++) {
-    const now = await frames(page)
-    if (now === last) return now
-    last = now
-    await wait(400 * slack) // 見直す間隔。400ms 続けて増えなければ止まったと見なす（その長さ自体が判定）
-  }
-  throw new Error('描き直しが止まらない')
+/**
+ * 描き直しが止まるまで待つ。決まった時間は待たない。次の3つが揃ったら止まったと見なす。
+ * - 書体など、返していない頼みが無い（届くと描き直す）
+ * - 時間を置いて起きること（`setTimeout`）が残っていない
+ * - 描いた回数が、`quiet` コマ続けて増えない。動きの途中は1コマごとに描いて増え続けるので、着くまで待つことになる。
+ *   遅い機械（`SLOW=4`）では、描く側が2、3コマおきになるので、2コマでは足りない。6コマにする（コマの数なので、遅い機械ではそのぶん長くなる）
+ */
+const calm = async (page, server, quiet = 6) => {
+  // 書体が届くと描き直す。届くのを待ってから、描くのが止まるのを見る
+  await eventually(() => server.open, (count) => count === 0, '頼んだものがまだ届かない（返していない頼みの数）')
+  // 時間を置いて描き直す続き（動きの待ち、読み直しの待ち）が残っているうちは、止まったと見なさない
+  await eventually(() => page.evaluate(() => window.timers()), (count) => count === 0, '時間を置いて起きることが、まだ残っている（頼んだ時間の数）')
+  return page.evaluate(
+    ([limit, quiet]) =>
+      new Promise((done, fail) => {
+        const end = performance.now() + limit
+        let last = window.fuminel.parts_paints()
+        let still = 0
+        const look = () => {
+          const now = window.fuminel.parts_paints()
+          still = now === last ? still + 1 : 0
+          last = now
+          if (still >= quiet) return done(now)
+          if (performance.now() > end) return fail(new Error(`描き直しが止まらない（描いた回数 ${now}）`))
+          requestAnimationFrame(look)
+        }
+        requestAnimationFrame(look)
+      }),
+    [20000 * slack, quiet],
+  )
 }
 
 export const checkLooks = async ({ check, server }) => {
@@ -70,7 +91,7 @@ export const checkLooks = async ({ check, server }) => {
         const { page, errors } = await openParts(context, [look, theme, null])
         await ready(page, server)
         assert.equal((await state(page)).split(' ').slice(0, 2).join(' '), `${look} ${theme}`)
-        await calm(page)
+        await calm(page, server)
         assert.deepEqual(errors, [], '誤りが出た')
         await page.close()
       }
@@ -78,7 +99,7 @@ export const checkLooks = async ({ check, server }) => {
     await check(`見た目の部品：「${look}」をスマホで開き、見本が横にはみ出さない`, async ({ context }) => {
       const { page, errors } = await openParts(context, [look, 'dark', null])
       await ready(page, server)
-      await calm(page)
+      await calm(page, server)
       assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth), true)
       assert.deepEqual(errors, [])
     }, PHONE)
@@ -86,13 +107,14 @@ export const checkLooks = async ({ check, server }) => {
   await check('見た目の部品：見た目の切り替えを10回続けて押すと、最後に押したものになり、止まったあとは描き直さない', async ({ context }) => {
     const { page, errors } = await openParts(context, ['cursor', 'light', null])
     await ready(page, server)
-    await calm(page)
+    await calm(page, server)
     const order = [0, 1, 2, 3, 4, 3, 1, 0, 4, 1]
     for (const index of order) await pickLook(page, index)
-    await calm(page)
+    await calm(page, server)
     assert.equal((await state(page)).split(' ')[0], LOOKS[order.at(-1)])
+    // 止まったあとに、遅れて描き直さないこと。増えないままの30コマ（60Hz で0.5秒）を見る。描いたら、止まるまで待ち直すので、描いた回数で見分ける
     const before = await frames(page)
-    await wait(1500 * slack) // 残す：何も起きないことを、時間をおいて見る間。止まったあとは、描かないこと
+    await calm(page, server, 30)
     assert.equal((await frames(page)) - before, 0, '止まったあとにも描いた')
     assert.deepEqual(errors, [])
   }, PC)
@@ -102,11 +124,11 @@ export const checkLooks = async ({ check, server }) => {
       const { page } = await openParts(context, ['machine', 'light', null])
       if (reduced) await page.emulateMedia({ reducedMotion: 'reduce' })
       await ready(page, server)
-      await calm(page)
+      await calm(page, server)
       const [moved, jumped] = await motions(page)
       await pickLook(page, 2)
       await page.waitForFunction(() => window.fuminel.parts_state().startsWith('cursor'), undefined, { timeout: 15000 * slack })
-      await calm(page)
+      await calm(page, server)
       const [movedNow, jumpedNow] = await motions(page)
       await page.close()
       return { moved: movedNow - moved, jumped: jumpedNow - jumped }
@@ -134,7 +156,7 @@ export const checkLooks = async ({ check, server }) => {
       assert.ok(Date.now() < deadline, 'ドットの書体を読み直して取れなかった')
     }
     // 通信が通ったあとも、描き続けない
-    await calm(page)
+    await calm(page, server)
     assert.deepEqual(errors.filter((error) => !/503/.test(error)), [])
   }, PC)
   await check('見た目の部品：壊れた設定値で開いても始まる（見本ページと書く画面）', async ({ context }) => {
