@@ -5,6 +5,7 @@
 use std::{cell::Cell, cell::RefCell, rc::Rc};
 
 use app::{Access, Row};
+use fonts::Fonts;
 use gpui::{
     AnyElement, Bounds, Context, EventEmitter, FontWeight, InteractiveElement as _, IntoElement,
     ParentElement as _, Pixels, Render, StatefulInteractiveElement as _, Styled as _, Window,
@@ -13,7 +14,7 @@ use gpui::{
 use js_sys::{Array, Object, Reflect};
 use wasm_bindgen::JsValue;
 
-use crate::book::Library;
+use crate::{book::Library, messages};
 
 const UNTITLED: &str = "無題の作品";
 const ROW: f32 = 64.;
@@ -25,21 +26,28 @@ pub enum ShelfEvent {
     Open(String),
     /// 新しい作品を書き始める
     New,
+    /// 新しい版を開く。保存が済んでから読み直す
+    Renew,
 }
 
 impl EventEmitter<ShelfEvent> for ShelfView {}
 
 pub struct ShelfView {
     library: Library,
+    fonts: Fonts,
+    /// 「開き直す」を押した
+    renewing: bool,
     /// 一覧の各行と「新しい作品」の場所（試験用）
     rows: Rc<RefCell<Vec<Bounds<Pixels>>>>,
     new_button: Rc<Cell<Bounds<Pixels>>>,
 }
 
 impl ShelfView {
-    pub fn new(library: Library) -> Self {
+    pub fn new(library: Library, fonts: Fonts) -> Self {
         Self {
             library,
+            fonts,
+            renewing: false,
             rows: Rc::default(),
             new_button: Rc::default(),
         }
@@ -100,6 +108,8 @@ impl ShelfView {
             set("newY", f32::from(button.center().y).into());
         }
         set("usable", self.is_usable().into());
+        let outdated = self.fonts.is_outdated();
+        set("notice", outdated.then_some(messages::NEW_VERSION).into());
     }
 }
 
@@ -179,6 +189,17 @@ impl Render for ShelfView {
         });
         let list: Vec<_> = list.collect();
         let empty = usable && list.is_empty();
+        let renew = self.fonts.is_outdated().then(|| {
+            let button = ui::outlined("renew", window, cx)
+                .disabled(self.renewing)
+                .on_click(cx.listener(|view, _, _, cx| {
+                    view.renewing = true;
+                    cx.emit(ShelfEvent::Renew);
+                    cx.notify();
+                }))
+                .child("開き直す");
+            ui::notice(messages::NEW_VERSION, cx).child(button)
+        });
         let new = self.new_button.clone();
         let make = ui::filled("new-work", window, cx)
             .on_click(cx.listener(|_, _, _, cx| cx.emit(ShelfEvent::New)))
@@ -205,6 +226,7 @@ impl Render for ShelfView {
                     .child(div().text_size(ui::TITLE).child("本棚"))
                     .when(usable, |this| this.child(make)),
             )
+            .children(renew)
             .child(
                 div()
                     .id("works")

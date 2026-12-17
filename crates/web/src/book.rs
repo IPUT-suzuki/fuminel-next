@@ -56,6 +56,12 @@ impl Library {
         self.0.session.get()?.as_ref().ok()
     }
 
+    /// 本棚に書いたものが、全部端末に残っているか。開けていなければ、残すものは無い。
+    pub fn is_saved(&self) -> bool {
+        self.session()
+            .is_none_or(|session| session.read(|shelf| shelf.is_saved()))
+    }
+
     /// 開けなかったか、開いたあとで止まったか。
     pub fn is_stopped(&self) -> bool {
         match self.0.session.get() {

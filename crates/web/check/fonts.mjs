@@ -320,6 +320,25 @@ export const checkFonts = async ({ check, server, reopens, asks }) => {
     assert.ok(server.parts().length > asked, '新しい版で部品を読んでいない')
   })
 
+  await check('新しい版：本棚にいるときも案内し、「開き直す」で、同じ本棚のまま新しい版を開く（行き来）', async ({ open }) => {
+    const screen = await open()
+    server.answer = parts(404)
+    await screen.commit('鬱蒼たる竈')
+    await screen.until((now) => now.notice)
+    await screen.saved()
+    const rail = await screen.until((now) => now.railX !== undefined)
+    await screen.page.mouse.click(rail.railX, rail.railY)
+    const shelf = await screen.until((now) => now.place === 'shelf' && now.rows.length === 1)
+    assert.match(shelf.notice, renewal)
+    deploy(server, html)
+    await reopens(screen, () => pressRenew(screen))
+    assert.equal(await isNew(screen), true)
+    const after = await screen.until((now) => now.place === 'shelf' && now.rows.length === 1)
+    assert.equal(after.notice, undefined)
+    // 部品を断ったときの 404 のほかは、出ない
+    assert.deepEqual(screen.errors.filter((error) => !error.includes('404')), [])
+  })
+
   await check('新しい版：変換の途中で「開き直す」を押しても、保存を待ってから開く', async ({ open }) => {
     const screen = await open()
     server.answer = parts(404)

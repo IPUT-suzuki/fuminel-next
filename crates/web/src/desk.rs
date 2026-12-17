@@ -50,6 +50,8 @@ pub struct Desk {
     pending: Option<Pending>,
     /// 本棚か作品か、開けない理由を描けたら1度だけ呼ぶ
     ready: Option<Function>,
+    /// 本棚で「開き直す」を押した。本棚の記録が保存し終えたら読み直す
+    renewing: bool,
     /// 左の帯の「本棚へ」「本棚」の場所（試験用）
     rail_item: Rc<Cell<Bounds<Pixels>>>,
     _history: address::Listener,
@@ -95,7 +97,7 @@ impl Desk {
                 Self::work_place(&fonts, &library, name, Some(ready), window, cx),
                 None,
             ),
-            None => (Self::shelf_place(&library, window, cx), Some(ready)),
+            None => (Self::shelf_place(&library, &fonts, window, cx), Some(ready)),
         };
         let mut desk = Self {
             fonts,
@@ -103,6 +105,7 @@ impl Desk {
             place,
             pending: None,
             ready,
+            renewing: false,
             rail_item: Rc::default(),
             _history: history,
         };
@@ -112,9 +115,14 @@ impl Desk {
 
     // --- 場所 ---
 
-    fn shelf_place(library: &Library, window: &mut Window, cx: &mut Context<Self>) -> Place {
+    fn shelf_place(
+        library: &Library,
+        fonts: &Fonts,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Place {
         library.open();
-        let view = cx.new(|_| ShelfView::new(library.clone()));
+        let view = cx.new(|_| ShelfView::new(library.clone(), fonts.clone()));
         let subscription = cx.subscribe_in(&view, window, Self::on_shelf_event);
         Place::Shelf {
             view,
@@ -163,6 +171,7 @@ impl Desk {
         if let Place::Shelf { view, .. } = &self.place {
             view.update(cx, |_, cx| cx.notify());
         }
+        self.renew(cx);
         self.show_when_ready(window, cx);
     }
 
@@ -215,12 +224,13 @@ impl Desk {
         if pushes {
             address::go(target.as_deref(), Mode::Push);
         }
+        self.renewing = false;
         // 本文の入力欄から焦点を外し、スマホのキーボードを閉じる
         window.blur(cx);
         window.dismiss_virtual_keyboard();
         self.place = match target {
             Some(name) => Self::work_place(&self.fonts, &self.library, name, None, window, cx),
-            None => Self::shelf_place(&self.library, window, cx),
+            None => Self::shelf_place(&self.library, &self.fonts, window, cx),
         };
         self.show_when_ready(window, cx);
         cx.notify();
@@ -291,6 +301,10 @@ impl Desk {
     ) {
         match event {
             ShelfEvent::Open(name) => self.go(Some(name.clone()), true, window, cx),
+            ShelfEvent::Renew => {
+                self.renewing = true;
+                self.renew(cx);
+            }
             ShelfEvent::New => {
                 let name = self
                     .library
@@ -300,6 +314,23 @@ impl Desk {
                     self.go(Some(name), true, window, cx);
                 }
             }
+        }
+    }
+
+    /// 新しい版を開くと決めていれば、本棚の記録が保存し終えるのを待って、読み直す。
+    fn renew(&mut self, cx: &mut Context<Self>) {
+        if !self.renewing || !matches!(self.place, Place::Shelf { .. }) {
+            return;
+        }
+        if self.library.is_stopped() || self.library.is_saved() {
+            self.renewing = false;
+            // 離れる前の確認がこの中で呼ばれても画面を見られるよう、gpui から出てから開き直す
+            cx.spawn(async move |_, _| {
+                if let Some(window) = web_sys::window() {
+                    let _ = window.location().reload();
+                }
+            })
+            .detach();
         }
     }
 

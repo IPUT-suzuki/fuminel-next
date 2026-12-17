@@ -467,6 +467,41 @@ export const checkPlaces = async ({ check, server }) => {
     }, env.options)
   }
 
+  // 止まったときの窓は HTML なので、書く向きにも端末にも関わらない
+  await check('行き来：本棚で止まったら「開き直す」だけを出し、作品で続けて止まったら、その作品の取り出しを案内する。本棚では離れる前の確認を出さない', async ({ context }) => {
+    const screen = await Screen.openShelf(context, url(), undefined)
+    await screen.until((now) => now.place === 'shelf' && now.usable)
+    assert.equal(await screen.page.evaluate(() => window.fuminel.has_unsaved()), false, '本棚で、離れる前の確認が出る')
+    const crashNow = async () => {
+      await screen.page.evaluate(() => setTimeout(() => window.fuminel.crash()))
+      await screen.page.waitForSelector('#stopped:not([hidden])')
+    }
+    await crashNow()
+    assert.equal(await screen.page.isVisible('#take-out'), false, '本棚で止まったのに、取り出しを案内した')
+    await screen.press('Enter')
+    await screen.page.waitForSelector('#loading')
+    await screen.ready()
+    // 作品を開いて書き、続けて2度止まる
+    const hands = hand(screen, ENVS[0])
+    const shelf = await screen.until((now) => now.place === 'shelf' && now.newX !== undefined)
+    await hands.tap(shelf.newX, shelf.newY)
+    const work = await screen.until((now) => now.place === 'work' && now.mode === 'Writable')
+    await screen.page.keyboard.type('取り出す文')
+    await screen.saved()
+    await crashNow()
+    assert.equal(await screen.page.isVisible('#take-out'), false, '1度目なのに案内した')
+    await screen.press('Enter')
+    await screen.page.waitForSelector('#loading')
+    await screen.ready()
+    assert.equal(await screen.text(), '取り出す文')
+    await crashNow()
+    assert.equal(await screen.page.isVisible('#take-out'), true, '続けて止まったのに案内しない')
+    await screen.page.click('#take-out')
+    await screen.page.waitForSelector('#rescue:not([hidden])')
+    assert.equal(await screen.page.evaluate(() => location.search), `?check&work=${work.name}&rescue`)
+    assert.match(await screen.page.textContent('#rescue-text'), /全5字/)
+  })
+
   // 作品の開け閉めを繰り返しても、聞き手とメモリが増え続けない
   await check('行き来：作品を10回開け閉めしても、聞き手が増え続けない', async ({ context }) => {
     await context.addInitScript(() => {
