@@ -98,6 +98,7 @@ issue の設計に、変える操作ごとの行と4列（パソコン・縦書�
 | Android のエミュレーター（Chrome） | Linux | 入力・保存・組版の領域だけ |
 
 - 全部は定期の回と、main に入れる前に回す
+- iPhone・iPad のシミュレーターは今、`.github/workflows/sim.yml` が `crates/web/check/sim/keyboard.mjs` で、本物の指と外付けのキーボードの入力（#151）だけを確かめる。画面の試験の全部を回す形（#239 の子 D）は、これを土台にする。dev への PR は `crates/`・`Cargo.toml`・`Cargo.lock`・`scripts/browser/`・`sim.yml` を変えたときだけ、main への PR はいつも、dev 全体は夜に1回（定期の実行は main の workflow で動くので、入るまでは `workflow_dispatch`）。落ちた夜の回は issue になる。必須の `check` には、続けて通るようになってから入れる（#239 の子 G）
 - Chromium だけの機能（CDP の変換のまねなど）に頼る試験は、ほかの環境で同じことを確かめる方法を添えるか、`対象外：<理由>` と書く
 - 環境は `CHECK_ENV`（`chromium`・`android`・`safari`・`iphone`・`ipad`。付けなければ `chromium`）で選ぶ。環境ごとの動かし方（起動、変換、文字、指）は `scripts/browser/env/` にあり、試験の本文は `Screen`（`compose`・`commit`・`touch`）だけを使う。`Screen.open` に渡す開く前の台本は、試験のサーバーが `index.html` に差し込む（`addInitScript` を使わない）。Safari とシミュレーターは同時に1つの session しか持てないので、同時に動かす数が1になる
 - Chromium だけの機能に頼る試験は、`check` の `needs` に、要る機能の名前を書く（`scripts/browser/env/index.mjs` の `OUT` にある `cdp`・`touch`・`phone`・`clearCache`・`trace`・`crash`・`quota`・`scale`・`shiftKeys`・`throttle`・`outside`・`plainCtrlClick`）。環境が持たなければ、黙って飛ばさず、`対象外：<理由>` の結果になり、要約に数が出る。理由の文は `OUT` に1か所だけ書く。スマホの画面のまね、拡大率は、渡した値から自動で決まる。20万字の試験（`checkSpeed`）は、CI では速さを判定しないので、どの環境でも回る（#317）
