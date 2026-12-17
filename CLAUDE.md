@@ -12,15 +12,17 @@
 |---|---|
 | 整形 | `cargo fmt` |
 | 変えた crate の試験 | `cargo test -p <crate>`（1つだけなら `cargo test -p <crate> <試験の名前>`） |
-| Web 版を作る（手元） | `PROFILE=fast ./crates/web/build.sh`（`dist/` に出る。release は配信と速さの測定だけ） |
-| 画面の試験を1つ回す | `cd crates/web/check && node check.mjs <試験の名前の一部>`（先に `build.sh`。初回は `pnpm install`。押す動きは `SLOW=4` でも） |
-| 保存の試験を1つ回す | `cd crates/platform-web/check && ./build.sh && node check.mjs <試験の名前の一部>`（強制終了は `pnpm run kill 100`） |
+| Web 版を作る（手元） | `./scripts/heavy.sh env PROFILE=fast ./crates/web/build.sh`（`dist/` に出る。release は配信と速さの測定だけ） |
+| 画面の試験を1つ回す | `cd crates/web/check && ../../../scripts/heavy.sh node check.mjs <試験の名前の一部>`（先に `build.sh`。初回は `pnpm install`。押す動きは `SLOW=4` でも） |
+| 保存の試験を1つ回す | `cd crates/platform-web/check && ../../../scripts/heavy.sh sh -c './build.sh && node check.mjs <試験の名前の一部>'`（強制終了は `pnpm run kill 100`） |
 | 1つの操作を4通り（パソコン・スマホ × 縦・横）で動かす | `node .claude/skills/verify/drive.mjs <台本> <写真のフォルダ>`（書き方は `verify` skill） |
 | 画面をでたらめに操作する | `cd crates/web/check && node random.mjs <操作の数> [種]`（落ちたら `--shrink <並びのファイル>`、流し直しは `--replay`） |
 | 組版の時間・画面の速さ | `cargo run --release -p tategaki --example time`・`cd crates/web/check && pnpm run bench`（ほかの仕事が無いとき） |
 | 暗号と同期の速さ | `./spikes/crypto-bench/build.sh && cd spikes/crypto-bench && pnpm install && pnpm run bench` |
 | CI と同じものをまとめて（ふだんは使わない） | `./scripts/check.sh`・`./scripts/browser/run.sh web platform-web` |
 | 鍵や `.env` を push の前に止める（clone ごとに1度） | `git config core.hooksPath scripts/hooks` |
+
+組み立てと画面・保存の試験は重いので、`scripts/heavy.sh <コマンド>` で包む。VM 全体で1つずつ順に動き、待つ間は鍵を持つ側を1行で出す（入れ子と CI では待たない）。`flock` や `pgrep` で自分で待たない。
 
 要るもの：Rust（版は `rust-toolchain.toml`）、`wasm-bindgen-cli`（`Cargo.lock` の `wasm-bindgen` と同じ版）。`CARGO_TARGET_DIR` を scratch に作らない（毎回一から組むことになる）。
 
