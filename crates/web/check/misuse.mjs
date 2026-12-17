@@ -1019,6 +1019,31 @@ export const checkMisuse = async ({ check, server }) => {
       await ordinary(screen, env)
     }, env.options)
 
+    // 開いた直後の入力欄の写し（#322）。ソフトキーボードは入力欄の中身を見て、消す・直すを決める。写しが空のままだと、
+    // 開いた直後の消す操作が効かず、候補に前の文が出ない。写しは、押す・打つなどの出来事のあとに作り直されるので、
+    // 開いただけでは作られていなかった。写しは、何も押さずに開いた直後を見る
+    await check(`変な操作：作品を開いた直後に、変換を受ける入力欄が本文を写し、消す操作と変換が効く・${env.name}`, async ({ open }) => {
+      const screen = await open(init())
+      const body = '吾輩は猫である。名前はまだ無い。'
+      await screen.paste(body)
+      await screen.saved()
+      await screen.page.reload()
+      await screen.ready()
+      const mirror = () => screen.page.evaluate(() => document.querySelector('textarea').value)
+      // 開き直した直後は、カーソルが先頭にあり、前後の文が見える。何も押さずに見る
+      await eventually(mirror, (value) => value === body, '開いた直後の入力欄に、本文が写っていない', 3000)
+      assert.equal(await screen.text(), body)
+      // 開いた直後に、変換の途中の文字を入れても、確定しても、本文のカーソルの所に入る
+      await screen.compose('へんかん')
+      await screen.commit('変換')
+      assert.equal(await screen.text(), `変換${body}`, '開いた直後の変換が、本文に入らない')
+      // 開いた直後のソフトキーボードの消す操作が、写しを通して本文に効く（パソコンのまねが作れる Chromium だけ）
+      if (!screen.cdp) return
+      await screen.imeBackspace()
+      assert.equal(await screen.text(), `変${body}`, '開いた直後の消す操作が、本文に効かない')
+      await ordinary(screen, env)
+    }, env.options)
+
     await check(`変な操作：選んで、同じ文を入れても、増えも消えもしない。「元に戻す」で、1つずつ戻る・${env.name}`, async ({ open }) => {
       const screen = await open(init())
       const { tap } = hand(screen, env)

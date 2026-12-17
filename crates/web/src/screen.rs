@@ -321,9 +321,9 @@ impl Screen {
             }
             self.editor.update(cx, |editor, cx| {
                 if first {
-                    editor.open(cx);
+                    editor.open(window, cx);
                 } else if gained || reading {
-                    editor.refresh(cx);
+                    editor.refresh(window, cx);
                 }
                 editor.set_mode(next, window, cx);
             });
@@ -367,7 +367,7 @@ impl Screen {
                         screen.book.find_scene();
                         screen.editor.update(cx, |editor, cx| {
                             editor.set_mode(Mode::ReadOnly, window, cx);
-                            editor.refresh(cx);
+                            editor.refresh(window, cx);
                         });
                         screen.sort_title(window, cx);
                         screen.renew(window, cx);
