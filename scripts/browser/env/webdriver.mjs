@@ -520,6 +520,13 @@ class Page {
 
   /** 見えている範囲の絵。`clip` は、ページの座標での切り取り。 */
   screenshot({ path, clip } = {}) {
+    // 写真に画面の絵が写らない環境では、画素で比べる試験は、確かめられない。比べる前に、対象外として止める
+    if (this.context.options.paint === false) {
+      const error = new Error('画面の写真は使えない')
+      error.outOfScope =
+        '対象外（途中から）：WebDriver の写真に、画面の canvas が写らない（GPU の無い macOS の機械。2D も WebGL も白く写る）。画素で比べる試験は Chromium で見る'
+      return Promise.reject(error)
+    }
     return this.act(async () => {
       const base64 = await this.driver.session('GET', '/screenshot')
       let bytes = Buffer.from(base64, 'base64')
@@ -701,7 +708,7 @@ class Context {
  * `start()` は、新しい session を作った `Driver` を返す。`synthetic` は、変換と文字の出来事を作る（`synthetic.mjs`）。
  * `scripts` は、開く前の台本の置き場（`register(source)` が番号を返し、`get(番号)` が本文を返す）。
  */
-export const webdriver = ({ start, synthetic, scripts }) => {
+export const webdriver = ({ start, synthetic, scripts, paint = true }) => {
   let driver
   const end = async () => {
     await driver?.end()
@@ -711,14 +718,14 @@ export const webdriver = ({ start, synthetic, scripts }) => {
   const borrow = async (options) => {
     await end()
     driver = await start()
-    const context = await new Context(driver, synthetic, scripts, options).init()
+    const context = await new Context(driver, synthetic, scripts, { ...options, paint }).init()
     return { context, close: end }
   }
   /** 保存したものが残るブラウザ。`restart` は、タブを閉じて開き直す。 */
   const launch = async (options = {}) => {
     await end()
     driver = await start()
-    const context = await new Context(driver, synthetic, scripts, { ...options, persistent: true }).init(true)
+    const context = await new Context(driver, synthetic, scripts, { ...options, persistent: true, paint }).init(true)
     return {
       context,
       restart: async () => {
@@ -739,7 +746,7 @@ export const webdriver = ({ start, synthetic, scripts }) => {
     if (kept?.path === path && driver?.id) return kept.context
     await end()
     driver = await start()
-    const context = kept?.context ?? new Context(driver, synthetic, scripts, { persistent: true })
+    const context = kept?.context ?? new Context(driver, synthetic, scripts, { persistent: true, paint })
     context.rebind(driver)
     await context.init(true)
     context.close = () => context.closeTabs()

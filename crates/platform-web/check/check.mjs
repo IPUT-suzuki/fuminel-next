@@ -264,8 +264,8 @@ await check('書いていたタブが閉じたら、残りのタブが引き継�
 })
 
 // 画面の処理を、ms の間だけ止める
-// 止める処理は次の周回で始め、先に返す。WebDriver は1つの session で同時に1つの命令しか動かせないので、
-// 止めている間も、ほかのタブへの命令が通るようにする
+// 止める処理は次の周回で始め、始める用意ができたところで返す（`end` が、止め終わるときに済む）。
+// WebDriver は1つの session で同時に1つの命令しか動かせないので、止めている間も、ほかのタブへの命令が通るようにする
 const freeze = async (page, ms) => {
   await page.evaluate((ms) => {
     setTimeout(() => {
@@ -273,18 +273,18 @@ const freeze = async (page, ms) => {
       while (performance.now() - start < ms);
     }, 0)
   }, ms)
-  await new Promise((done) => setTimeout(done, ms))
+  return { end: new Promise((done) => setTimeout(done, ms)) }
 }
 
 await check('前のタブが答えなければ、奪わずに知らせ、前のタブは書き続けられる', async (work) => {
   const writer = await open(context, url, { work })
   await type(writer, '前')
   const reader = await open(context, url, { work })
-  const stuck = freeze(writer, 12_000)
+  const stuck = await freeze(writer, 12_000)
   await takeOver(reader)
   await until(reader, 'read-only')
   assert.equal((await state(reader)).problem, 'TakeOver(NoAnswer)')
-  await stuck
+  await stuck.end
   // 止まっている間に溜まった古い頼みでは、手放さない
   for (let count = 0; count < 20; count++) {
     assert.ok(await tryType(writer, '後'), '前のタブが書けなくなった')

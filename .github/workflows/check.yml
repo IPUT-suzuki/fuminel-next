@@ -185,6 +185,11 @@ jobs:
         continue-on-error: true
         run: node scripts/browser/env/diag-safari.mjs
         if: matrix.shard == 1
+      - name: 調べものの Safari を片付ける
+        if: matrix.shard == 1 && always()
+        run: |
+          pkill -x Safari || true
+          pkill -x safaridriver || true
       # 撮った写真を残す（scripts/browser/env/webdriver.mjs）。落ちた試験で、何が写っていたかを見る
       - env:
           CHECK_SHOTS: ${{ runner.temp }}/shots

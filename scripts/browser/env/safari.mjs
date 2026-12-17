@@ -87,7 +87,8 @@ export const safari = ({ scripts }) => {
     }
   }
 
-  const wd = webdriver({ start, synthetic, scripts })
+  // 画面は canvas に描くが、GPU の無い macOS の機械では、WebDriver の写真に写らない（診断：diag-safari.mjs）。手元の別のドライバーでは写る
+  const wd = webdriver({ start, synthetic, scripts, paint: Boolean(custom) })
   const unsupported = (what) => () => {
     throw new Error(`未対応：${what}（試験の \`needs\` に書く）`)
   }

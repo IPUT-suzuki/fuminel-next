@@ -56,6 +56,7 @@ for (let tries = 0; tries < 100 && !driver; tries++) {
     await wait(100)
   }
 }
+let swift
 try {
   await driver.start({ browserName: 'safari' })
   const run = (script, ...args) => driver.session('POST', '/execute/sync', { script, args })
@@ -182,7 +183,7 @@ try {
   // --- 本物の日本語入力 ---
   // 入力ソース（日本語のローマ字入力）を有効にして選び、System Events で字を打ち、ページが受ける出来事の順を記録する。
   say('入力ソース（初め）', sh('defaults', ['read', 'com.apple.HIToolbox', 'AppleEnabledInputSources']).replace(/\s+/g, ' ').slice(0, 300))
-  const swift = join(mkdtempSync(join(tmpdir(), 'fuminel-ime-')), 'source.swift')
+  swift = join(mkdtempSync(join(tmpdir(), 'fuminel-ime-')), 'source.swift')
   writeFileSync(
     swift,
     `import Carbon
@@ -232,7 +233,9 @@ print("今の入力ソース：" + prop(TISCopyCurrentKeyboardInputSource().take
   say('IME の記録（本物のキーボード入力）', log.length ? log.join(' ／ ') : '何も届かなかった')
   say('IME のあとの欄', await Promise.race([run('return document.getElementById("t").value'), wait(20_000).then(() => '（20秒返らなかった）')]))
 } finally {
-  await driver?.end()
+  // 日本語の入力ソースを選んだままにすると、あとの試験のキーが日本語入力に取られる。必ず戻す
+  if (swift) say('入力ソースを戻す', sh('swift', [swift, 'com.apple.keylayout.US']).split('\n').slice(-2).join(' ／ '))
+  await Promise.race([driver?.end(), wait(10_000)])
   child.kill()
   page.close()
   if (process.env.GITHUB_STEP_SUMMARY) {

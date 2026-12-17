@@ -117,8 +117,14 @@ export const check = async (name, run, { alone = false, needs = [] } = {}) => {
       result.note = lacking.join('。')
     } else result.note = await within(run(), LIMIT)
   } catch (error) {
-    result.ok = false
-    result.note = (error.stack ?? String(error)).split('\n').slice(0, 14).join('\n')
+    // 途中で、環境が確かめられないと分かった試験は、落とさず、理由を付けて対象外にする
+    if (typeof error.outOfScope === 'string') {
+      result.skipped = true
+      result.note = error.outOfScope
+    } else {
+      result.ok = false
+      result.note = (error.stack ?? String(error)).split('\n').slice(0, 14).join('\n')
+    }
   }
   const time = ((Date.now() - began) / 1000).toFixed(1)
   result.time = Number(time)

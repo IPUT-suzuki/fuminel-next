@@ -17,7 +17,16 @@ function collect() {
 
   // --- エラーとコンソール ---
   addEventListener('error', (event) => events.push(['pageerror', event.error ? text(event.error) : text(event.message)]))
-  addEventListener('unhandledrejection', (event) => events.push(['pageerror', text(event.reason)]))
+  // 失敗した Promise に、少しあとで受け口が付くことがある（アプリの裏の処理を待つ側が、次の周回で付ける）。
+  // Chromium はそれを「受けていない失敗」に数えないので、受け口が付かないまま少し経ったものだけを数える
+  const loose = new Set()
+  addEventListener('unhandledrejection', (event) => {
+    loose.add(event.promise)
+    setTimeout(() => {
+      if (loose.delete(event.promise)) events.push(['pageerror', text(event.reason)])
+    }, 300)
+  })
+  addEventListener('rejectionhandled', (event) => loose.delete(event.promise))
   const original = console.error.bind(console)
   console.error = (...args) => {
     events.push(['console', 'error', args.map(text).join(' ')])

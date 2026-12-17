@@ -64,3 +64,25 @@ test('知らない環境では、動かさない', () => {
   assert.equal(code, 2, out)
   assert.match(out, /知らない環境/)
 })
+
+test('途中で `outOfScope` を付けて投げた試験は、失敗にせず、理由を付けて対象外と数える', () => {
+  const script = `
+    import * as suite from ${JSON.stringify(suite)}
+    await suite.check('途中から', async () => {
+      throw Object.assign(new Error('写真は使えない'), { outOfScope: '対象外（途中から）：理由の文' })
+    })
+    await suite.check('ふつうの失敗', async () => {
+      throw new Error('本当の失敗')
+    })
+    suite.finish()
+  `
+  let out
+  try {
+    execFileSync(process.execPath, ['--input-type=module', '-e', script], { env: { ...process.env, GITHUB_STEP_SUMMARY: '' }, encoding: 'utf8' })
+  } catch (error) {
+    out = `${error.stdout}${error.stderr}`
+  }
+  assert.match(out, /対象外　途中から[^]*対象外（途中から）：理由の文/)
+  assert.match(out, /失敗　ふつうの失敗/)
+  assert.match(out, /2件のうち、失敗 1件、対象外 1件/)
+})

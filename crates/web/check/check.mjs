@@ -980,7 +980,7 @@ await check('編集を頼んだタブがすぐ閉じても、その間に打っ�
     await first.until((now) => now.mode === 'Writable')
     text = `${'a'.repeat(13)}\n${'a'.repeat(12)}${text}`
     const where = await first.page.evaluate(() => ({ focus: document.hasFocus(), active: document.activeElement?.tagName, visible: document.visibilityState }))
-    assert.equal(await first.text(), text, `${round + 1}回目：${JSON.stringify(where)}`)
+    assert.equal(await first.text(), text, `${round + 1}回目：${JSON.stringify({ ...where, modes: [...modes] })}`)
     await first.press('Control+Home')
   }
   assert.deepEqual(first.errors, [])
@@ -1159,7 +1159,7 @@ await check('編集を渡す途中で打った題名は、欄に残して知ら�
   await first.press('Enter')
   const kept = await first.until((now) => now.mode === 'ReadOnly')
   await tell(first, { time: 0 })
-  assert.deepEqual([kept.title, kept.titleField], ['灯台', '灯台守'])
+  assert.deepEqual([kept.title, kept.titleField], ['灯台', '灯台守'], JSON.stringify(kept))
   assert.match(kept.notice, /題名を保存できていません/)
   assert.equal(await asks(first), true)
   await second.until((now) => now.mode === 'Writable')
@@ -1178,7 +1178,8 @@ await check('編集を移せずに戻っても、題名の続きを打てる', a
   })
   await first.commit('守')
   await back()
-  assert.equal((await first.probe()).titleField, '灯台守')
+  const field = await first.probe()
+  assert.equal(field.titleField, '灯台守', JSON.stringify(field))
   await first.commit('の娘')
   await first.press('Enter')
   const now = await first.probe()
