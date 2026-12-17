@@ -318,7 +318,7 @@ await check('前のタブが答えなければ、奪わずに知らせ、前の�
   }
   await saved(writer)
   assert.equal((await state(reader)).access, 'read-only')
-})
+}, ['isolatedTab'])
 
 await check('頼んだタブがすぐに閉じても、前のタブは書き続けられる', async (work) => {
   const writer = await open(context, url, { work })
