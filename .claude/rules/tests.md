@@ -60,7 +60,7 @@ issue の設計に、変える操作ごとの行と4列（パソコン・縦書�
 
 - 手元の重い処理（組み立て、`node check.mjs`）は `scripts/heavy.sh <コマンド>` で包む。VM 全体で1つずつ順に動き、待つ間は鍵を持つ側を1行で出す。`CI` があるとき・入れ子のときは待たない。`flock` や `pgrep` で自分で待たない。手元で並べる画面の試験の数は、`parallel.mjs` がコア数の半分までに抑える
 - 手元で全部を回さない。CI で落ちたら、落ちた試験だけを手元で回して直す
-- 手元の Web 版は `PROFILE=fast` で組む（`heavy.sh env PROFILE=fast ./crates/web/build.sh`）（#283 で既定にするまで）。`CARGO_TARGET_DIR` を scratch に作らない
+- 手元の Web 版は既定の fast で組む（`heavy.sh ./crates/web/build.sh`。配信と速さの測定だけ `PROFILE=release`）。`CARGO_TARGET_DIR` を scratch に作らない
 - 揺れた試験は回し直して通さない。原因を直す。すぐ直せないときは、その試験を夜間だけに移して issue を立て、PR は止めない。夜間でも直らなければ消して、理由を issue に書く
 - 夜間だけに移すには、`scripts/browser/schedule-only.txt` に試験の名前の一部を1行で書き、`#` のあとに理由の issue 番号を書く。定期の回と、main への PR のときだけ動き、それ以外は「対象外」と数え、名前を1行ずつ出す（手元で動かすときは `CHECK_SCHEDULED=1`）
 
