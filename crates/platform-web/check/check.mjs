@@ -59,11 +59,11 @@ await check('打つのをやめて0.5秒で保存し、閉じて開き直して�
   assert.deepEqual(await state(page), { access: 'writing', saved: false, problem: undefined })
   const took = await page.evaluate(async () => {
     // 保存の時計は type_text の中の打鍵で動き出す。遅い機械では打つのに時間がかかり、
-    // 呼び出しの後から測ると下限を割るので、呼ぶ直前（最後の打鍵より前）を起点にする
-    const lastKey = performance.now()
+    // 呼び出しの後から測ると下限を割るので、呼ぶ前の時刻を起点にする
+    const before = performance.now()
     window.app.type_text('吾輩は猫である。')
     await new Promise((done) => (window.changed = () => window.app.state()[1] && done()))
-    return performance.now() - lastKey
+    return performance.now() - before
   })
   assert.ok(took > 490 && took < 1500 * slack, `${took}ms で保存した`)
   await type(page, '\n名前はまだ無い。')
