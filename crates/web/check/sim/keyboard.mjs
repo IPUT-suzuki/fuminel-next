@@ -13,7 +13,7 @@
 // 外付けのキーボードとして扱われない）だけ、終わりの値を 1 にする。
 import { execFileSync } from 'node:child_process'
 import { createReadStream } from 'node:fs'
-import { mkdir, writeFile, appendFile } from 'node:fs/promises'
+import { mkdir, readFile, writeFile, appendFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
 import { extname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -31,9 +31,24 @@ const label = `${mode}${shim ? '-shim' : ''}`
 // 組んだ dist を配る。localhost なので、https でなくても OPFS と暗号が使える
 const dist = process.env.CHECK_DIST ?? fileURLToPath(new URL('../../../../dist', import.meta.url))
 const types = { '.html': 'text/html', '.css': 'text/css', '.js': 'text/javascript', '.wasm': 'application/wasm' }
-const server = createServer((request, response) => {
+// ページの頭に、開く前の台本を差し込む：エラーと警告を window.simLog に集める。GPU=webgl なら WebGPU を隠し、
+// WebGL2 で描かせる（シミュレーターの WebGPU で描けるかを切り分けるため）
+const init = `window.simLog = []
+for (const level of ['error', 'warn']) {
+  const original = console[level]
+  console[level] = (...args) => { window.simLog.push(level + ': ' + args.map(String).join(' ')); original.apply(console, args) }
+}
+addEventListener('error', (event) => window.simLog.push('onerror: ' + event.message))
+addEventListener('unhandledrejection', (event) => window.simLog.push('rejection: ' + event.reason))
+${process.env.GPU === 'webgl' ? "Object.defineProperty(Navigator.prototype, 'gpu', { get: () => undefined })" : ''}`
+const server = createServer(async (request, response) => {
   const { pathname } = new URL(request.url, 'http://localhost')
   const name = pathname === '/' ? 'index.html' : pathname.slice(1)
+  if (name === '__sim/init.js') return response.writeHead(200, { 'content-type': 'text/javascript' }).end(init)
+  if (name === 'index.html') {
+    const html = await readFile(join(dist, name), 'utf8')
+    return response.writeHead(200, { 'content-type': 'text/html' }).end(html.replace('<head>', '<head><script src="/__sim/init.js"></script>'))
+  }
   createReadStream(join(dist, name))
     .on('open', () => response.writeHead(200, { 'content-type': types[extname(name)] ?? 'application/octet-stream' }))
     .on('error', () => response.writeHead(404).end())
@@ -42,24 +57,35 @@ const server = createServer((request, response) => {
 await new Promise((done) => server.listen(0, '127.0.0.1', done))
 const url = `http://localhost:${server.address().port}/?check`
 
-// 入っているシミュレーターから、いちばん新しい iOS の端末を選ぶ
+// シミュレーターの版は固定しない（.claude/rules/tests.md の「環境の版」）。入っている中でいちばん新しい正式版の
+// iOS を選ぶ。ベータは、名前か版に beta・RC の印があるか、ビルド番号が小文字で終わる（Apple のベータの付け方）もの
+const stable = (runtime) =>
+  !/beta|rc|preview/i.test(`${runtime.name} ${runtime.version}`) && !/[a-z]$/.test(runtime.buildversion ?? '')
 const pick = () => {
-  const { devices } = JSON.parse(execFileSync('xcrun', ['simctl', 'list', 'devices', 'available', '-j'], { encoding: 'utf8' }))
-  const runtimes = Object.keys(devices)
-    .filter((key) => /SimRuntime\.iOS-/.test(key) && devices[key].length)
-    .map((key) => ({ key, version: key.split('iOS-')[1].split('-').map(Number) }))
-    .sort((a, b) => b.version[0] - a.version[0] || b.version[1] - a.version[1])
+  const list = (what) => JSON.parse(execFileSync('xcrun', ['simctl', 'list', what, 'available', '-j'], { encoding: 'utf8' }))
+  const { runtimes } = list('runtimes')
+  const { devices } = list('devices')
+  const order = (a, b) => b.version.localeCompare(a.version, undefined, { numeric: true })
+  const ios = runtimes.filter((runtime) => runtime.platform === 'iOS' && runtime.isAvailable && stable(runtime)).sort(order)
   const wanted = mode === 'ipad' ? [/^iPad Air/, /^iPad \(/, /^iPad/] : [/^iPhone \d+$/, /^iPhone/]
-  for (const { key, version } of runtimes) {
+  for (const runtime of ios) {
     for (const pattern of wanted) {
-      const device = devices[key].find((d) => pattern.test(d.name))
-      if (device) return { ...device, platformVersion: version.join('.') }
+      const device = (devices[runtime.identifier] ?? []).find((d) => pattern.test(d.name))
+      if (device) return { ...device, platformVersion: runtime.version, build: runtime.buildversion }
     }
   }
-  throw new Error(`${mode} のシミュレーターが無い`)
+  throw new Error(`${mode} のシミュレーターが無い（正式版の iOS：${ios.map((r) => r.version).join(', ') || 'なし'}）`)
 }
 const device = pick()
-console.log(`端末：${device.name}（iOS ${device.platformVersion}、${device.udid}）`)
+const run = (command, ...args) => execFileSync(command, args, { encoding: 'utf8' }).trim().replace(/\s+/g, ' ')
+const versions = {
+  runner: `${process.env.ImageOS ?? '?'} ${process.env.ImageVersion ?? ''}`.trim(),
+  macos: run('sw_vers', '-productVersion'),
+  xcode: run('xcodebuild', '-version'),
+  device: device.name,
+  ios: `${device.platformVersion}（${device.build}）`,
+}
+console.log(`版：${JSON.stringify(versions)}`)
 
 const driver = await remote({
   hostname: '127.0.0.1',
@@ -141,6 +167,20 @@ try {
     if (i > 600) throw new Error('ページが読み終わらない')
     await wait(100)
   }
+  versions.safari = await driver.execute(() => navigator.userAgent.match(/Version\/[\d.]+/)?.[0] ?? navigator.userAgent)
+  await wait(1500)
+  const drawn = await driver.execute(() => ({
+    gpu: 'gpu' in navigator && !!navigator.gpu,
+    canvases: [...document.querySelectorAll('canvas')].map((c) => `${c.width}x${c.height}:${c.getAttribute('data-backend') ?? ''}`),
+    coarse: matchMedia('(pointer: coarse)').matches,
+    touchPoints: navigator.maxTouchPoints,
+    platform: navigator.platform,
+    probe: window.fuminel.probe(),
+    log: window.simLog,
+  }))
+  versions.gpu = process.env.GPU ?? 'webgpu'
+  console.log(`描画：${JSON.stringify(drawn)}`)
+  rows.push({ drawn })
   await driver.execute((shim) => {
     window.simEvents = []
     for (const type of ['keydown', 'beforeinput', 'focusin', 'focusout', 'pointerdown', 'pointerup', 'pointercancel']) {
@@ -172,7 +212,10 @@ try {
     }
     const data = new DataTransfer()
     data.setData('text/plain', '吾輩は猫である。名前はまだ無い。\n'.repeat(60))
-    document.querySelector('textarea').dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true }))
+    // Safari は ClipboardEvent を作るときの clipboardData を捨てるので、作ったあとに持たせる
+    const paste = new ClipboardEvent('paste', { bubbles: true, cancelable: true })
+    if (!paste.clipboardData) Object.defineProperty(paste, 'clipboardData', { value: data })
+    document.querySelector('textarea').dispatchEvent(paste)
   }, shim)
   await wait(500)
 
@@ -254,8 +297,7 @@ try {
     await hid('gh')
     const afterTap = await record('押し直して打った（gh）')
     const summary = {
-      device: device.name,
-      ios: device.platformVersion,
+      ...versions,
       shim,
       hardwareKeyboard: hardware,
       focusedByTap: focused.active,
@@ -300,8 +342,7 @@ try {
     await soft('z')
     const afterReopen = await record('押したあと打った（z）')
     const summary = {
-      device: device.name,
-      ios: device.platformVersion,
+      ...versions,
       shim,
       rounds,
       keyboardAfterClosedDrag: closedDrag.keyboard,
@@ -320,7 +361,7 @@ try {
 } finally {
   await writeFile(join(out, `${label}.json`), JSON.stringify(rows, null, 2))
   if (process.env.GITHUB_STEP_SUMMARY) {
-    const lines = [`### ${label}（${device.name}・iOS ${device.platformVersion}）`, '', '| 手順 | 本文の末尾 | 入力先 | 画面のキーボード | 見えている高さ | 出来事 |', '|---|---|---|---|---|---|']
+    const lines = [`### ${label}（${device.name}・iOS ${device.platformVersion}）`, '', `版：${Object.entries(versions).map(([key, value]) => `${key} ${value}`).join(' ／ ')}`, '', '| 手順 | 本文の末尾 | 入力先 | 画面のキーボード | 見えている高さ | 出来事 |', '|---|---|---|---|---|---|']
     for (const row of rows.filter((row) => row.step)) {
       const events = row.events.map((e) => `${e.type}:${e.key ?? e.pointer ?? e.target}`).join(' ')
       lines.push(`| ${row.step} | ${JSON.stringify(row.text.slice(-12))} | ${row.active} | ${row.keyboard ? '出ている' : '出ていない'} | ${row.viewport}/${row.inner} | ${events} |`)
