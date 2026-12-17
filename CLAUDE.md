@@ -24,7 +24,7 @@
 
 組み立てと画面・保存の試験は重いので、`scripts/heavy.sh <コマンド>` で包む。VM 全体で1つずつ順に動き、待つ間は鍵を持つ側を1行で出す（入れ子と CI では待たない）。`flock` や `pgrep` で自分で待たない。
 
-要るもの：Rust（版は `rust-toolchain.toml`）、`wasm-bindgen-cli`（`Cargo.lock` の `wasm-bindgen` と同じ版）。`CARGO_TARGET_DIR` を scratch に作らない（毎回一から組むことになる）。
+要るもの：Rust（版は `rust-toolchain.toml`）、`wasm-bindgen-cli`（`Cargo.lock` の `wasm-bindgen` と同じ版）。`CARGO_TARGET_DIR` を scratch に作らない（毎回一から組むことになる）。組んだ crate は VM の sccache で worktree の間で使い回している（当たりは `sccache --show-stats`、設定は `docs/operations.md`）。
 
 ## 構成
 
