@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { setTimeout as wait } from 'node:timers/promises'
-import { fakeKeyboard, keyboard, Screen, TITLE_AT } from './browser.mjs'
+import { eventually, fakeKeyboard, keyboard, Screen, TITLE_AT } from './browser.mjs'
 import { asked, lastView, parse, replay } from './replay.mjs'
 
 const KEYBOARD = 300
@@ -50,7 +50,7 @@ const tap = async (screen, [x, y]) => {
 const hold = async (screen, [x, y], time = 800) => {
   const touch = touching(screen)
   await touch('touchStart', [x, y])
-  await wait(time)
+  await wait(time) // 残す：押している長さそのものが入力
   await touch('touchEnd')
   await screen.settle()
 }
@@ -60,7 +60,7 @@ const slide = async (screen, [x, y], [dx, dy]) => {
   await touch('touchStart', [x, y])
   for (let i = 1; i <= 6; i++) {
     await touch('touchMove', [x + (dx * i) / 6, y + (dy * i) / 6])
-    await wait(130)
+    await wait(130) // 残す：動きの間隔。`pointermove` は 100 ミリ秒に1件しか記録されないので、それより空けること自体が入力
   }
   await touch('touchEnd')
   await screen.settle()
@@ -87,8 +87,7 @@ const select = async (screen, pitch) => {
 const useTool = async (screen, now, index) => {
   assert.ok(now[`tool${index}X`] > 0, `帯の ${index} 番目が無い：${JSON.stringify(now)}`)
   await tap(screen, [now[`tool${index}X`], now[`tool${index}Y`]])
-  await wait(300)
-  await screen.settle()
+  await screen.quiet(300)
 }
 const button = (screen) =>
   screen.page.evaluate(() => {
@@ -126,27 +125,28 @@ const assertNoSecrets = (text, where) => {
  * 取る操作。押す・長押し・なぞる・キーボードの出し入れ・変換・コピーを、指と変換だけで流す。
  * 本文は `SAMPLE` を入れて開き直したもの。`pitch` は 1字の大きさ。
  */
+// 操作の間は、記録に残る時刻の間隔になる。画面が描くのを止めている長さ（以上）で空ける。混んだ機械では、画面が追いつくまで延びる
 export const play = async (screen, { vertical, pitch }) => {
   const first = await screen.probe()
   await tap(screen, after(first, pitch, 8))
-  await wait(700)
+  await screen.quiet(700)
   await keyboard(screen, KEYBOARD)
   if (vertical) await screen.until((now) => now.split === 1)
   await screen.commit('あ')
-  await wait(200)
+  await screen.quiet(200)
   await screen.compose('かな')
-  await wait(200)
+  await screen.quiet(200)
   await screen.commit('かな')
-  await wait(300)
+  await screen.quiet(300)
   const chosen = await select(screen, pitch)
   await useTool(screen, chosen, 2)
-  await wait(300)
+  await screen.quiet(300)
   await tap(screen, after(first, pitch, 14))
-  await wait(600)
+  await screen.quiet(600)
   await slide(screen, vertical ? [150, 300] : [200, 500], vertical ? [100, 0] : [0, -120])
-  await wait(400)
+  await screen.quiet(400)
   await keyboard(screen, 0)
-  await wait(300)
+  await screen.quiet(300)
 }
 
 /** 本文を入れて保存し、閉じてから、`?record` を付けて開き直す。始めた時の字数が、入れた本文の字数になる。 */
@@ -176,7 +176,7 @@ export const checkRecord = async ({ check, server, PHONE, SAMPLE, asksKeyboard }
       assert.ok(await asksKeyboard(screen))
       await keyboard(screen, KEYBOARD)
       if (vertical) await screen.until((now) => now.split === 1)
-      await wait(700)
+      await screen.quiet(700)
       // 打つ・変換
       await screen.commit('あ')
       await screen.compose('かな')
@@ -187,7 +187,7 @@ export const checkRecord = async ({ check, server, PHONE, SAMPLE, asksKeyboard }
       await useTool(screen, chosen, 2)
       // 写せたあとは「コピーしました」に替わって消える。選んだ所を押すと、帯がまた出る
       const gone = await screen.until((now) => now.copied === 0 && now.toolCount === 0)
-      await wait(500)
+      await screen.quiet(500) // 前の押しと続けて数えない
       await tap(screen, [gone.bandX, gone.bandY])
       await useTool(screen, await screen.until((now) => now.toolCount > 0), 4)
       // なぞる。動きは 100 ミリ秒に1件なので、間を空けて動かす
@@ -200,7 +200,7 @@ export const checkRecord = async ({ check, server, PHONE, SAMPLE, asksKeyboard }
       await screen.page.mouse.click(100, 30)
       // 見えている範囲の動き
       await screen.page.evaluate(() => window.glitch(12, 60))
-      await wait(150)
+      await screen.quiet(150)
       await screen.page.setViewportSize({ width: 390, height: 700 })
       await screen.page.setViewportSize({ width: 390, height: 720 })
       await screen.page.evaluate(() => window.dispatchEvent(new Event('orientationchange')))
@@ -298,7 +298,7 @@ export const checkRecord = async ({ check, server, PHONE, SAMPLE, asksKeyboard }
       // 「記録をコピー」で取り出したものにも無い
       const { x, y } = await button(screen)
       await tap(screen, [x, y])
-      await wait(300)
+      await eventually(async () => (await button(screen)).text, (text) => text === 'コピーしました', '記録をコピーしても、「コピーしました」に替わらない')
       const copied = await board(screen)
       assertNoSecrets(copied, 'コピーした記録')
       assert.ok(!copied.includes('吾輩'))
@@ -338,7 +338,7 @@ export const checkRecord = async ({ check, server, PHONE, SAMPLE, asksKeyboard }
       await tap(screen, after(await screen.probe(), pitch, 8))
       await keyboard(screen, KEYBOARD)
       if (vertical) await screen.until((now) => now.split === 1)
-      await wait(700)
+      await screen.quiet(700)
       assert.ok(await asksKeyboard(screen))
       const before = await dump(screen)
       const head = (await screen.probe()).head
@@ -355,12 +355,11 @@ export const checkRecord = async ({ check, server, PHONE, SAMPLE, asksKeyboard }
       await touch('touchStart', [box.x, box.y])
       await touch('touchMove', [box.x + 120, box.y - 120])
       await touch('touchEnd')
-      await wait(300)
+      await wait(300) // 残す：何も起きないことを、時間をおいて見る間
       assert.equal((await button(screen)).text, '記録をコピー', 'ずらして離したのに効いた')
       // 押す
       await tap(screen, [box.x, box.y])
-      await wait(300)
-      assert.equal((await button(screen)).text, 'コピーしました')
+      await eventually(async () => (await button(screen)).text, (text) => text === 'コピーしました', '押しても、「コピーしました」に替わらない')
       assert.deepEqual(await reached(screen), [], 'ボタンの上の操作が、画面に届いた')
       assert.equal((await screen.probe()).head, head, 'カーソルが動いた')
       assert.ok(await asksKeyboard(screen), 'キーボードを頼むのをやめた')
@@ -370,12 +369,10 @@ export const checkRecord = async ({ check, server, PHONE, SAMPLE, asksKeyboard }
       const copied = JSON.parse(await board(screen))
       assert.deepEqual(copied.events, before.events, 'コピーした記録が、押す前までのものと違う')
       // 2秒で戻る
-      await wait(2200)
-      assert.equal((await button(screen)).text, '記録をコピー')
+      await eventually(async () => (await button(screen)).text, (text) => text === '記録をコピー', '2秒たっても、「記録をコピー」に戻らない')
       // 10回続けて押す
       for (let i = 0; i < 10; i++) await tap(screen, [box.x, box.y])
-      await wait(300)
-      assert.equal((await button(screen)).text, 'コピーしました')
+      await eventually(async () => (await button(screen)).text, (text) => text === 'コピーしました', '10回押しても、「コピーしました」に替わらない')
       assert.equal(await screen.page.evaluate(() => document.querySelectorAll('#record-window').length), 0)
       // 試験が読んだクリップボード（readText）は、記録に入るので除く。ボタンが書いたものは、入らない
       const mine = (record) => record.events.filter(([, name, method]) => name !== 'clipboard' || method !== 'readText')
@@ -395,7 +392,7 @@ export const checkRecord = async ({ check, server, PHONE, SAMPLE, asksKeyboard }
       const pitch = await pitchOf(screen, vertical)
       await tap(screen, after(await screen.probe(), pitch, 8))
       await keyboard(screen, KEYBOARD)
-      await wait(700)
+      await screen.quiet(700)
       const head = (await screen.probe()).head
       await screen.page.evaluate(() => (window.gate.deny = 'write'))
       await watchApp(screen)
@@ -403,7 +400,7 @@ export const checkRecord = async ({ check, server, PHONE, SAMPLE, asksKeyboard }
       // 続けて押しても、窓は1つ
       for (let i = 0; i < 3; i++) await tap(screen, [x, y])
       await screen.page.waitForSelector('#record-window')
-      await wait(200)
+      await screen.quiet(200)
       const shown = await screen.page.evaluate(() => {
         const field = document.getElementById('record-text')
         const { left, top, right, bottom } = document.getElementById('record-window').getBoundingClientRect()
@@ -435,7 +432,7 @@ export const checkRecord = async ({ check, server, PHONE, SAMPLE, asksKeyboard }
         return [left + width / 2, top + height / 2]
       })
       await tap(screen, close)
-      await wait(200)
+      await screen.page.waitForSelector('#record-window', { state: 'detached' })
       assert.equal(await screen.page.$('#record-window'), null)
       assert.deepEqual((await reached(screen)).filter((type) => type !== 'focusin'), [], 'ボタンと窓の上の操作が、画面に届いた')
       // 本文のカーソルは動かず、押した操作は記録に無い
@@ -486,8 +483,7 @@ export const checkRecord = async ({ check, server, PHONE, SAMPLE, asksKeyboard }
     await screen.compose('かな')
     const { x, y } = await button(screen)
     await tap(screen, [x, y])
-    await wait(300)
-    assert.equal((await button(screen)).text, 'コピーしました')
+    await eventually(async () => (await button(screen)).text, (text) => text === 'コピーしました', '変換の途中で押しても、「コピーしました」に替わらない')
     assert.ok(await asksKeyboard(screen), '変換の途中で、入力欄から焦点が外れた')
     await screen.commit('かな')
     const text = await screen.text()

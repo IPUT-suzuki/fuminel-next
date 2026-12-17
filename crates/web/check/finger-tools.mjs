@@ -6,7 +6,7 @@
 import assert from 'node:assert/strict'
 import { setTimeout as wait } from 'node:timers/promises'
 import { slack } from '../../../scripts/browser/suite.mjs'
-import { fakeKeyboard, keyboard } from './browser.mjs'
+import { eventually, fakeKeyboard, keyboard } from './browser.mjs'
 
 const KEYBOARD = 300
 const PASTED = '貼る文です。'
@@ -17,7 +17,7 @@ const PASTED = '貼る文です。'
  * `hangReads`・`hangWrites` は、次のその回数の頼みに、`release()` するまで答えない。読みは、頼んだ時の中身で答える。
  */
 const spy = () => {
-  const spy = { reads: 0, writes: 0, readDelay: 0, writeDelay: 0, answer: undefined, refuse: false, hangReads: 0, hangWrites: 0, held: [] }
+  const spy = { reads: 0, writes: 0, done: 0, readDelay: 0, writeDelay: 0, answer: undefined, refuse: false, hangReads: 0, hangWrites: 0, held: [] }
   // `release()` で、答えの来ないままにしていた頼みに、その時の中身で答える
   spy.release = () => spy.held.splice(0).forEach((answer) => answer())
   window.spy = spy
@@ -25,6 +25,7 @@ const spy = () => {
   const read = clipboard.read.bind(clipboard)
   const write = clipboard.write.bind(clipboard)
   const writeText = clipboard.writeText.bind(clipboard)
+  // 遅い答えをまねる。試験が待つ間ではなく、クリップボードの答えを遅らせる側の時間
   const sleep = (time) => new Promise((done) => setTimeout(done, time))
   clipboard.read = async () => {
     spy.reads++
@@ -46,8 +47,12 @@ const spy = () => {
       await new Promise((answer) => spy.held.push(answer))
     }
     await sleep(spy.writeDelay)
-    if (spy.refuse) throw new DOMException('denied', 'NotAllowedError')
-    return write(items)
+    try {
+      if (spy.refuse) throw new DOMException('denied', 'NotAllowedError')
+      return await write(items)
+    } finally {
+      spy.done++
+    }
   }
   clipboard.writeText = async (text) => {
     spy.writes++
@@ -56,14 +61,39 @@ const spy = () => {
       await new Promise((answer) => spy.held.push(answer))
     }
     await sleep(spy.writeDelay)
-    if (spy.refuse) throw new DOMException('denied', 'NotAllowedError')
-    return writeText(text)
+    try {
+      if (spy.refuse) throw new DOMException('denied', 'NotAllowedError')
+      return await writeText(text)
+    } finally {
+      spy.done++
+    }
   }
 }
 
 export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touching, tap, flick, asksKeyboard }) => {
   const clipboard = (screen) => screen.page.evaluate(() => navigator.clipboard.readText())
-  const counts = (screen) => screen.page.evaluate(() => ({ reads: window.spy.reads, writes: window.spy.writes }))
+  const counts = (screen) => screen.page.evaluate(() => ({ reads: window.spy.reads, writes: window.spy.writes, done: window.spy.done }))
+  /** 本文が `expected` になるのを待つ。クリップボードの答えや指の出来事は、画面を描いたあとに本文へ届く。 */
+  const textIs = async (screen, expected, message) => {
+    await eventually(() => screen.text(), (now) => now === expected, message ?? '本文が違う', 10000 * slack)
+    assert.equal(await screen.text(), expected, message)
+  }
+  /** クリップボードの中身が `expected` になるのを待つ。 */
+  const clipboardIs = async (screen, expected, message) => {
+    await eventually(() => clipboard(screen), (now) => now === expected, message ?? 'クリップボードの中身が違う', 10000 * slack)
+    assert.equal(await clipboard(screen), expected, message)
+  }
+  /** `key`（reads・writes・done）が `expected` 以上になるのを待ち、ちょうどであることを確かめる。 */
+  const countIs = async (screen, key, expected, message) => {
+    await eventually(() => counts(screen), (now) => now[key] >= expected, message ?? `${key} の数が足りない`, 10000 * slack)
+    assert.equal((await counts(screen))[key], expected, message)
+  }
+  /** クリップボードへの書き込みの答えが、`count` 回ぶん届くのを待つ。 */
+  const answered = (screen, count, message) =>
+    eventually(() => counts(screen), (now) => now.done >= count, message, 10000 * slack)
+  /** 前の押しと続けて数えられないよう、押しの間を空ける。続けて押すと、単語を選ぶ2回押しになる。 */
+  // 残す：2回押しと見なされる間より空けること自体が、これらの試験の前提
+  const apart = (time = 600) => wait(time)
   /** 試験のための中身を、クリップボードに入れる。数には入れない。 */
   const fill = async (screen, text) => {
     await screen.page.evaluate((text) => navigator.clipboard.writeText(text), text)
@@ -71,11 +101,15 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
   }
   const setSpy = (screen, values) => screen.page.evaluate((values) => Object.assign(window.spy, values), values)
 
-  /** 長く置いて、離す。長押しは 0.5 秒から。 */
-  const hold = async (screen, [x, y], time = 800) => {
+  /**
+   * 長く置いて、離す。長押しは 0.5 秒から。`ready` が関数なら、画面がそれを満たす（長押しとして受けた）のを待ってから離す。
+   * 数なら、その時間だけ置く。長押しの長さそのものが試験の対象のときだけ使う。
+   */
+  const hold = async (screen, [x, y], ready = (now) => now.end > now.start) => {
     const touch = touching(screen)
     await touch('touchStart', [x, y])
-    await wait(time)
+    if (typeof ready === 'number') await wait(ready) // 残す：置いている長さそのものが試験の対象
+    else await screen.until(ready)
     await touch('touchEnd')
     await screen.settle()
   }
@@ -84,7 +118,6 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
     const [x, y] = [now[`tool${index}X`], now[`tool${index}Y`]]
     assert.ok(x > 0 && y > 0, `帯の ${index} 番目が無い：${JSON.stringify(now)}`)
     await tap(screen, x, y)
-    await wait(200) // クリップボードとのやりとりは、画面の状態に出ない
     await screen.settle()
   }
 
@@ -141,7 +174,7 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
   /** コピーのあと消えた帯を、選んだ所を押して出す。 */
   const showAgain = async (screen) => {
     const now = await copiedThenGone(screen)
-    await wait(500) // 直前の押しから間を空ける。続けて押すと、単語を選ぶ2回押しになる
+    await apart(500)
     await tap(screen, now.bandX, now.bandY)
     return screen.until((now) => now.toolCount > 0)
   }
@@ -150,11 +183,11 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
    * 新しい作品の先頭など、指で置いたカーソルでない所は、1回目では出ない。
    */
   const showBare = async (screen, pitch) => {
-    await wait(600) // 直前の押しから間を空ける。続けて押すと、単語を選ぶ2回押しになる
+    await apart()
     const now = await screen.probe()
     await tap(screen, ...onCaret(now, pitch))
     if ((await screen.probe()).toolCount === 0) {
-      await wait(600)
+      await apart()
       await tap(screen, ...onCaret(await screen.probe(), pitch))
     }
     return screen.until((now) => now.toolCount > 0 && now.start === now.end)
@@ -165,7 +198,7 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
     await tap(screen, ...after(now, pitch, chars))
     const placed = await screen.probe()
     assert.equal(placed.toolCount, 0, '1回押しただけで帯が出た')
-    await wait(600) // 続けて押すと、単語を選ぶ2回押しになる
+    await apart()
     return showBare(screen, pitch)
   }
 
@@ -190,15 +223,15 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
         const { chosen, word } = await select(screen, pitch)
         assert.equal(chosen.toolCount, 5, 'ルビ・傍点・コピー・切り取り・貼り付け')
         await press(screen, chosen, 2)
-        assert.equal(await clipboard(screen), word)
+        await clipboardIs(screen, word)
         const copied = await showAgain(screen)
         assert.deepEqual([copied.start, copied.end, copied.toolCount], [chosen.start, chosen.end, 5], 'コピーしても、選んだままで、押すと帯が出る')
-        assert.equal(await screen.text(), SAMPLE)
+        await textIs(screen, SAMPLE)
         // 切り取り
         await press(screen, copied, 3)
         const cut = SAMPLE.replace(word, '')
-        assert.equal(await screen.text(), cut)
-        assert.equal(await clipboard(screen), word)
+        await textIs(screen, cut)
+        await clipboardIs(screen, word)
         assert.equal((await screen.probe()).toolCount, 0, '切り取ったあとも帯が残った')
         // カーソルの所に貼り付ける。1回目はカーソルを動かすだけで、2回目で帯が出る
         const bare = await place(screen, pitch, 3)
@@ -207,11 +240,11 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
         const head = bare.head
         await press(screen, bare, 0)
         const pasted = `${cut.slice(0, head)}${word}${cut.slice(head)}`
-        assert.equal(await screen.text(), pasted)
+        await textIs(screen, pasted)
         assert.equal((await screen.probe()).toolCount, 0)
         // 1回の「元に戻す」で、貼り付ける前に戻る
         await screen.press('Control+z')
-        assert.equal(await screen.text(), cut)
+        await textIs(screen, cut)
         // すべて選択。そのあと、コピーすると全部入る
         await showBare(screen, pitch)
         const all = await screen.probe()
@@ -220,13 +253,13 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
         assert.deepEqual([selected.start, selected.end], [0, selected.length])
         assert.equal(selected.toolCount, 5)
         await press(screen, selected, 2)
-        assert.equal(await clipboard(screen), cut)
+        await clipboardIs(screen, cut)
         // 選んだ文を、貼り付けで置き換える
         await fill(screen, PASTED)
         await press(screen, await showAgain(screen), 4)
-        assert.equal(await screen.text(), PASTED)
+        await textIs(screen, PASTED)
         await screen.commit('あ')
-        assert.equal(await screen.text(), `${PASTED}あ`, '続けて書けない')
+        await textIs(screen, `${PASTED}あ`, '続けて書けない')
         assert.deepEqual(screen.errors, [])
       }, PHONE)
 
@@ -235,14 +268,14 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
         await fill(screen, PASTED)
         const now = await screen.probe()
         // 字の無い所を長押しする。選べる単語が無い
-        await hold(screen, [now.caretX, now.caretY])
+        await hold(screen, [now.caretX, now.caretY], (now) => now.toolCount > 0)
         const bare = await screen.until((now) => now.toolCount > 0)
         assert.deepEqual([bare.start, bare.end, bare.toolCount], [0, 0, 1], '空の作品の帯は、貼り付けだけ')
         await press(screen, bare, 0)
-        assert.equal(await screen.text(), PASTED)
+        await textIs(screen, PASTED)
         assert.equal((await screen.probe()).toolCount, 0)
         await screen.press('Control+z')
-        assert.equal(await screen.text(), '')
+        await textIs(screen, '')
         assert.deepEqual(screen.errors, [])
       }, PHONE)
     }
@@ -280,15 +313,15 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
       await gone('送っ', async () => {
         if (vertical) await flick(screen, [100, 400], [200, 0])
         else await flick(screen, [200, 500], [0, -150])
-        await wait(300)
+        await screen.quiet(300)
       })
       // 勢いが止まってから、先頭へ戻る
       for (let before = -1, now = (await screen.probe()).position; before !== now; ) {
-        await wait(150)
+        await wait(150) // 状態を見直す間隔
         ;[before, now] = [now, (await screen.probe()).position]
       }
       await screen.press('Control+Home')
-      await wait(300)
+      await screen.quiet(300)
       const top = await screen.probe()
       await hold(screen, after(top, pitch, 1))
       const word = await screen.until((now) => now.end > now.start)
@@ -305,18 +338,18 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
       await tap(screen, ...onCaret(top, pitch))
       assert.equal((await screen.probe()).toolCount, 0, '開いてすぐの先頭を1回押しただけで帯が出た')
       assert.ok(await asksKeyboard(screen), '押したのに、キーボードを頼まない')
-      await wait(600)
+      await apart()
       await tap(screen, ...onCaret(await screen.probe(), pitch))
       const second = await screen.until((now) => now.toolCount > 0)
       assert.equal(second.toolCount, 2, '2回目で出ない')
       // 3回目で消え、4回目でまた出る
       for (const [times, count] of [['3', 0], ['4', 2]]) {
-        await wait(600)
+        await apart()
         await tap(screen, ...onCaret(await screen.probe(), pitch))
         assert.equal((await screen.probe()).toolCount, count, `${times}回目`)
       }
       // カーソルを置き直すと、また1回目は出ない
-      await wait(600)
+      await apart()
       await tap(screen, ...after(await screen.probe(), pitch, 8))
       assert.equal((await screen.probe()).toolCount, 0)
       // キーボードが出ている間は、カーソルの所を押せば、すぐ出る
@@ -329,7 +362,7 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
       await keyboard(screen, 0)
       assert.equal((await screen.probe()).toolCount, 0)
       await screen.press('Control+Home')
-      await wait(600)
+      await apart()
       await tap(screen, ...onCaret(await screen.probe(), pitch))
       assert.equal((await screen.probe()).toolCount, 0, '閉じたあと、1回目で出た')
       assert.deepEqual(screen.errors, [])
@@ -341,18 +374,18 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
       const now = await screen.probe()
       await tap(screen, now.caretX, now.caretY)
       assert.equal((await screen.probe()).toolCount, 0, '空の作品を1回押しただけで帯が出た')
-      await wait(600)
+      await apart()
       await tap(screen, now.caretX, now.caretY)
       assert.equal((await screen.until((now) => now.toolCount > 0)).toolCount, 1)
       // 空の作品では、離れた所もカーソルの所になる。押せば消える
-      await wait(600)
+      await apart()
       await tap(screen, 200, 600)
       assert.equal((await screen.probe()).toolCount, 0, '離れた所を押しても、帯が残る')
-      await wait(600)
+      await apart()
       await tap(screen, now.caretX, now.caretY)
       const bare = await screen.until((now) => now.toolCount > 0)
       await press(screen, bare, 0)
-      assert.equal(await screen.text(), PASTED)
+      await textIs(screen, PASTED)
       assert.deepEqual(screen.errors, [])
     }, PHONE)
 
@@ -361,7 +394,7 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
       await screen.press(vertical ? 'ArrowLeft' : 'ArrowDown')
       const now = await screen.probe()
       assert.ok(now.caretX > 0)
-      await hold(screen, [now.caretX, now.caretY])
+      await hold(screen, [now.caretX, now.caretY], (now) => now.toolCount > 0)
       const bare = await screen.until((now) => now.toolCount > 0)
       assert.deepEqual([bare.start === bare.end, bare.toolCount], [true, 2])
       assert.deepEqual(screen.errors, [])
@@ -375,7 +408,7 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
       await screen.press('Control+Home')
       await screen.saved()
       const second = await open(`${vertical ? `${DIRECTION};` : ''}(${spy})()`)
-      assert.equal(await second.text(), SAMPLE)
+      await textIs(second, SAMPLE)
       assert.equal((await second.probe()).access, 'ReadOnly')
       // 読むだけの画面は、上に知らせが出て、本文が下へずれる。カーソルも描かないので、選んだ帯で測る
       await second.press('Control+a')
@@ -386,7 +419,7 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
       const there = ([x, y]) => [x, y + down]
       await tap(second, ...there(onCaret(ready, pitch)))
       assert.equal((await second.probe()).toolCount, 0, '開いてすぐの先頭を1回押しただけで帯が出た')
-      await wait(600)
+      await apart()
       await tap(second, ...there(onCaret(ready, pitch)))
       const bare = await second.until((now) => now.toolCount > 0)
       assert.equal(bare.toolCount, 1, 'すべて選択だけ')
@@ -394,11 +427,11 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
       const all = await second.probe()
       assert.deepEqual([all.start, all.end, all.toolCount], [0, all.length, 1], 'コピーだけ')
       await press(second, all, 0)
-      assert.equal(await clipboard(second), SAMPLE)
-      assert.equal(await second.text(), SAMPLE)
+      await clipboardIs(second, SAMPLE)
+      await textIs(second, SAMPLE)
       assert.equal((await second.probe()).access, 'ReadOnly')
       // 長押しで選んでも、コピーだけ
-      await wait(600)
+      await apart()
       await tap(second, ...there(after(ready, pitch, 6)))
       await hold(second, there(after(ready, pitch, 1)))
       const chosen = await second.until((now) => now.end > now.start && now.toolCount > 0)
@@ -419,24 +452,24 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
         await press(screen, chosen, 2)
         const gone = await copiedThenGone(screen)
         assert.deepEqual([gone.start, gone.end], [chosen.start, chosen.end], '選んだ所が変わった')
-        assert.equal(await clipboard(screen), word)
+        await clipboardIs(screen, word)
         // また出し、連打する。「切り取り」や、下の本文を押したことにならない
-        await wait(500)
+        await apart(500)
         await tap(screen, gone.bandX, gone.bandY)
         const again = await screen.until((now) => now.toolCount === 5)
         // 知らせの出ている間（1.2秒）よりも長く続ける
         for (let i = 0; i < 30; i++) {
           await tap(screen, again.tool2X, again.tool2Y)
-          await wait(60)
+          await wait(60) // 残す：連打の間隔。30回で、知らせの出ている 1.2 秒より長く続けること自体が試験の前提
         }
-        await wait(300)
+        await screen.quiet(300)
         const now = await screen.probe()
         assert.deepEqual([now.start, now.end], [chosen.start, chosen.end], '連打で、選んだ所が変わった')
-        assert.equal(await screen.text(), SAMPLE)
-        assert.equal(await clipboard(screen), word)
+        await textIs(screen, SAMPLE)
+        await clipboardIs(screen, word)
         // 帯を出し直して、切り取れる
         await press(screen, await showAgain(screen), 3)
-        assert.equal(await screen.text(), SAMPLE.replace(word, ''))
+        await textIs(screen, SAMPLE.replace(word, ''))
         await screen.commit('あ')
         assert.equal((await screen.text()).length, SAMPLE.length - word.length + 1, '続けて書けない')
         assert.deepEqual(screen.errors, [])
@@ -448,7 +481,9 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
       const { chosen } = await select(screen, pitch)
       await setSpy(screen, { refuse: true })
       await press(screen, chosen, 2)
-      await wait(300)
+      // 断られた答えが届き、画面がそれを受けるまで待つ
+      await answered(screen, 1, '写せなかった答えが届かない')
+      await screen.quiet(300)
       const now = await screen.probe()
       assert.deepEqual([now.copied, now.toolCount], [0, 5])
       // 書き込みの答えを待つ間に、別の所を選ぶ
@@ -457,7 +492,9 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
       await screen.press('Control+Home')
       await hold(screen, after(await screen.probe(), pitch, 6))
       const other = await screen.until((now) => now.toolCount === 5 && now.start !== chosen.start)
-      await wait(1500)
+      // 遅れた書き込みの答えが届き、画面がそれを受けるまで待つ
+      await answered(screen, 2, '遅れた書き込みの答えが届かない')
+      await screen.quiet(300)
       const late = await screen.probe()
       assert.deepEqual([late.copied, late.toolCount, late.start], [0, 5, other.start])
       assert.deepEqual(screen.errors, [])
@@ -471,12 +508,14 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
       await screen.page.mouse.click(chosen.tool2X, chosen.tool2Y)
       const gone = await copiedThenGone(screen)
       assert.deepEqual([gone.start, gone.end], [chosen.start, chosen.end])
-      assert.equal(await clipboard(screen), SAMPLE.slice(chosen.start, chosen.end))
+      await clipboardIs(screen, SAMPLE.slice(chosen.start, chosen.end))
       await screen.press('Shift+ArrowLeft')
       await screen.until((now) => now.toolCount === 4)
       // キーでのコピーは、道具を隠さない
+      const written = (await counts(screen)).done
       await screen.press('Control+c')
-      await wait(300)
+      await answered(screen, written + 1, 'キーでのコピーが書かれない')
+      await screen.quiet(300)
       assert.equal((await screen.probe()).toolCount, 4)
       // 書き込みの答えを待つ間に、同じ所を選び直す。前の答えが来ても、出し直した道具は隠れない
       const again = async () => {
@@ -485,12 +524,15 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
       }
       const same = await again()
       await setSpy(screen, { writeDelay: 1000 })
+      const written2 = (await counts(screen)).done
       await screen.page.mouse.click(same.tool2X, same.tool2Y)
       await again()
-      await wait(1300)
+      // 遅れた書き込みの答えが届き、画面がそれを受けるまで待つ
+      await answered(screen, written2 + 1, '遅れた書き込みの答えが届かない')
+      await screen.quiet(300)
       const late = await screen.probe()
       assert.deepEqual([late.copied, late.toolCount], [0, 4], '前のコピーの答えで、選び直した道具が隠れた')
-      assert.equal(await screen.text(), SAMPLE)
+      await textIs(screen, SAMPLE)
       assert.deepEqual(screen.errors, [])
     })
   }
@@ -505,11 +547,13 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
       // 「貼り付け」に当たったときも、文が変わって分かるようにする
       await fill(screen, PASTED)
       for (const [x, y] of [[202, 136], [60, 110], [300, 110], [350, 200]]) {
-        await hold(screen, [x, y], 700)
-        await screen.until((now) => now.toolCount > 0)
+        // 前の回の帯が残っていると、出たのを長押しが済んだと取り違えるので、消してから押す
+        await screen.press('Escape')
+        await screen.until((now) => now.toolCount === 0)
+        await hold(screen, [x, y], (now) => now.toolCount > 0)
         for (let i = 0; i < 3; i++) await tap(screen, x, y)
-        await wait(600)
-        assert.equal(await screen.text(), text, `(${x}, ${y}) の長押しのあとすぐ押したら、文が変わった`)
+        await screen.quiet(600)
+        await textIs(screen, text, `(${x}, ${y}) の長押しのあとすぐ押したら、文が変わった`)
       }
       await screen.press('Control+End')
       let turn = 0
@@ -519,16 +563,15 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
           const line = `${++turn}番目の猫。`
           await screen.commit(line)
           text += line
-          await wait(500) // 前の連打と、続けて押したと数えさせない
-          assert.equal(await screen.text(), text)
+          await apart(500) // 前の連打と、続けて押したと数えさせない
+          await textIs(screen, text)
           for (let i = 0; i < 9; i++) {
             await tap(screen, x, y)
-            await wait(gap)
+            await wait(gap) // 残す：連打の間隔。何ミリ秒おきに押すかが試験の入力
           }
-          await wait(300)
-          await screen.settle()
-          assert.equal(await screen.text(), text, `(${x}, ${y}) を ${gap} ミリ秒おきに押したら、文が変わった`)
-          await wait(400)
+          await screen.quiet(300)
+          await textIs(screen, text, `(${x}, ${y}) を ${gap} ミリ秒おきに押したら、文が変わった`)
+          await screen.quiet(400)
           // 終わりを押して、選んだ所と帯を消す
           await screen.press('Control+End')
         }
@@ -545,10 +588,10 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
     await screen.page.evaluate(() => (window.spy.writes = 0))
     for (let i = 0; i < 10; i++) await tap(screen, chosen.tool3X, chosen.tool3Y)
     await screen.until((now) => now.length === SAMPLE.length - word.length, 15000)
-    assert.equal((await counts(screen)).writes, 1, '切り取りで、クリップボードへ2回以上書いた')
-    assert.equal(await screen.text(), SAMPLE.replace(word, ''))
+    await countIs(screen, 'writes', 1, '切り取りで、クリップボードへ2回以上書いた')
+    await textIs(screen, SAMPLE.replace(word, ''))
     await screen.press('Control+z')
-    assert.equal(await screen.text(), SAMPLE, '1回の元に戻すで戻らない')
+    await textIs(screen, SAMPLE, '1回の元に戻すで戻らない')
     await setSpy(screen, { writeDelay: 0 })
     // 貼り付け。答えを待つ間に押し続ける
     await setSpy(screen, { readDelay: 1500, reads: 0 })
@@ -556,8 +599,8 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
     await fill(screen, PASTED)
     for (let i = 0; i < 10; i++) await tap(screen, again.chosen.tool4X, again.chosen.tool4Y)
     await screen.until((now) => now.length === SAMPLE.length - again.word.length + PASTED.length, 15000)
-    assert.equal((await counts(screen)).reads, 1, '貼り付けで、クリップボードを2回以上読んだ')
-    assert.equal(await screen.text(), SAMPLE.replace(again.word, PASTED))
+    await countIs(screen, 'reads', 1, '貼り付けで、クリップボードを2回以上読んだ')
+    await textIs(screen, SAMPLE.replace(again.word, PASTED))
     await setSpy(screen, { readDelay: 0 })
     await screen.commit('あ')
     assert.ok((await screen.text()).includes(`${PASTED}あ`), '続けて書けない')
@@ -576,26 +619,24 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
       await touch('touchStart', [x, y])
       for (let i = 1; i <= 6; i++) {
         await touch('touchMove', [x - i * 25, y + i * 10])
-        await wait(16)
+        await wait(16) // 残す：指の動きの間隔
       }
       // 止めてから離す。勢いを付けると、次に押したのが、押したのではなく勢いを止めたことになる
-      await wait(250)
+      await wait(250) // 残す：止めてから離すこと自体が試験の前提
       await touch('touchEnd')
-      await wait(300)
-      await screen.settle()
-      assert.equal(await screen.text(), SAMPLE, `${index}番目：ずらして離したのに効いた`)
-      assert.equal(await clipboard(screen), '前の中身')
+      await screen.quiet(300)
+      await textIs(screen, SAMPLE, `${index}番目：ずらして離したのに効いた`)
+      await clipboardIs(screen, '前の中身')
     }
     const now = await screen.probe()
     assert.deepEqual([now.start, now.end], [chosen.start, chosen.end], 'ずらしたら選んだ所が変わった')
     // 0.7秒押して離す
     await screen.page.evaluate(() => (window.spy.writes = 0))
     await hold(screen, [now.tool3X, now.tool3Y], 700)
-    await wait(300)
 
-    assert.equal(await screen.text(), SAMPLE.replace(word, ''))
-    assert.equal((await counts(screen)).writes, 1)
-    assert.equal(await clipboard(screen), word)
+    await textIs(screen, SAMPLE.replace(word, ''))
+    await countIs(screen, 'writes', 1)
+    await clipboardIs(screen, word)
     assert.deepEqual(screen.errors, [])
   }, PHONE)
 
@@ -607,7 +648,7 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
     await press(screen, chosen, 4)
     await screen.commit('Ｘ')
     await screen.until((now) => now.length === SAMPLE.length - word.length + 1 + PASTED.length, 15000)
-    assert.equal(await screen.text(), SAMPLE.replace(word, `Ｘ${PASTED}`), '打った字が消えたか、貼る場所が違う')
+    await textIs(screen, SAMPLE.replace(word, `Ｘ${PASTED}`), '打った字が消えたか、貼る場所が違う')
     await screen.commit('あ')
     assert.ok((await screen.text()).includes(`${PASTED}あ`))
     assert.deepEqual(screen.errors, [])
@@ -621,20 +662,20 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
     await press(screen, chosen, 4)
     // 答えが来ない間に押し直しても、頼みは1回のまま
     for (let i = 0; i < 3; i++) await tap(screen, chosen.tool4X, chosen.tool4Y)
-    assert.equal((await counts(screen)).reads, 1)
-    assert.equal(await screen.text(), SAMPLE)
+    await countIs(screen, 'reads', 1)
+    await textIs(screen, SAMPLE)
     // 3秒を過ぎて押し直すと貼れる。そのとき、クリップボードの中身は替わっている
-    await wait(3200)
+    await wait(3200) // 残す：頼みの期限（3秒）を過ぎること自体が試験の前提
     await fill(screen, PASTED)
     await tap(screen, chosen.tool4X, chosen.tool4Y)
     await screen.until((now) => now.length === SAMPLE.length - word.length + PASTED.length, 15000)
-    assert.equal((await counts(screen)).reads, 2)
+    await countIs(screen, 'reads', 2)
     const pasted = SAMPLE.replace(word, PASTED)
-    assert.equal(await screen.text(), pasted)
+    await textIs(screen, pasted)
     // 前の答えが、いまごろ届いても、本文は変わらない
     await screen.page.evaluate(() => window.spy.release())
-    await wait(500)
-    assert.equal(await screen.text(), pasted, '捨てるはずの前の答えが貼られた')
+    await screen.quiet(500)
+    await textIs(screen, pasted, '捨てるはずの前の答えが貼られた')
     await screen.commit('あ')
     assert.ok((await screen.text()).includes(`${PASTED}あ`))
     assert.deepEqual(screen.errors, [])
@@ -647,8 +688,8 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
     const { chosen, word } = await select(screen, pitch)
     await press(screen, chosen, 4)
     await screen.until((now) => now.length === SAMPLE.length - word.length + PASTED.length, 20000 * slack)
-    assert.equal((await counts(screen)).reads, 1)
-    assert.equal(await screen.text(), SAMPLE.replace(word, PASTED))
+    await countIs(screen, 'reads', 1)
+    await textIs(screen, SAMPLE.replace(word, PASTED))
     assert.deepEqual(screen.errors, [])
   }, PHONE)
 
@@ -658,27 +699,27 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
     const { chosen, word } = await select(screen, pitch)
     await screen.page.evaluate(() => (window.spy.writes = 0))
     for (let i = 0; i < 3; i++) await tap(screen, chosen.tool3X, chosen.tool3Y)
-    assert.equal((await counts(screen)).writes, 1)
-    assert.equal(await screen.text(), SAMPLE, '答えが来ないのに消えた')
-    await wait(3200)
+    await countIs(screen, 'writes', 1)
+    await textIs(screen, SAMPLE, '答えが来ないのに消えた')
+    await wait(3200) // 残す：頼みの期限（3秒）を過ぎること自体が試験の前提
     await tap(screen, chosen.tool3X, chosen.tool3Y)
     const cut = SAMPLE.replace(word, '')
     await screen.until((now) => now.length === cut.length, 15000)
-    assert.equal((await counts(screen)).writes, 2)
-    assert.equal(await clipboard(screen), word)
+    await countIs(screen, 'writes', 2)
+    await clipboardIs(screen, word)
     // 戻して、選び直した所へ、前の答えが届いても、また消さない
     await screen.press('Control+z')
-    assert.equal(await screen.text(), SAMPLE)
+    await textIs(screen, SAMPLE)
     await screen.page.evaluate(() => window.spy.release())
-    await wait(500)
-    assert.equal(await screen.text(), SAMPLE, '捨てるはずの前の答えで、また消えた')
+    await screen.quiet(500)
+    await textIs(screen, SAMPLE, '捨てるはずの前の答えで、また消えた')
     assert.deepEqual(screen.errors, [])
   }, PHONE)
 
   await check(`${MISUSE}：変換の途中でカーソルの所を押すと、変換を確定し、帯は出さない`, async ({ open }) => {
     const { screen, pitch } = await begin(open, { vertical: true })
     await tap(screen, ...after(await screen.probe(), pitch, 3))
-    await wait(600)
+    await apart()
     await screen.compose('か')
     const composing = await screen.probe()
     assert.equal(composing.marked, 1)
@@ -696,7 +737,7 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
       const bare = await place(screen, pitch, 3)
       await press(screen, bare, 0)
       const { toast } = await screen.until((now) => now.toast)
-      assert.equal(await screen.text(), SAMPLE)
+      await textIs(screen, SAMPLE)
       return toast
     }
     assert.equal(await notice('empty'), '貼り付けられる文字がありません。')
@@ -710,7 +751,7 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
     const { chosen } = await select(screen, pitch)
     await press(screen, chosen, 4)
     await screen.until((now) => now.toast)
-    assert.equal(await screen.text(), SAMPLE)
+    await textIs(screen, SAMPLE)
     await setSpy(screen, { answer: undefined })
     await screen.commit('あ')
     assert.equal((await screen.text()).length, SAMPLE.length - (chosen.end - chosen.start) + 1, '続けて書けない')
@@ -748,12 +789,9 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
       await keyboard(screen, 0)
       await inside(`選んでいる・キーボードを閉じた ${i}`)
     }
-    await screen.page.setViewportSize({ width: 720, height: 390 })
-    await wait(300)
-    await screen.settle()
+    await screen.repainted(() => screen.page.setViewportSize({ width: 720, height: 390 }))
     await inside('選んでいる・横にした')
-    await screen.page.setViewportSize({ width: 390, height: 720 })
-    await wait(300)
+    await screen.repainted(() => screen.page.setViewportSize({ width: 390, height: 720 }))
     await inside('選んでいる・縦に戻した')
     // 選んでいないときの帯。キーボードを閉じると消える。出す間は残る
     await tap(screen, 100, 300)
@@ -805,7 +843,7 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
     await screen.press('Escape')
     const now = await screen.probe()
     await screen.page.mouse.click(now.caretX, now.caretY + 4)
-    await wait(600)
+    await apart()
     await screen.page.mouse.click(now.caretX, now.caretY + 4)
     assert.equal((await screen.probe()).toolCount, 0)
     assert.deepEqual(screen.errors, [])

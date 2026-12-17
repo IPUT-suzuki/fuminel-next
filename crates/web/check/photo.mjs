@@ -2,7 +2,7 @@
 // 使い方：../build.sh && pnpm run photo <写真を置くフォルダ> [名前の一部]
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { borrow, fakeKeyboard, faulty, keyboard, killable, launch, Screen, serve, tell } from './browser.mjs'
+import { borrow, fakeKeyboard, faulty, keyboard, killable, launch, Screen, serve, steady, tell } from './browser.mjs'
 
 const [folder, only = ''] = process.argv.slice(2)
 if (!folder) throw new Error('写真を置くフォルダを渡す')
@@ -152,7 +152,7 @@ for (const width of [900, 390]) {
       await long.page.mouse.move(200, 300)
       await long.page.mouse.wheel(0, 2400)
       await shot(long, '9-bar-scrolling')
-      await new Promise((done) => setTimeout(done, 1000))
+      await long.quiet(300) // バーが消えて、描くのが止まるまで
       await shot(long, '9-bar-quiet')
       const { barX, barY } = await long.probe()
       await long.page.mouse.move(barX, barY)
@@ -217,10 +217,10 @@ for (const width of [900, 390]) {
         [look, theme],
       )
       const page = await context.newPage()
-      await page.goto(`${url}/?parts`)
+      await page.goto(`${url}/?parts&check`)
       await page.waitForSelector('#loading', { state: 'detached' })
-      // 題名用と数字用の書体が届いて、描き終わるまで
-      await page.waitForTimeout(3500)
+      // 題名用と数字用の書体が届いて、描き終わるまで（描いた回数が止まるまで）
+      await steady(() => page.evaluate(() => window.fuminel.parts_paints()), 800, '見本ページの描くのが止まらない')
       await page.screenshot({ path: join(folder, `${name}.png`) })
       await close()
     }
@@ -243,7 +243,7 @@ for (const [width, height, touch] of [[900, 640, false], [390, 720, true]]) {
     await screen.settle()
     await screen.page.screenshot({ path: join(folder, `${name}-1-write.png`) })
     await screen.page.mouse.click(width - 50, 24)
-    await screen.page.waitForTimeout(700)
+    await screen.quiet(300) // メニューが開いて、描くのが止まるまで
     await screen.page.screenshot({ path: join(folder, `${name}-2-menu.png`) })
     await close()
   }

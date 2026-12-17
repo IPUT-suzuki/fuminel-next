@@ -4,7 +4,7 @@
 import assert from 'node:assert/strict'
 import { setTimeout as wait } from 'node:timers/promises'
 import { slack } from '../../../scripts/browser/suite.mjs'
-import { Screen } from './browser.mjs'
+import { eventually, Screen } from './browser.mjs'
 
 const LOOKS = ['machine', 'morph', 'cursor', 'margin', 'dot']
 const PC = { viewport: { width: 900, height: 640 } }
@@ -58,7 +58,7 @@ const calm = async (page) => {
     const now = await frames(page)
     if (now === last) return now
     last = now
-    await wait(400 * slack)
+    await wait(400 * slack) // 見直す間隔。400ms 続けて増えなければ止まったと見なす（その長さ自体が判定）
   }
   throw new Error('描き直しが止まらない')
 }
@@ -92,7 +92,7 @@ export const checkLooks = async ({ check, server }) => {
     await calm(page)
     assert.equal((await state(page)).split(' ')[0], LOOKS[order.at(-1)])
     const before = await frames(page)
-    await wait(1500 * slack)
+    await wait(1500 * slack) // 残す：何も起きないことを、時間をおいて見る間。止まったあとは、描かないこと
     assert.equal((await frames(page)) - before, 0, '止まったあとにも描いた')
     assert.deepEqual(errors, [])
   }, PC)
@@ -122,13 +122,13 @@ export const checkLooks = async ({ check, server }) => {
     const { page, errors } = await openParts(context, ['dot', 'light', null])
     await ready(page, server)
     assert.equal((await state(page)).split(' ')[0], 'dot')
-    await wait(2500 * slack)
-    const tries = server.fonts().filter((name) => name.startsWith('fonts/dot-')).length
-    assert.ok(tries >= 2, `読み直していない（${tries}回）`)
+    // 書体が届かない間は、読み直し続ける。2回以上頼むのを待つ
+    const dotTries = () => server.fonts().filter((name) => name.startsWith('fonts/dot-')).length
+    const tries = await eventually(dotTries, (count) => count >= 2, '読み直していない（頼んだ回数）')
     server.answer = () => undefined
     await page.waitForFunction(() => true)
     const deadline = Date.now() + 15000 * slack
-    for (; ; await wait(500)) {
+    for (; ; await wait(500)) { // 状態を見直す間隔
       const names = server.fonts().filter((name) => name.startsWith('fonts/dot-'))
       if (new Set(names).size >= 2 && names.length > tries) break
       assert.ok(Date.now() < deadline, 'ドットの書体を読み直して取れなかった')
