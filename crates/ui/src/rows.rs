@@ -1,0 +1,225 @@
+//! 一覧の行（目次、ゴミ箱など）。選んでいる行の印は、見た目ごとに違う。
+
+use gpui::{
+    AnyElement, App, Div, InteractiveElement as _, IntoElement, ParentElement as _, SharedString,
+    Styled, Window, canvas, div, fill, point, prelude::FluentBuilder as _, px, size,
+};
+use gpui_base::Button;
+
+use crate::{
+    button::{ring, weight},
+    glide::{Glide, Mark},
+    kit::{self, black, height, inner},
+    look::{Kind, Part, skin},
+    motion::{Pace, eased, lerp},
+};
+
+/// 行の並び。`selected` は、選んでいる行の番号。
+pub struct Rows {
+    selected: Option<usize>,
+    glide: Option<Glide>,
+}
+
+pub fn rows(id: &'static str, selected: Option<usize>, cx: &App) -> Rows {
+    let skin = skin(Part::Row, cx);
+    let glide = (skin.kind == Kind::Cursor).then(|| {
+        Glide::new(
+            id,
+            &skin,
+            selected,
+            skin.c.accent,
+            8.,
+            Mark::Block,
+            Pace::Out,
+        )
+    });
+    Rows { selected, glide }
+}
+
+/// 1行の中身。
+pub struct Entry {
+    pub id: &'static str,
+    pub label: SharedString,
+    /// 右端の数（字数など）
+    pub count: Option<SharedString>,
+    /// 章の中の行は、字下げする
+    pub indent: bool,
+    /// 長さの目安（0〜1）。機材の行の下に目盛りで出す
+    pub fill: Option<f32>,
+}
+
+impl Rows {
+    /// 行を並べる箱。行は、`Rows::row` で作る。
+    pub fn view(&self, rows: Vec<AnyElement>) -> Div {
+        div()
+            .relative()
+            .flex()
+            .flex_col()
+            .w_full()
+            .children(self.glide.as_ref().map(Glide::mark))
+            .children(rows)
+    }
+
+    pub fn row(&self, index: usize, entry: Entry, window: &Window, cx: &App) -> AnyElement {
+        let skin = skin(Part::Row, cx);
+        let c = skin.c;
+        let kind = skin.kind;
+        let on = self.selected == Some(index);
+        let tall = match kind {
+            Kind::Machine => 44.,
+            Kind::Morph => 44.,
+            Kind::Cursor => 38.,
+            Kind::Margin => 40.,
+            Kind::Dot => 38.,
+        };
+        let text = match kind {
+            Kind::Cursor if on => c.on_accent,
+            Kind::Morph if on => c.on_pop,
+            _ => c.text,
+        };
+        let mut left = match kind {
+            Kind::Dot => 24.,
+            _ => 8.,
+        };
+        if entry.indent {
+            left += match kind {
+                Kind::Dot => 14.,
+                Kind::Morph => 0.,
+                _ => 16.,
+            };
+        }
+        let count = entry.count.map(|count| {
+            div()
+                .ml_auto()
+                .flex_none()
+                .font_family(crate::fontset::number_font(kind))
+                .text_size(kit::small_size(&skin))
+                .text_color(if kind == Kind::Cursor && on {
+                    c.on_accent
+                } else if kind == Kind::Morph && on {
+                    c.on_pop
+                } else {
+                    c.muted
+                })
+                .child(count)
+        });
+        let label_font = crate::fontset::title_font(kind, &entry.label);
+        let item = Button::new(entry.id)
+            .relative()
+            .w_full()
+            .h(height(&skin, tall, window))
+            .pl(px(left * skin.zm))
+            .pr(skin.s(if kind == Kind::Morph { 16. } else { 8. }))
+            .gap(skin.s(8.))
+            .justify_start()
+            .cursor_pointer()
+            .font_family(kind.family())
+            .font_weight(weight(&skin))
+            .text_size(kit::text_size(&skin))
+            .text_color(text)
+            .focus_visible({
+                let accent = c.accent;
+                move |style| style.shadow(ring(accent))
+            })
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .font_family(label_font)
+                    .child(entry.label),
+            )
+            .children(count)
+            .children(self.glide.as_ref().map(|glide| glide.slot(index)));
+        let item = match kind {
+            Kind::Machine => {
+                let ticks = entry
+                    .fill
+                    .map(|fill| tick_bar(fill, if on { c.accent } else { c.line }, skin.zm));
+                item.rounded(skin.r(4.))
+                    .mb(skin.s(3.))
+                    .pb(skin.s(if ticks.is_some() { 11. } else { 4. }))
+                    .bg(c.key)
+                    .shadow(vec![inner(0., -3. * skin.zm, 0., black(0.13))])
+                    .when(on, |this| this.text_color(c.text))
+                    .children(ticks)
+            }
+            Kind::Morph => item
+                .mb(skin.s(4.))
+                .bg(if on { c.pink } else { c.soft })
+                .when(entry.indent, |this| {
+                    this.ml(skin.s(14.)).w(gpui::relative(0.94))
+                }),
+            Kind::Cursor => item.hover(|style| style.bg(c.hover)),
+            Kind::Margin => item
+                .rounded(skin.r(6.))
+                .when(on, |this| this.bg(c.tint))
+                .hover(|style| style.bg(c.hover)),
+            Kind::Dot => item
+                .when(on, |this| {
+                    this.child(
+                        div()
+                            .absolute()
+                            .left(px((left - 16.) * skin.zm))
+                            .child(crate::icon::marker(c.accent, 12. * skin.zm)),
+                    )
+                })
+                .hover(|style| style.bg(c.hover)),
+        };
+        if kind == Kind::Morph {
+            let (round, square) = (22. * skin.rd * skin.zm, 8. * skin.rd * skin.zm);
+            return eased(
+                SharedString::from(format!("{}-shape", entry.id)),
+                item,
+                if on { 1. } else { 0. },
+                skin.ms(200.),
+                Pace::Out,
+                move |item, value| item.rounded(px(lerp(round, square, value))),
+            )
+            .into_any_element();
+        }
+        item.into_any_element()
+    }
+}
+
+/// 機材の行の下の目盛り。5px の目盛りを、2px あけて並べる。
+fn tick_bar(fill: f32, color: gpui::Hsla, zm: f32) -> impl IntoElement {
+    div()
+        .absolute()
+        .left(px(8. * zm))
+        .right(px(8. * zm))
+        .bottom(px(7. * zm))
+        .h(px(4. * zm))
+        .child(
+            canvas(
+                move |bounds, _, _| bounds,
+                move |_, bounds, window, _| {
+                    let width = f32::from(bounds.size.width) * fill.clamp(0., 1.);
+                    let (tick, gap) = (5. * zm, 2. * zm);
+                    let mut x = 0.;
+                    while x + tick <= width + 0.5 {
+                        let origin = point(bounds.origin.x + px(x), bounds.origin.y);
+                        window.paint_quad(fill_quad(
+                            origin,
+                            tick,
+                            f32::from(bounds.size.height),
+                            color,
+                        ));
+                        x += tick + gap;
+                    }
+                },
+            )
+            .size_full(),
+        )
+}
+
+fn fill_quad(
+    origin: gpui::Point<gpui::Pixels>,
+    width: f32,
+    height: f32,
+    color: gpui::Hsla,
+) -> gpui::PaintQuad {
+    fill(
+        gpui::Bounds::new(origin, size(px(width), px(height))),
+        color,
+    )
+}

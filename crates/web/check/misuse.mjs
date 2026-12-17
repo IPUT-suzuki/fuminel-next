@@ -5,6 +5,7 @@
 // 1つ試すたびに、そのあとふつうに1行書けて、保存されることを見る。
 import assert from 'node:assert/strict'
 import { setTimeout as wait } from 'node:timers/promises'
+import { slack } from '../../../scripts/browser/suite.mjs'
 import { fakeKeyboard, faulty, keyboard, killable, tell } from './browser.mjs'
 
 export const SAMPLE = `　吾輩は猫である。名前はまだ無い。
@@ -60,10 +61,16 @@ export const hand = (screen, env) => {
      * これより速く送ると、ブラウザが続けて来る押しの一部を取りこぼす（人の手では起きない）。
      */
     mash: async ([x, y], count) => {
+      // 返事を待たずに送る。混んだ機械で画面が止まっても、押しは順に溜まり、続けて届く（返事を待つと、止まった間に間が開き、連打でなくなる）
+      const sent = []
       for (let i = 0; i < count; i++) {
-        await (env.phone ? Promise.all([touch('touchStart', [x, y]), touch('touchEnd')]) : mouse.click(x, y))
+        const one = env.phone ? Promise.all([touch('touchStart', [x, y]), touch('touchEnd')]) : mouse.click(x, y)
+        one.catch(() => {})
+        sent.push(one)
         await wait(60)
       }
+      // 開き直しで画面が入れ替わる最中は、ブラウザが押しの返事を返さないことがある。押しは届いたものとして、次へ進む
+      await Promise.race([Promise.allSettled(sent), wait(2000 * slack)])
     },
     /** 押したまま `ms` ミリ秒待ち、離す。 */
     hold: async (x, y, ms = 700) => {
@@ -197,6 +204,12 @@ export const menuOpen = async (screen, env, remember = false) => {
 
 const count = (text, part) => text.split(part).length - 1
 /** ページを離れずに、その場で待つ。 */
+/** クリップボードへの書き込みは、押したあとで遅れて済む。済むまで待つ。 */
+const copied = async (clipboard, expected, message) => {
+  const end = Date.now() + 5000 * slack
+  while ((await clipboard()) !== expected && Date.now() < end) await wait(50)
+  assert.equal(await clipboard(), expected, message)
+}
 export const calm = async (screen) => {
   await wait(150)
   await screen.settle()
@@ -552,7 +565,7 @@ export const checkMisuse = async ({ check, server }) => {
         const settled = await screen.probe()
         await tap(settled.tool2X, settled.tool2Y)
         await calm(screen)
-        assert.equal(await clipboard(), '吾輩', `${name}のあと、「コピー」が効かない`)
+        await copied(clipboard, '吾輩', `${name}のあと、「コピー」が効かない`)
         await tap(...env.undo)
         await calm(screen)
         assert.equal((await screen.probe()).marks, '', `${name}：戻せない`)

@@ -1,12 +1,16 @@
 //! 端末に残す設定。読めない・書けないブラウザでは、毎回はじめの値で始める。
 
 use editor_view::Style;
+use ui::{Kind, Tuning};
 use web_sys::{HtmlElement, Storage};
 
 const DIRECTION: &str = "fuminel-direction";
 const SIZE: &str = "fuminel-size";
 /// `www/boot.js` も、読み込み中の画面の色を決めるために読む
 const THEME: &str = "fuminel-theme";
+/// 見た目と調整。`www/main.js` と `www/boot.js` も、先に読む書体と読み込み中の色を決めるために読む
+pub const LOOK: &str = "fuminel-look";
+const TUNING: &str = "fuminel-tuning";
 
 pub const SIZES: [(u8, &str); 3] = [(16, "小"), (18, "中"), (21, "大")];
 
@@ -18,6 +22,10 @@ pub struct Settings {
     pub vertical: bool,
     pub size: u8,
     pub dark: bool,
+    /// 見た目。値が無い、または壊れていれば、はじめの見た目
+    pub look: Kind,
+    /// 好みの調整。壊れた項目は、その項目だけ既定に戻る
+    pub tuning: Tuning,
 }
 
 fn storage() -> Option<Storage> {
@@ -59,6 +67,13 @@ impl Settings {
             size: size
                 .filter(|size| SIZES.iter().any(|(known, _)| known == size))
                 .unwrap_or(18),
+            look: get(LOOK)
+                .as_deref()
+                .and_then(Kind::from_id)
+                .unwrap_or(Kind::DEFAULT),
+            tuning: get(TUNING)
+                .map(|text| Tuning::decode(&text))
+                .unwrap_or_default(),
             // はじめての端末では、OS の明暗に合わせて boot.js が決める
             dark: page()
                 .and_then(|page| page.dataset().get("theme"))
@@ -76,11 +91,14 @@ impl Settings {
         };
         if let Some(page) = page() {
             let _ = page.dataset().set("theme", theme);
+            let _ = page.dataset().set("look", self.look.id());
         }
         if let Some(storage) = storage() {
             let _ = storage.set_item(THEME, theme);
             let _ = storage.set_item(DIRECTION, direction);
             let _ = storage.set_item(SIZE, &self.size.to_string());
+            let _ = storage.set_item(LOOK, self.look.id());
+            let _ = storage.set_item(TUNING, &self.tuning.encode());
         }
     }
 

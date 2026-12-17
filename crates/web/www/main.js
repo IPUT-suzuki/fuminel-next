@@ -12,6 +12,8 @@ let stopped = false
 const query = new URLSearchParams(location.search)
 // ?rescue のときは、本文を描く部品を動かさず、保存した文章を取り出す画面だけを出す（#79）
 const rescuing = query.has('rescue')
+// ?parts のときは、作品も保存も開かず、部品の見本だけを出す（#217）
+const parts = query.has('parts') && !rescuing
 
 // 同じ作品が続けて止まったかを見るための記録。使えないブラウザでは、いつも続けて止まったことにする（出しすぎても害が無い）
 const STOPPED = 'fuminel-stopped'
@@ -76,16 +78,30 @@ addEventListener('beforeunload', (event) => {
 // 起動の時間の印（?times で表にする）。数が決まっていて軽いので、いつも付ける
 const mark = (name) => performance.mark(`fuminel:${name}`)
 const core = 'CORE_FONT'
+// 見た目ごとの文言用の書体。build.sh が「見た目の名前: ファイル名」の表を書き込む
+const lookFonts = JSON.parse('LOOK_FONTS')
+/** 端末に残した見た目。無い、または壊れていれば、はじめの見た目（Rust の側の `Kind::DEFAULT`）と同じ */
+const chosenLook = () => {
+  try {
+    const stored = localStorage.getItem('fuminel-look')
+    return stored in lookFonts ? stored : 'margin'
+  } catch {
+    return 'margin'
+  }
+}
 // ?record のときだけ、画面を作る前から出来事を書き留める。取り出す画面では書き留めない
 const record = query.has('record') && !rescuing ? (await import('./record.js')).start() : null
 // 裏の処理は、同じ版のものを使う。画面を作る前に読めることを確かめておき、版が入れ替わっていたら、
 // 読み込みの失敗として boot.js に開き直させる（#84）。読んだものは、あとの Worker が通信せずに使う
 const worker = new URL('./worker.js', import.meta.url).href
 // 取り出す画面は、本文を描かないので、本文のフォントを読まない
-const [font] = await Promise.all([
+const lookFont = lookFonts[chosenLook()]
+const [font, uiFont] = await Promise.all([
   rescuing ? null : read(core).then((bytes) => (mark('font'), bytes)),
+  // 選んだ見た目の文言用の書体は、核と並べて読む。読めなくても始める（同梱の書体で出て、届いたら替わる）
+  rescuing || !lookFont ? null : read(lookFont).catch(() => null),
   init().then(() => mark('init')),
-  ...['./worker.js', './storage-worker.js', './storage-worker_bg.wasm'].map(async (name) => {
+  ...(parts ? [] : ['./worker.js', './storage-worker.js', './storage-worker_bg.wasm']).map(async (name) => {
     const response = await fetch(new URL(name, import.meta.url))
     if (!response.ok) throw new Error(`${name} を読めません（${response.status}）`)
     await response.arrayBuffer()
@@ -94,10 +110,14 @@ const [font] = await Promise.all([
 if (rescuing) {
   // 画面を作る部品（app.start）は呼ばない。止まった画面が、ここでも止まるのを避けるため
   ;(await import('./rescue.js')).show(app, worker)
+} else if (parts) {
+  started = true
+  app.start_parts(font, uiFont ?? new Uint8Array(), () => find('loading')?.remove())
+  window.fuminel = app
 } else {
   started = true
   mark('start')
-  app.start(font, worker, () => {
+  app.start(font, uiFont ?? new Uint8Array(), worker, () => {
     mark('ready')
     record?.ready(app)
     find('loading')?.remove()

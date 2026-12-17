@@ -2,7 +2,7 @@
 // 使い方：../build.sh && pnpm run photo <写真を置くフォルダ> [名前の一部]
 import { mkdir } from 'node:fs/promises'
 import { join } from 'node:path'
-import { fakeKeyboard, faulty, keyboard, killable, launch, Screen, serve, tell } from './browser.mjs'
+import { borrow, fakeKeyboard, faulty, keyboard, killable, launch, Screen, serve, tell } from './browser.mjs'
 
 const [folder, only = ''] = process.argv.slice(2)
 if (!folder) throw new Error('写真を置くフォルダを渡す')
@@ -22,6 +22,8 @@ const { url } = server
 for (const width of [900, 390]) {
   for (const theme of ['light', 'dark']) {
     for (const direction of ['vertical', 'horizontal']) {
+      // 見本ページと書く画面だけを撮るときは、この場面を飛ばす
+      if (/^(parts|work)-/.test(only)) continue
       const { context, close } = await launch({ viewport: { width, height: width > 620 ? 640 : 720 } })
       await context.addInitScript(
         ([theme, direction]) => {
@@ -170,6 +172,7 @@ const phones = [
 ]
 for (const { name, hidden, ...viewport } of phones) {
   for (const direction of ['vertical', 'horizontal']) {
+    if (/^(parts|work)-/.test(only)) continue
     const { context, close } = await launch({ viewport, hasTouch: true, isMobile: true })
     await context.addInitScript(fakeKeyboard)
     await context.addInitScript((direction) => localStorage.setItem('fuminel-direction', direction), direction)
@@ -196,6 +199,52 @@ for (const { name, hidden, ...viewport } of phones) {
     await screen.settle()
     await screen.commit('よみ')
     await shot('3-reading')
+    await close()
+  }
+}
+// 部品の見本ページ（?parts）。5つの見た目を、明暗・パソコン・スマホで撮る（#217）
+for (const width of [900, 390]) {
+  for (const look of ['machine', 'morph', 'cursor', 'margin', 'dot']) {
+    for (const theme of ['light', 'dark']) {
+      const name = `parts-${width}-${look}-${theme}`
+      if (!name.includes(only)) continue
+      const { context, close } = await borrow({ viewport: { width, height: width > 620 ? 1900 : 3000 }, hasTouch: width < 620 })
+      await context.addInitScript(
+        ([look, theme]) => {
+          localStorage.setItem('fuminel-look', look)
+          localStorage.setItem('fuminel-theme', theme)
+        },
+        [look, theme],
+      )
+      const page = await context.newPage()
+      await page.goto(`${url}/?parts`)
+      await page.waitForSelector('#loading', { state: 'detached' })
+      // 題名用と数字用の書体が届いて、描き終わるまで
+      await page.waitForTimeout(3500)
+      await page.screenshot({ path: join(folder, `${name}.png`) })
+      await close()
+    }
+  }
+}
+// 書く画面（?work=work）。5つの見た目を、パソコン・スマホ（明るい）で撮る。帯・題名・保存の札・「表示」のメニューを見る（#217）
+for (const [width, height, touch] of [[900, 640, false], [390, 720, true]]) {
+  for (const look of ['machine', 'morph', 'cursor', 'margin', 'dot']) {
+    const name = `work-${width}-${look}`
+    if (!name.includes(only)) continue
+    const { context, close } = await borrow({ viewport: { width, height }, hasTouch: touch })
+    const init = `localStorage.setItem('fuminel-look', '${look}'); localStorage.setItem('fuminel-theme', 'light'); localStorage.setItem('fuminel-direction', 'horizontal')`
+    const screen = await Screen.open(context, url, init, '&work=work')
+    await screen.paste(story)
+    await screen.page.mouse.click(touch ? 60 : 90, 24)
+    await screen.page.keyboard.press('Control+a')
+    await screen.commit('灯台守の手紙の続き')
+    await screen.press('Enter')
+    await screen.until((now) => now.status === '保存済み')
+    await screen.settle()
+    await screen.page.screenshot({ path: join(folder, `${name}-1-write.png`) })
+    await screen.page.mouse.click(width - 50, 24)
+    await screen.page.waitForTimeout(700)
+    await screen.page.screenshot({ path: join(folder, `${name}-2-menu.png`) })
     await close()
   }
 }
