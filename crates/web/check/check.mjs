@@ -981,13 +981,13 @@ await check('編集を頼んだタブがすぐ閉じても、その間に打っ�
       if (i === 12) await first.press('Enter')
       const now = JSON.parse(await first.page.evaluate(() => window.fuminel.probe()))
       modes.add(now.mode)
-      trail.push(now.mode[0])
+      trail.push(now.mode[0] + (await first.page.evaluate(() => (document.querySelector('textarea')?.readOnly ? 'r' : '-'))))
     }
     await closing
     await first.until((now) => now.mode === 'Writable')
     text = `${'a'.repeat(13)}\n${'a'.repeat(12)}${text}`
     const where = await first.page.evaluate(() => ({ focus: document.hasFocus(), active: document.activeElement?.tagName, visible: document.visibilityState }))
-    assert.equal(await first.text(), text, `${round + 1}回目：${JSON.stringify({ ...where, modes: [...modes], trail: trail.join('') })}`)
+    assert.equal(await first.text(), text, `${round + 1}回目：${JSON.stringify({ ...where, modes: [...modes], trail: trail.join(' ') })}`)
     await first.press('Control+Home')
   }
   assert.deepEqual(first.errors, [])

@@ -292,6 +292,42 @@ try {
     say('別の窓のタイマーと、同期の書き口の放し方', `失敗：${error.message}`)
   }
 
+  // --- Web Locks：別の窓が持つ鍵を、止まっている間・窓を閉じたあとも持ち続けるか ---
+  try {
+    await driver.session('POST', '/timeouts', { script: 30_000 })
+    const start = await driver.session('GET', '/window')
+    const { handle: owner } = await driver.session('POST', '/window/new', { type: 'window' })
+    await driver.session('POST', '/window', { handle: owner })
+    await driver.session('POST', '/url', { url: `${url}?locks` })
+    const grab = `
+      const done = arguments[arguments.length - 1]
+      navigator.locks.request('diag-writer', { mode: 'exclusive' }, () => new Promise(() => {}))
+      setTimeout(() => done('持った'), 300)`
+    say('別の窓が鍵を持つ', await driver.session('POST', '/execute/async', { script: grab, args: [] }))
+    await driver.session('POST', '/window', { handle: start })
+    const ask = `
+      const done = arguments[arguments.length - 1]
+      navigator.locks.request('diag-writer', { ifAvailable: true }, (lock) => done(lock ? '取れた' : '取れない'))`
+    say('もう1つの窓から、鍵を頼む', await driver.session('POST', '/execute/async', { script: ask, args: [] }))
+    await driver.session('POST', '/window', { handle: owner })
+    await run('window.stop2 = false; setTimeout(() => { const end = Date.now() + 4000; while (Date.now() < end); }, 0); return 1')
+    await driver.session('POST', '/window', { handle: start })
+    await wait(1500)
+    say('鍵を持つ窓が止まっている間に、もう1つの窓から頼む', await driver.session('POST', '/execute/async', { script: ask, args: [] }))
+    await wait(3000)
+    await driver.session('POST', '/window', { handle: owner })
+    await driver.session('DELETE', '/window')
+    await driver.session('POST', '/window', { handle: start })
+    const wait2 = `
+      const done = arguments[arguments.length - 1]
+      const began = Date.now()
+      navigator.locks.request('diag-writer', () => done((Date.now() - began) + 'ms'))
+      setTimeout(() => done('10秒たっても取れない'), 10000)`
+    say('鍵を持つ窓を閉じてから、取れるまで', await driver.session('POST', '/execute/async', { script: wait2, args: [] }))
+  } catch (error) {
+    say('Web Locks', `失敗：${error.message}`)
+  }
+
   // --- 本物の日本語入力 ---
   // 入力ソース（日本語のローマ字入力）を有効にして選び、System Events で字を打ち、ページが受ける出来事の順を記録する。
   say('入力ソース（初め）', sh('defaults', ['read', 'com.apple.HIToolbox', 'AppleEnabledInputSources']).replace(/\s+/g, ' ').slice(0, 300))

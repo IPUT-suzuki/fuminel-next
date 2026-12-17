@@ -288,10 +288,15 @@ await check('前のタブが答えなければ、奪わずに知らせ、前の�
   const stuck = await freeze(writer, 12_000)
   const age = () => reader.evaluate(() => Date.now() - Number(localStorage.getItem('beat')))
   await takeOver(reader)
-  // 止まっていれば、印は古くなる。止まっていなければ、止める処理が効いていない
-  const early = await age()
+  // 止まっていれば、印が古くなる。ならなければ、止める処理が効いていない（落ちたときの手がかり）
+  let stopped = 0
+  const watched = Date.now()
+  while (Date.now() - watched < 3000 && stopped < 1000) {
+    stopped = await age()
+    await reader.waitForTimeout(100)
+  }
   await until(reader, 'read-only').catch(async (error) => {
-    throw new Error(`${error.message}：${JSON.stringify(await state(reader))}、前のタブの印の古さ 頼んだ直後 ${early}ms`)
+    throw new Error(`${error.message}：${JSON.stringify(await state(reader))}、前のタブの印の古さ 頼んで ${Date.now() - watched}ms 後に ${stopped}ms`)
   })
   assert.equal((await state(reader)).problem, 'TakeOver(NoAnswer)')
   await stuck.end
