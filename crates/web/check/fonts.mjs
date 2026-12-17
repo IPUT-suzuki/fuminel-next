@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { setTimeout as wait } from 'node:timers/promises'
 import { slack } from '../../../scripts/browser/suite.mjs'
-import { channel, eventually, faulty, launch, TITLE_AT, tell } from './browser.mjs'
+import { channel, eventually, faulty, launch, TITLE_AT, tell, trackTimers } from './browser.mjs'
 import { difference as differenceOf } from './picture.mjs'
 
 /** 核に無い字（第2水準・人名用・異体字）を、7個の部品から使う。 */
@@ -310,14 +310,15 @@ export const checkFonts = async ({ check, server, reopens, asks }) => {
   }, { needs: ['clearCache'] })
 
   await check('新しい版：部品が無くなったら案内し、「開き直す」で文も題名も失わずに開く', async ({ open }) => {
-    const screen = await open()
+    const screen = await open(`(${trackTimers})()`)
     await screen.commit('前の文。')
     server.answer = parts(404)
     await screen.commit('鬱蒼たる竈')
     const told = await screen.until((now) => now.notice)
     assert.match(told.notice, renewal)
     const asked = server.parts().length
-    await wait(3500) // 残す：何も起きないことを、時間をおいて見る間。無い部品を、時間が過ぎても頼み続けないこと
+    // 無い部品を、あとから頼み続けないこと。やり直しの待ち（1・2・4秒…）が、もう残っていないところまで待つ
+    await screen.idle('案内が出たあとも、やり直しの待ちが残っている')
     assert.equal(server.parts().length, asked, '無い部品を頼み続けている')
     assert.equal(await isNew(screen), false)
 
@@ -378,7 +379,7 @@ export const checkFonts = async ({ check, server, reopens, asks }) => {
         return write.apply(this, rest)
       }`,
     )
-    const screen = await open()
+    const screen = await open(`(${trackTimers})()`)
     server.answer = parts(404)
     await screen.commit('鬱蒼')
     await screen.saved()
@@ -392,7 +393,7 @@ export const checkFonts = async ({ check, server, reopens, asks }) => {
     await tell(screen, false)
     // 保存できるようになったら案内に戻る。やめた開き直しを、あとから勝手に始めない
     await screen.until((now) => now.saved && renewal.test(now.notice))
-    await wait(1000) // 残す：何も起きないことを、時間をおいて見る間。やめた開き直しを、あとから始めないこと
+    await screen.idle('案内に戻ったあとも、時間を置いて起きることが残っている')
     assert.equal(await screen.page.evaluate(() => window.before), true)
     await reopens(screen, () => pressRenew(screen))
     assert.equal(await screen.text(), '鬱蒼満杯')

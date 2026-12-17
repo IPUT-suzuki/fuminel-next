@@ -1139,7 +1139,7 @@ export const checkMisuse = async ({ check, server }) => {
         await mash(env.rescue.reopen, 10)
         await screen.page.waitForFunction(() => !window.before && window.fuminel, undefined, { timeout: 15000 })
         await screen.ready()
-        await wait(800) // 残す：開き直しが1度で止まること。時間が過ぎても増えないのを確かめる間
+        await calm(screen) // 押しはすべて送り終えている。新しい画面が描き終わって落ち着いても、開き直しが増えないこと
         assert.equal(navigations.length, 1, `開き直しが ${navigations.length} 回`)
         assert.equal(await screen.text(), '保存した文')
         // 内部のエラーで止まった窓（捨てる文が無い）。「開き直す」を10回押しても、開き直すのは1回
@@ -1150,7 +1150,7 @@ export const checkMisuse = async ({ check, server }) => {
         await mash(env.reopen, 10)
         await screen.page.waitForFunction(() => !window.before && window.fuminel, undefined, { timeout: 15000 })
         await screen.ready()
-        await wait(800) // 残す：開き直しが1度で止まること。時間が過ぎても増えないのを確かめる間
+        await calm(screen) // 押しはすべて送り終えている。新しい画面が描き終わって落ち着いても、開き直しが増えないこと
         assert.equal(navigations.length, 2, `開き直しが ${navigations.length - 1} 回`)
         assert.equal(await screen.text(), '保存した文')
         await ordinary(screen, env)
@@ -1173,7 +1173,7 @@ export const checkMisuse = async ({ check, server }) => {
         await hand(screen, env).mash(env.renew, 10)
         await screen.page.waitForFunction(() => !window.before && window.fuminel, undefined, { timeout: 15000 })
         await screen.ready()
-        await wait(800) // 残す：開き直しが1度で止まること。時間が過ぎても増えないのを確かめる間
+        await calm(screen) // 押しはすべて送り終えている。新しい画面が描き終わって落ち着いても、開き直しが増えないこと
         assert.equal(navigations.length, 1, `開き直しが ${navigations.length} 回`)
         assert.equal(await screen.text(), '前の文。鬱蒼たる竈')
         // 部品が無いふりをして出た、読み込みの失敗の記録は、開き直す前の分

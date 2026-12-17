@@ -92,8 +92,9 @@ export const checkFingerTools = async ({ check, PHONE, SAMPLE, DIRECTION, touchi
   const answered = (screen, count, message) =>
     eventually(() => counts(screen), (now) => now.done >= count, message, 10000 * slack)
   /** 前の押しと続けて数えられないよう、押しの間を空ける。続けて押すと、単語を選ぶ2回押しになる。 */
-  // 残す：2回押しと見なされる間より空けること自体が、これらの試験の前提
-  const apart = (time = 600) => wait(time)
+  // 残す：2回押しと見なされる間より空けること自体が、これらの試験の前提。画面は、400ミリ秒より近い押しを続けて数える
+  // （gpui_platform_web の `register_click`）。待つ時間は決めた長さより短くならないので、少し余裕を足した 450 にする
+  const apart = (time = 450) => wait(time)
   /** 試験のための中身を、クリップボードに入れる。数には入れない。 */
   const fill = async (screen, text) => {
     await screen.page.evaluate((text) => navigator.clipboard.writeText(text), text)

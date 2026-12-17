@@ -208,7 +208,7 @@ await check('読むだけのタブにも、保存した文が届く。隠れて�
   await visibility(reader, 'hidden')
   await type(writer, '隠れている間')
   await shows(other, `${whole}隠れている間`)
-  await new Promise((done) => setTimeout(done, 300))
+  await new Promise((done) => setTimeout(done, 300)) // 残す：何も起きないことを、時間をおいて見る間。隠れている間は、書いた文が画面に出ないこと
   assert.equal(await text(reader), whole)
   await visibility(reader, 'visible')
   await shows(reader, `${whole}隠れている間`)

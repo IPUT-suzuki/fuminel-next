@@ -6,7 +6,7 @@ import { cpSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, syml
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { slack } from '../../../scripts/browser/suite.mjs'
-import { launch, Screen } from './browser.mjs'
+import { launch, Screen, trackTimers } from './browser.mjs'
 
 const MESSAGE = '読み込めませんでした。つながりを確かめて、開き直してください。'
 const NEXT = '0123456789abcdef'
@@ -38,6 +38,7 @@ export const checkVersion = async ({ check, server, SAMPLE }) => {
   /** 画面を開く。開き直しがあっても終わるまで待ち、主な枠の移りかわった数を数える。 */
   const load = async (context, { init, query = '' } = {}) => {
     const page = await context.newPage()
+    await page.addInitScript(trackTimers)
     if (init) await page.addInitScript(init)
     const screen = new Screen(page)
     screen.navigations = 0
@@ -52,7 +53,8 @@ export const checkVersion = async ({ check, server, SAMPLE }) => {
   /** 案内が出て、そのあとしばらく、また開き直さないのを待つ。 */
   const told = async (screen) => {
     await screen.page.waitForFunction((text) => document.getElementById('status')?.textContent === text, MESSAGE, { timeout: 15_000 * slack })
-    await new Promise((done) => setTimeout(done, 1000)) // 残す：何も起きないことを、時間をおいて見る間。案内が出たあと、勝手に開き直さないこと
+    // 案内が出たあと、勝手に開き直さないこと。時間を置いて起きることが、もう残っていないところまで待つ
+    await screen.idle('案内が出たあとも、時間を置いて起きることが残っている')
   }
   const lines = (server, from) => server.raw.slice(from).filter((name) => name.startsWith('v/'))
   const versionOf = (name) => name.split('/')[1]
