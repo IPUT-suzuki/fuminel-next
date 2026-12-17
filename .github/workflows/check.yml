@@ -183,6 +183,7 @@ jobs:
       - name: Safari の調べもの（試験の道具が頼りにすること）
         # 落としても、試験は動かす。結果は仕事の要約に出る
         continue-on-error: true
+        timeout-minutes: 8
         run: node scripts/browser/env/diag-safari.mjs
         if: matrix.shard == 1
       - name: 調べものの Safari を片付ける

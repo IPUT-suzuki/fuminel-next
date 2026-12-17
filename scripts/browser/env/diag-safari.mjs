@@ -211,6 +211,8 @@ try {
     say('窓を閉じる直前に Worker へ送った頼みと、ページを離れる処理', `失敗：${error.message}`)
   }
 
+  // 調べものが返らないときに、仕事全体を止めないよう、命令の上限を短くする
+  await driver.session('POST', '/timeouts', { script: 30_000 })
   // --- 別の窓にいる間、タイマーが動くか。ページを離れたあと、同期の書き口がいつ放されるか ---
   // 「前のタブが答えなければ」の試験は、別の窓のページを busy loop で止める。タイマーが遅れれば止まらない。
   // 「壊れたファイル」の試験は、ページを離れたあと、前の Worker が置き場を放すのを待つ
@@ -229,9 +231,9 @@ try {
     await driver.session('POST', '/window', { handle: back })
     const hold = `
       const done = arguments[arguments.length - 1]
-      const source = "onmessage = async () => { const root = await navigator.storage.getDirectory(); const file = await root.getFileHandle('diag-lock', { create: true }); const handle = await file.createSyncAccessHandle(); postMessage('held') }"
+      const source = "onmessage = async () => { try { const root = await navigator.storage.getDirectory(); const file = await root.getFileHandle('diag-lock', { create: true }); const handle = await file.createSyncAccessHandle(); postMessage('held') } catch (error) { postMessage('error ' + error.name + ' ' + error.message) } }"
       const worker = new Worker(URL.createObjectURL(new Blob([source])))
-      worker.onmessage = () => done('held')
+      worker.onmessage = (event) => done(event.data)
       worker.onerror = (event) => done('error ' + event.message)
       worker.postMessage(1)`
     say('同期の書き口を持った Worker', await driver.session('POST', '/execute/async', { script: hold, args: [] }))
