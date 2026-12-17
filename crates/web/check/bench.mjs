@@ -57,27 +57,61 @@ await close()
   await shelf.until((now) => now.titleFont)
   const { left, right, top, bottom } = await shelf.probe().then((now) => now.shelfView)
   await shelf.page.mouse.move((left + right) / 2, (top + bottom) / 2)
+  // コマの始まりから、この描画の処理（組み立てと描く指示）が終わるまで。ブラウザの合成と、画面への描き込みは含まない。
+  // gpui の処理のあとに自分の処理が呼ばれるので、そこまでの時間を測る。コマの間隔は、別に出す
   const frames = shelf.page.evaluate(
     () =>
       new Promise((done) => {
+        const works = []
         const gaps = []
-        let before = performance.now()
+        let before
         const tick = (now) => {
-          gaps.push(now - before)
+          works.push(performance.now() - now)
+          if (before !== undefined) gaps.push(now - before)
           before = now
-          if (gaps.length < 120) requestAnimationFrame(tick)
-          else done(gaps)
+          if (works.length < 100) requestAnimationFrame(tick)
+          else done({ works, gaps })
         }
         requestAnimationFrame(tick)
       }),
   )
-  for (let i = 0; i < 100; i++) {
-    await shelf.page.mouse.wheel(0, 120)
-    await new Promise((done) => setTimeout(done, 16))
+  // 待たずに続けて送り、どのコマでも送っている状態にする
+  await Promise.all(Array.from({ length: 400 }, () => shelf.page.mouse.wheel(0, 30)))
+  const { works, gaps } = await frames
+  const report = (name, list) => {
+    list.sort((a, b) => a - b)
+    const at = (rate) => list[Math.min(list.length - 1, Math.floor(list.length * rate))].toFixed(1)
+    console.log(`本棚　送る1コマ　${name}　中央 ${at(0.5)} / 95% ${at(0.95)} / 最大 ${at(1)} ミリ秒`)
   }
-  const gaps = (await frames).sort((a, b) => a - b)
-  const at = (rate) => gaps[Math.min(gaps.length - 1, Math.floor(gaps.length * rate))].toFixed(1)
-  console.log(`本棚　送る1コマ　中央 ${at(0.5)} / 95% ${at(0.95)} / 最大 ${at(1)} ミリ秒（コマの間隔。60コマなら16.7）`)
+  report('処理の時間', works)
+  report('コマの間隔（60コマなら16.7）', gaps)
+  await close()
+}
+
+// 比べるため、長い本文を同じやり方で送ったときの処理の時間。本棚の送りが、本文の送りより重くないことを見る
+{
+  const { context, close } = await launch({ viewport: { width: 1000, height: 640 } })
+  const screen = await Screen.open(context, server.url, `localStorage.setItem('fuminel-direction', 'horizontal')`)
+  await screen.paste(`${plain}\n`.repeat(400))
+  await screen.press('Control+Home')
+  await screen.settle()
+  await screen.page.mouse.move(500, 300)
+  const frames = screen.page.evaluate(
+    () =>
+      new Promise((done) => {
+        const works = []
+        const tick = (now) => {
+          works.push(performance.now() - now)
+          if (works.length < 100) requestAnimationFrame(tick)
+          else done(works)
+        }
+        requestAnimationFrame(tick)
+      }),
+  )
+  await Promise.all(Array.from({ length: 400 }, () => screen.page.mouse.wheel(0, 30)))
+  const works = (await frames).sort((a, b) => a - b)
+  const at = (rate) => works[Math.min(works.length - 1, Math.floor(works.length * rate))].toFixed(1)
+  console.log(`本文　送る1コマ（比べるため）処理の時間　中央 ${at(0.5)} / 95% ${at(0.95)} / 最大 ${at(1)} ミリ秒`)
   await close()
 }
 server.close()
