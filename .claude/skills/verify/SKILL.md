@@ -5,7 +5,7 @@ description: Fuminel の画面を実際に動かして確かめる手順と道�
 
 # 画面を動かして確かめる
 
-1. **組む**：`./scripts/heavy.sh env PROFILE=fast ./crates/web/build.sh`。初めての worktree では `pnpm --dir crates/web/check install --frozen-lockfile` も要る
+1. **組む**：`./scripts/heavy.sh ./crates/web/build.sh`（既定が fast）。初めての worktree では `pnpm --dir crates/web/check install --frozen-lockfile` も要る
 2. **選ぶ**：`git diff --name-only origin/dev...` を見て、下の表から当てはまる行を全部選ぶ。当てはまらない行は試さない
 3. **動かす**：選んだ行の操作を台本に書き、`drive.mjs` で流す。パソコンとスマホ、縦書きと横書きの4通りで、同じ操作が順に動く
 

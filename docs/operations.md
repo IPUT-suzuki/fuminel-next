@@ -17,7 +17,7 @@ dev のページの `/measure/`（`https://fuminel-dev.mobula-labs.dev/measure/`
 - 置き場所：`Dockerfile` が `spikes/crypto-bench/build.sh` で作り、`/srv/measure/` に置く。配信の決まり（`deploy/Caddyfile` の CSP など）は書く画面と同じ。Cloudflare Access でオーナーだけが開ける
 - 測るときは、省電力モードを切り、充電しながら、ほかのアプリを閉じる。機種の手がかり（ユーザーエージェント、コア数）は結果に入る
 - 手元で確かめる：`./spikes/crypto-bench/build.sh && cd spikes/crypto-bench && pnpm install && pnpm run bench`。Chromium で同じページを開き、全部の項目の数が出ることを確かめる。`--rates 1,4` は CDP の CPU の制限（Worker には効かない）、`--contend 4` はコアを分け合って4倍遅くする、`--photo <ファイル>` は幅390px の写真、`--url <アドレス>` は Docker の箱の Caddy を指す
-- `wasm-opt` で書く画面のプログラムがどれだけ小さくなるかは、`crates/web/build.sh` のあとに `node spikes/crypto-bench/wasm-opt.mjs` で測る。binaryen は公式の配布物を、版と SHA-256 を固定して取る
+- `wasm-opt` で書く画面のプログラムがどれだけ小さくなるかは、`PROFILE=release ./crates/web/build.sh` のあとに `node spikes/crypto-bench/wasm-opt.mjs` で測る。binaryen は公式の配布物を、版と SHA-256 を固定して取る
 - 仮説：旧版を開いたことのある端末では、残った旧版の Service Worker が `/measure/` を横取りして、旧版の画面を出すことがある（確かめていない。新しい `/` にその Service Worker は無い）。そうなったら `/` を1度開く。`deploy/sw.js` が旧版の Service Worker を外す
 
 ## 部品の見本を見る（?parts）
@@ -74,13 +74,13 @@ iPhone だけで起きて VM で再現できない不具合（#130・#144・#163
 - 取るとき：`?record` を付けて開き、不具合が出る操作をしてから、「記録をコピー」を押してチャットに貼る。コピーが断られたら、記録を全部選んだ窓が出るので、長押しして標準の「コピー」で取る。「閉じる」で消える
 - 入るもの：指（`pointer*`・`touch*`・`click`）、打鍵の名前、入力と変換の字数、入力欄のフォーカスと `inputmode` と `focus()`・`blur()` の呼び出し、見えている範囲、クリップボードの頼みと答え（断られた `error.name`、頼んだ出来事、`userActivation`、かかった時間）、ページの出来事。新しいほうから3,000件。どれも `[ミリ秒, 種類, 値…]`
 - 入らないもの：本文・題名・クリップボードの中身・`error.message`。1文字のキーは「字」とだけ書き、入力は字数だけにする。どこにも送らない
-- 流す：取った記録を `crates/web/check/records/` に置き、`replay.mjs` の `replay(screen, record)` で流す。`node take.mjs` は、Chromium で取った記録を作り直す（`../build.sh` のあと）
+- 流す：取った記録を `crates/web/check/records/` に置き、`replay.mjs` の `replay(screen, record)` で流す。`node take.mjs` は、Chromium で取った記録を作り直す（`../build.sh` のあと。速さを測るなら `PROFILE=release`）
 
 ## 新しくなる仕組み
 
 PR を `dev` に取り込むと、Coolify が `Dockerfile` で組み立て、成功したら入れ替える。失敗したときは前の版が動き続ける。
 
-`Dockerfile` は2段で、Rust の Web 版を作る段（`crates/web/build.sh`）と、できたファイルを Caddy で配る段がある。配信の見出しは `deploy/Caddyfile` にある。大きいファイルは組み立てのときに brotli と gzip で縮めておく。
+`Dockerfile` は2段で、Rust の Web 版を作る段（`PROFILE=release ./crates/web/build.sh`）と、できたファイルを Caddy で配る段がある。配信の見出しは `deploy/Caddyfile` にある。大きいファイルは組み立てのときに brotli と gzip で縮めておく。
 
 前の版のフォントは残さない。フォントを作り直した版に入れ替えると、前の版を開いたままの画面は、まだ読んでいない部品が 404 になり、利用者に開き直しを勧める。
 
@@ -130,10 +130,11 @@ VM の利用者全体の設定で、worktree の間で組んだ crate を使い�
 
 - 入れ方：mozilla/sccache の GitHub Releases の `sccache-v<版>-x86_64-unknown-linux-musl.tar.gz` を取り、同じ場所の `.sha256` と照らしてから `~/.local/bin/sccache` に置く（今は 0.21.0）
 - `~/.cargo/config.toml` に `[build]` の `rustc-wrapper = "/home/aidev/.local/bin/sccache"`
-- `~/.config/sccache/config` に `[cache.disk]` の `dir = "/home/aidev/.cache/sccache"`、`size = 64424509440`（60GiB。ディスクは 385GB 空き）
+- `~/.config/sccache/config` の先頭に `basedirs = ["/home/aidev/orca/workspaces/fuminel-next"]`（#295。worktree のパスの違いを当たりの鍵から外す。0.21 の機能で、環境変数 `SCCACHE_BASEDIRS` でも同じ）。続けて `[cache.disk]` の `dir = "/home/aidev/.cache/sccache"`、`size = 64424509440`（60GiB。ディスクは 385GB 空き）
 - 当たりは `sccache --show-stats`（`--zero-stats` で数え直し）。止めるときは `RUSTC_WRAPPER= cargo ...`
-- 新しい worktree の最初の組み立て（目安）：`cargo test -p tategaki --no-run` 12秒 → 7秒、`PROFILE=fast ./crates/web/build.sh` 91秒 → 73秒
-- incremental は変えない。dev の incremental は自分の crate（パスの依存）だけで、パスが worktree ごとに違うので、sccache の当たりにならない。外の crate は incremental ではなく、`CARGO_INCREMENTAL=0` でも時間は同じだった（7秒・73秒に対して 6秒・72秒）。2回目以降の組み直しは incremental のほうが速いので、そのままにする
+- 新しい worktree の最初の組み立て（目安）：`cargo test -p tategaki --no-run` 12秒 → 7秒、`PROFILE=fast ./crates/web/build.sh` は、sccache を入れる前が 91秒、入れて 73秒（#285。どちらも fast が既定になる前の数字）。fast が既定になったあとの今日の測定（#295）は、`basedirs` なし 51秒（外れ59）、あり 43秒（外れ17）
+- #295 の測定（dev の fast、新しい worktree の最初の組み立て、外れ数）：`basedirs` なし 51秒・外れ59、あり 43秒・外れ17。残る17は自分の crate と gpui 系で、当たらない。試した別の方法：`--remap-path-prefix=$PWD=/w`（`RUSTFLAGS`）は引数が worktree ごとに違うので、全部が外れる（96秒・外れ288）。固定のパスへの置き換えは worktree 名を含むので同じ。そのため入れていない。`RUSTFLAGS` を変えると全部組み直しになり、ほかの設定とも混ざる
+- incremental は変えない。dev の incremental は自分の crate（パスの依存）だけで、パスが worktree ごとに違うので、sccache の当たりにならない。外の crate は incremental ではなく、`CARGO_INCREMENTAL=0` でも時間は同じだった（#285 の測定で、7秒・73秒に対して 6秒・72秒。73秒は fast が既定になる前の数字）。2回目以降の組み直しは incremental のほうが速いので、そのままにする
 
 ## 入口
 

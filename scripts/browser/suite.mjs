@@ -1,6 +1,7 @@
 // ブラウザの試験を1件ずつ動かし、結果を集める。crates/web/check と crates/platform-web/check が使う。
 import { execFileSync } from 'node:child_process'
 import { appendFileSync, readFileSync } from 'node:fs'
+import { selected } from './areas.mjs'
 import { env, missing } from './env/index.mjs'
 
 /** CI の機械は遅く、ほかの仕事で待たされることもある。速さや待ち時間の上限に掛ける。 */
@@ -148,8 +149,8 @@ export const check = async (name, run, { alone = false, needs = [], known } = {}
       throw new Error(`既知の失敗の印（${name}・${where}）には、issue の番号（'#123'）と、落ち方の見分け（like：RegExp）が要る`)
   }
   if (process.argv[2] && !name.includes(process.argv[2])) return
-  // 名前で絞る（正規表現）。dev への PR で Safari の試験を絞るのに使う。領域の印（#286）が入るまでの仮の形
-  if (process.env.CHECK_ONLY && !new RegExp(process.env.CHECK_ONLY).test(name)) return
+  // PR では、変えた領域の試験と通しの試験だけを回す（CHECK_AREAS。scripts/browser/areas.mjs）。名前の引数で選んだときは、領域で絞らない
+  if (!process.argv[2] && !selected(name)) return
   if (!(await claim(name, alone))) return
   const began = Date.now()
   const result = { name, ok: true }

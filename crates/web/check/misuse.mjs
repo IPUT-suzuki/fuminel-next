@@ -46,6 +46,12 @@ export const ENVS = [
   confirm: env.phone ? { discard: [210, 406], back: [323, 406] } : { discard: [486, 355], back: [599, 355] },
 }))
 
+/**
+ * 書き方で動きが変わらない操作（本棚、行き来、止まったとき、見た目の部品、記録）を動かす端末。
+ * パソコン1通りと、スマホの指1通り。縦書きと横書きは分けない（tests.md の「端末と書き方を増やす基準」、#287）。
+ */
+export const ONCE = [ENVS[0], ENVS[2]]
+
 /** 道具のボタン1つの高さ。 */
 const bar = (env) => (env.phone ? 40 : 34)
 export const direction = (env) => `localStorage.setItem('fuminel-direction', '${env.vertical ? 'vertical' : 'horizontal'}')`
@@ -231,6 +237,8 @@ const sent = (screen, kind) =>
 
 export const checkMisuse = async ({ check, server }) => {
   for (const env of ENVS) {
+    // 書き方で変わらない操作（帯・読み込み中・描き直しの遅さ）は、ONCE の2通りだけ（#287）
+    const once = (name, run, options) => (ONCE.includes(env) ? check(name, run, options) : undefined)
     const init = (extra = '') => `${env.phone && extra === 'keyboard' ? `(${fakeKeyboard})();` : ''}${direction(env)}`
 
     const undoRedo = async (screen) => {
@@ -949,7 +957,7 @@ export const checkMisuse = async ({ check, server }) => {
       }, env.options)
     }
 
-    await check(`変な操作：「表示」のメニューの連打と、道具との重なり、向きの変更、キーボード・${env.name}`, async ({ open }) => {
+    await once(`変な操作：「表示」のメニューの連打と、道具との重なり、向きの変更、キーボード・${env.name}`, async ({ open }) => {
       const screen = await open(init('keyboard'))
       await viewMenu(screen)
       await screen.press('Control+a')
@@ -958,7 +966,7 @@ export const checkMisuse = async ({ check, server }) => {
       if (env.phone) await keyboardStorm(screen)
     }, env.options)
 
-    await check(`変な操作：帯の「元に戻す」「やり直す」と題名を0.7秒押す。パソコンは説明が出る・${env.name}`, async ({ open }) => {
+    await once(`変な操作：帯の「元に戻す」「やり直す」と題名を0.7秒押す。パソコンは説明が出る・${env.name}`, async ({ open }) => {
       await longPress(await open(init()))
     }, env.options)
 
@@ -1161,7 +1169,7 @@ export const checkMisuse = async ({ check, server }) => {
     }
 
     // --- 読み込み中 ---
-    await check(`変な操作：読み込み中の画面を続けて押しても、開き終えたらすぐ打てる・${env.name}`, async ({ open }) => {
+    await once(`変な操作：読み込み中の画面を続けて押しても、開き終えたらすぐ打てる・${env.name}`, async ({ open }) => {
       // 読み込み中の画面が消えるまで、描き直しを0.6秒ずつ待たせる
       const slow = `(() => {
         const request = window.requestAnimationFrame.bind(window)
@@ -1180,7 +1188,7 @@ export const checkMisuse = async ({ check, server }) => {
     }, env.options)
 
     // --- 描き直しの遅い端末 ---
-    await check(`変な操作：描き直しが遅い端末で、消えたはずのメニューや帯を続けて押しても、効くのは1回だけ・${env.name}`, async ({ open }) => {
+    await once(`変な操作：描き直しが遅い端末で、消えたはずのメニューや帯を続けて押しても、効くのは1回だけ・${env.name}`, async ({ open }) => {
       // 次の描き直しまで、`window.slow` ミリ秒待たせる
       const slow = `(() => {
         window.slow = 0

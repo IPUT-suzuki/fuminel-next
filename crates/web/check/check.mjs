@@ -188,7 +188,8 @@ for (const [name, init] of [['縦書き'], ['横書き', horizontal]]) {
   }, { known: SHIFT })
 }
 
-for (const scale of [1, 1.25, 1.5, 2]) {
+// 両端の1倍と2倍だけ。途中の倍率は、同じ計算の値違い（#287）
+for (const scale of [1, 2]) {
   await check(`画面の拡大率 ${scale}倍：行の長さが画面の高さに合い、途中で拡大率を変えても崩れない`, async ({ open, zoom }) => {
     const screen = await open()
     await screen.commit('あ'.repeat(200))
@@ -297,7 +298,8 @@ await check('文字・改行・削除・切り取り・貼り付け・元に戻�
   assert.deepEqual(screen.errors, [])
 })
 
-await check('でたらめな入力と変換を300回しても、素の文字列と同じになる', async ({ open }) => {
+// 300回の比べ方は `tategaki` の tests/plain_text.rs。画面は、打つ・変換が本文に届くことを短い回で見る（#287）
+await check('でたらめな入力と変換を40回しても、素の文字列と同じになる', async ({ open }) => {
   const screen = await open()
   await sample(screen)
   let text = SAMPLE
@@ -305,7 +307,7 @@ await check('でたらめな入力と変換を300回しても、素の文字列�
   let seed = 7
   const random = (n) => (seed = (seed * 1103515245 + 12345) % 2147483648) % n
   const words = ['猫', '吾輩は', '、', '「あ」', '𠮷野家', 'abc', '12']
-  for (let step = 0; step < 300; step++) {
+  for (let step = 0; step < 40; step++) {
     const kind = random(5)
     if (kind < 2) {
       const word = words[random(words.length)]
@@ -899,7 +901,8 @@ await check('2つ目のタブは読むだけで、「このタブで書く」で
   assert.deepEqual([...first.errors, ...second.errors], [])
 })
 
-for (const [name, init] of [['縦書き'], ['横書き', horizontal]]) {
+// 読むだけのタブの見え方は、書き方で変わらない。縦書きだけ（#287）
+for (const [name, init] of [['縦書き']]) {
   await check(`読むだけのタブにも保存した文が出て、見ている位置は動かない・${name}`, async ({ open }) => {
     const first = await open(init)
     const second = await open()
@@ -3101,92 +3104,97 @@ for (const [name, side] of [['縦書き', true], ['横書き', false]]) {
   }, PHONE)
 }
 
-await check('?viewport を付けると、値が左下に出て、押しても邪魔にならない。付けなければ何も出さない', async ({ context, open }) => {
-  const plain = await open(SPLIT)
-  assert.equal(await plain.page.$('#viewport-debug'), null)
-  const shown = await Screen.open(context, url, SPLIT, '&viewport')
-  await shown.paste(SAMPLE)
-  await keyboard(shown, KEYBOARD)
-  await wait(900)
-  const panel = await shown.page.evaluate(() => {
-    const element = document.getElementById('viewport-debug')
-    const { left, bottom, width, height } = element.getBoundingClientRect()
-    const style = getComputedStyle(element)
-    return {
-      text: element.textContent,
-      left,
-      bottom,
-      width,
-      height,
-      events: style.pointerEvents,
-      under: document.elementFromPoint(left + width / 2, bottom - height / 2)?.tagName,
+// 調べる道具の ?viewport と ?times は、付けたときだけ出す表なので、1つの試験にまとめる（#287）
+await check('?viewport を付ける・?times を付けると、値と時間の表が出る。どちらも押しても邪魔にならず、付けなければ何も読まず、何も出さない', async ({ context, open }) => {
+  {
+    const plain = await open(SPLIT)
+    assert.equal(await plain.page.$('#viewport-debug'), null)
+    const shown = await Screen.open(context, url, SPLIT, '&viewport')
+    await shown.paste(SAMPLE)
+    await keyboard(shown, KEYBOARD)
+    await wait(900)
+    const panel = await shown.page.evaluate(() => {
+      const element = document.getElementById('viewport-debug')
+      const { left, bottom, width, height } = element.getBoundingClientRect()
+      const style = getComputedStyle(element)
+      return {
+        text: element.textContent,
+        left,
+        bottom,
+        width,
+        height,
+        events: style.pointerEvents,
+        under: document.elementFromPoint(left + width / 2, bottom - height / 2)?.tagName,
+      }
+    })
+    // キーボードに隠れないよう、見えている範囲の左下に出る
+    assert.ok(panel.left === 0 && Math.abs(panel.bottom - (ALL_SEEN - KEYBOARD)) < 1, `左下にない (${panel.left}, ${panel.bottom})`)
+    assert.equal(panel.events, 'none')
+    assert.notEqual(panel.under, 'PRE', '押す邪魔になる')
+    for (const word of ['offsetTop 0', 'height 420', 'scale 1', 'innerHeight 720', 'scrollY 0', 'canvas', 'フォーカス', 'inputmode', '画面 上端']) {
+      assert.ok(panel.text.includes(word), `「${word}」が無い：${panel.text}`)
     }
-  })
-  // キーボードに隠れないよう、見えている範囲の左下に出る
-  assert.ok(panel.left === 0 && Math.abs(panel.bottom - (ALL_SEEN - KEYBOARD)) < 1, `左下にない (${panel.left}, ${panel.bottom})`)
-  assert.equal(panel.events, 'none')
-  assert.notEqual(panel.under, 'PRE', '押す邪魔になる')
-  for (const word of ['offsetTop 0', 'height 420', 'scale 1', 'innerHeight 720', 'scrollY 0', 'canvas', 'フォーカス', 'inputmode', '画面 上端']) {
-    assert.ok(panel.text.includes(word), `「${word}」が無い：${panel.text}`)
+    assert.ok(!panel.text.includes('吾輩'), '本文が出ている')
+    // 書いている間も、値の読み書きは描きを増やさない
+    await wait(1000)
+    const { paints } = await shown.probe()
+    await wait(1100)
+    assert.equal((await shown.probe()).paints, paints, '表示のために描いている')
+    assert.deepEqual([...plain.errors, ...shown.errors], [])
+    // 同じ作品を開いたままだと、次の ?times で書く権利が取れないので、閉じる
+    await plain.page.close()
+    await shown.page.close()
   }
-  assert.ok(!panel.text.includes('吾輩'), '本文が出ている')
-  // 書いている間も、値の読み書きは描きを増やさない
-  await wait(1000)
-  const { paints } = await shown.probe()
-  await wait(1100)
-  assert.equal((await shown.probe()).paints, paints, '表示のために描いている')
-  assert.deepEqual([...plain.errors, ...shown.errors], [])
-}, PHONE)
-
-await check('?times を付けると、書けたあとに時間の表が出て、すべての行に数があり、上から順に増える。付けなければ、times.js を読まず、何も出さない', async ({ context, open }) => {
-  server.reset()
-  const plain = await open(SPLIT)
-  assert.equal(await plain.page.$('#times'), null)
-  assert.ok(!server.asked.includes('times.js'), 'times.js を読んでいる')
-  const asked = server.asked.length
-  // 同じ作品を開いたままだと書く権利が取れないので、先に閉じる
-  await plain.page.close()
-  const shown = await Screen.open(context, url, SPLIT, '&times')
-  await shown.paste(SAMPLE)
-  await shown.page.waitForSelector('#times')
-  const table = await shown.page.evaluate(() => ({
-    rows: [...document.querySelectorAll('#times tbody tr')].map((row) => [...row.children].map((cell) => cell.textContent)),
-    text: document.getElementById('times').innerText,
-    size: Math.min(...[...document.querySelectorAll('#times, #times *')].map((element) => parseFloat(getComputedStyle(element).fontSize))),
-    box: document.getElementById('times').getBoundingClientRect().toJSON(),
-  }))
-  assert.equal(table.rows.length, 13)
-  const times = table.rows.map(([, time]) => Number(time))
-  assert.ok(times.every(Number.isInteger), `数でない行がある：${table.rows.join(' / ')}`)
-  assert.deepEqual(times, [...times].sort((a, b) => a - b), `時刻が順に増えない：${times}`)
-  assert.ok(table.rows.some(([label]) => label === '書けるようになった'))
-  for (const label of ['入口（boot.js）を受け取った', '入口が動き始めた', '画面のプログラムが動き始めた', 'フォントを控えに見つけた']) {
-    assert.ok(table.rows.some(([name]) => name === label), `「${label}」の行が無い`)
+  {
+    server.reset()
+    const plain = await open(SPLIT)
+    assert.equal(await plain.page.$('#times'), null)
+    assert.ok(!server.asked.includes('times.js'), 'times.js を読んでいる')
+    const asked = server.asked.length
+    // 同じ作品を開いたままだと書く権利が取れないので、先に閉じる
+    await plain.page.close()
+    const shown = await Screen.open(context, url, SPLIT, '&times')
+    await shown.paste(SAMPLE)
+    await shown.page.waitForSelector('#times')
+    const table = await shown.page.evaluate(() => ({
+      rows: [...document.querySelectorAll('#times tbody tr')].map((row) => [...row.children].map((cell) => cell.textContent)),
+      text: document.getElementById('times').innerText,
+      size: Math.min(...[...document.querySelectorAll('#times, #times *')].map((element) => parseFloat(getComputedStyle(element).fontSize))),
+      box: document.getElementById('times').getBoundingClientRect().toJSON(),
+    }))
+    assert.equal(table.rows.length, 13)
+    const times = table.rows.map(([, time]) => Number(time))
+    assert.ok(times.every(Number.isInteger), `数でない行がある：${table.rows.join(' / ')}`)
+    assert.deepEqual(times, [...times].sort((a, b) => a - b), `時刻が順に増えない：${times}`)
+    assert.ok(table.rows.some(([label]) => label === '書けるようになった'))
+    for (const label of ['入口（boot.js）を受け取った', '入口が動き始めた', '画面のプログラムが動き始めた', 'フォントを控えに見つけた']) {
+      assert.ok(table.rows.some(([name]) => name === label), `「${label}」の行が無い`)
+    }
+    for (const word of ['書く権利：取れた', 'ブラウザ：', '画面：390×720', 'プログラム：', 'フォント：', '本文：', 'ブラウザを終わらせてから']) {
+      assert.ok(table.text.includes(word), `「${word}」が無い：${table.text}`)
+    }
+    assert.ok(!table.text.includes('吾輩'), '本文が出ている')
+    assert.ok(table.size >= 12, `文字が小さい ${table.size}px`)
+    assert.ok(table.box.left >= 0 && table.box.right <= 390 && table.box.bottom <= 720, '画面からはみ出す')
+    assert.ok(server.asked.slice(asked).includes('times.js'))
+    // 別のタブで同じ作品を開いたままだと、書く権利が取れず、読むだけで開く
+    const other = await Screen.open(context, url, SPLIT, '&times')
+    await other.page.waitForSelector('#times')
+    assert.ok((await other.page.innerText('#times')).includes('書く権利：取れなかった'), '読むだけで開いたのに、書く権利が取れたと出ている')
+    await other.page.close()
+    // 押すと消える
+    await shown.page.click('#times')
+    assert.equal(await shown.page.$('#times'), null)
+    // 付けないときに頼むファイルは、付けるときから times.js を引いたもの
+    server.reset()
+    const again = await Screen.open(context, url, SPLIT, '')
+    const without = server.asked.filter((name) => name !== 'favicon.ico')
+    server.reset()
+    const withTimes = await Screen.open(context, url, SPLIT, '&times')
+    await withTimes.page.waitForSelector('#times')
+    assert.deepEqual(server.asked.filter((name) => name !== 'times.js' && name !== 'favicon.ico'), without)
+    assert.deepEqual([...plain.errors, ...shown.errors, ...again.errors, ...withTimes.errors], [])
   }
-  for (const word of ['書く権利：取れた', 'ブラウザ：', '画面：390×720', 'プログラム：', 'フォント：', '本文：', 'ブラウザを終わらせてから']) {
-    assert.ok(table.text.includes(word), `「${word}」が無い：${table.text}`)
-  }
-  assert.ok(!table.text.includes('吾輩'), '本文が出ている')
-  assert.ok(table.size >= 12, `文字が小さい ${table.size}px`)
-  assert.ok(table.box.left >= 0 && table.box.right <= 390 && table.box.bottom <= 720, '画面からはみ出す')
-  assert.ok(server.asked.slice(asked).includes('times.js'))
-  // 別のタブで同じ作品を開いたままだと、書く権利が取れず、読むだけで開く
-  const other = await Screen.open(context, url, SPLIT, '&times')
-  await other.page.waitForSelector('#times')
-  assert.ok((await other.page.innerText('#times')).includes('書く権利：取れなかった'), '読むだけで開いたのに、書く権利が取れたと出ている')
-  await other.page.close()
-  // 押すと消える
-  await shown.page.click('#times')
-  assert.equal(await shown.page.$('#times'), null)
-  // 付けないときに頼むファイルは、付けるときから times.js を引いたもの
-  server.reset()
-  const again = await Screen.open(context, url, SPLIT, '')
-  const without = server.asked.filter((name) => name !== 'favicon.ico')
-  server.reset()
-  const withTimes = await Screen.open(context, url, SPLIT, '&times')
-  await withTimes.page.waitForSelector('#times')
-  assert.deepEqual(server.asked.filter((name) => name !== 'times.js' && name !== 'favicon.ico'), without)
-  assert.deepEqual([...plain.errors, ...shown.errors, ...again.errors, ...withTimes.errors], [])
 }, PHONE)
 
 for (const [name, make] of [['改行あり', () => longText()], ['改行なし', () => oneParagraph()]]) {

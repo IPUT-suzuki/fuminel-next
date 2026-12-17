@@ -68,7 +68,8 @@ export const checkVersion = async ({ check, server, SAMPLE }) => {
     await blank.close()
   }
 
-  for (const file of ['app.css', 'main.js', 'fonts.js', 'web.js', 'web_bg.wasm', 'worker.js', 'storage-worker.js', 'storage-worker_bg.wasm']) {
+  // 入口（boot.js、下の試験）と、版のフォルダの中（wasm）の2つだけ。ほかのファイルは、同じ頼み方・同じ入れ替わりの扱いで、頼む先の名前しか違わない（#287）
+  for (const file of ['web_bg.wasm']) {
     await check(`配信の版：${file} を頼む前に版が入れ替わっても、自動で1回だけ開き直し、新しい版だけで開く。前に書いた文章が残っている`, async ({ open, context }) => {
       await written(open, context)
       const old = current(server)

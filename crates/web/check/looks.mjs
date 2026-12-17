@@ -151,7 +151,8 @@ export const checkLooks = async ({ check, server }) => {
   const TITLE = '夜の図書館の記録帳'
   const needed = 15 * 7 + 16
   for (const look of LOOKS) {
-    for (const width of [390, 360]) {
+    // 幅は、いちばん狭い360だけ。390は同じ仕組みで、余裕が増えるだけ（#287）
+    for (const width of [360]) {
       await check(`見た目の部品：書く画面・スマホ幅${width}・「${look}」：題名が7字ぶん見え、保存中でも指で押せば開く`, async ({ context }) => {
         const init = `(${stored})(${JSON.stringify([look, 'light', null])}); localStorage.setItem('fuminel-direction', 'horizontal')`
         const screen = await Screen.open(context, server.url, init, '&work=work')

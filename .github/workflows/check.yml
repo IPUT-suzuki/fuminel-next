@@ -31,9 +31,10 @@ jobs:
       actions: read
     outputs:
       code: ${{ steps.changes.outputs.code }}
+      areas: ${{ steps.changes.outputs.areas }}
       browser: ${{ steps.changes.outputs.browser }}
       shards: ${{ steps.changes.outputs.shards }}
-      safari: ${{ steps.changes.outputs.safari }}
+      other_areas: ${{ steps.changes.outputs.other_areas }}
       safari_shards: ${{ steps.changes.outputs.safari_shards }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
@@ -59,7 +60,7 @@ jobs:
         id: changes
         run: |
           if [ "${{ steps.moved.outputs.moved }}" = "false" ]; then
-            printf 'code=false\nbrowser=\nsafari=false\nshards=[1]\nsafari_shards=[1]\n' >> "$GITHUB_OUTPUT"
+            printf 'code=false\nbrowser=\nareas=\nother_areas=\nshards=[1]\nsafari_shards=[1]\n' >> "$GITHUB_OUTPUT"
             cat "$GITHUB_OUTPUT"
             exit 0
           fi
@@ -148,6 +149,9 @@ jobs:
     # 試験の環境は最新の版で回す（.claude/rules/tests.md の「環境の版」）。使った版は、仕事の要約に出る
     runs-on: ubuntu-latest
     timeout-minutes: 20
+    env:
+      # 回す領域（scripts/browser/areas.mjs）。main への PR は、領域に関わらず全部
+      CHECK_AREAS: ${{ github.base_ref == 'main' && 'all' || needs.changes.outputs.areas }}
     strategy:
       fail-fast: false
       matrix:
@@ -174,7 +178,7 @@ jobs:
   # ジョブの中で飛ばすので、必須の確認（check）が「待ち続ける」ことは無い。飛ばしたときは通し、回して落ちたら止める（check が見る）。
   safari:
     needs: [changes, web]
-    if: github.event_name != 'push' && needs.changes.outputs.safari == 'true'
+    if: github.event_name != 'push' && needs.changes.outputs.other_areas != ''
     runs-on: macos-latest
     timeout-minutes: 45
     strategy:
@@ -216,8 +220,8 @@ jobs:
       # 撮った写真を残す（scripts/browser/env/webdriver.mjs）。落ちた試験で、何が写っていたかを見る
       - env:
           CHECK_SHOTS: ${{ runner.temp }}/shots
-          # dev への PR だけ、入力・保存・組版の試験に絞る。試験に領域の印が入る（#286）までの、名前での仮の絞り込み
-          CHECK_ONLY: ${{ github.event_name == 'pull_request' && github.base_ref != 'main' && '変換|入力|打|キー|文字|字詰め|組版|禁則|折り返|縦書き|横書き|貼り付け|範囲|保存|タブ|書く|書け|ファイル|裏の処理|本棚|作品|消|フォルダ|書き出し|取り出し|閉じ' || '' }}
+          # dev への PR は、入力・保存・組版のうち変えた領域だけ。main への PR、定期の確認は、全部（scripts/changed.mjs の other_areas）
+          CHECK_AREAS: ${{ needs.changes.outputs.other_areas }}
         run: CHECK_ENV=safari ./scripts/browser/run.sh --test --shard=${{ matrix.shard }}/${{ strategy.job-total }} ${{ needs.changes.outputs.browser }}
       - name: Safari を片付ける
         if: always()
