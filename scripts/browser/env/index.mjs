@@ -41,7 +41,7 @@ const noSpeed = '対象外：CI の機械は一定でない。速さは手元で
  * - `quota`：容量の上限を決める
  * - `scale`：拡大率を途中で変える
  * - `shiftKeys`：Shift を押しながら特別なキーを送る
- * - `speed`：速さの上限を見る（`checkSpeed`・`alone`）
+ * - `speed`：速さの数字（`fitMs`・`paintMs` など）を取る20万字の試験（`checkSpeed`）。CI では上限で判定せず、`pnpm run bench` が判定する（#288）
  */
 export const OUT = {
   cdp: { safari: noCdp, iphone: noCdp, ipad: noCdp },

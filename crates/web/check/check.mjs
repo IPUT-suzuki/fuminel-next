@@ -15,7 +15,12 @@ import { checkRecord } from './record.mjs'
 import { checkRescue } from './rescue.mjs'
 import { checkVersion } from './version.mjs'
 
-const { slack } = suite
+const { slack, speed } = suite
+
+/** 速さの上限。CI では判定しない（#288）。`CHECK_SPEED=1`（`pnpm run bench`）のときだけ、上限を超えたら落とす。 */
+const fast = (ok, note) => {
+  if (speed === '1') assert.ok(ok, note)
+}
 
 const server = await serve()
 const { port, url } = server
@@ -30,9 +35,11 @@ const SAMPLE = `　吾輩は猫である。名前はまだ無い。
  * 試験ごとに、何も保存していないブラウザで開く。`start` に `launch` を渡すと、閉じて開き直せる。
  *
  * 環境が持たない機能を使う試験は、`options.needs` に書く（scripts/browser/env/index.mjs の `OUT`）。
- * スマホの画面のまね、拡大率、速さの上限は、渡した値から決める。`needs` は、ブラウザの `options` には渡さない。
+ * スマホの画面のまね、拡大率は、渡した値から決める。`needs` は、ブラウザの `options` には渡さない。
+ * `CHECK_SPEED` を付けて動かすとき（bench）は、`alone` の試験（`checkSpeed`）だけを動かす。
  */
 const check = (name, run, given, start = borrow, alone = false) => {
+  if (speed && !alone) return
   const { needs: written = [], ...rest } = given && typeof given === 'object' ? given : {}
   const options = given && typeof given === 'object' ? rest : given
   const needs = [...written]
@@ -55,9 +62,9 @@ const check = (name, run, given, start = borrow, alone = false) => {
     } finally {
       await browser.close()
     }
-  }, { alone, needs })
+  }, { alone: alone && Boolean(speed), needs })
 }
-/** 速さの上限を見る試験。ほかの試験と同時に動かさない（suite.mjs）。 */
+/** 速さを測る試験。CI では上限で判定せず、固まらず最後まで動くことだけを見る。上限は `fast()`（bench のときだけ判定する）。 */
 const checkSpeed = (name, run, options) => check(name, run, options, borrow, true)
 const wait = (time) => new Promise((done) => setTimeout(done, time))
 
@@ -1824,7 +1831,7 @@ for (const [name, init] of [['縦書き'], ['横書き', horizontal]]) {
     await screen.quiet(2000)
     const cost = summary(costs)
     // 1回動かすたびに、まだ組んでいない画面を丸ごと組む。1コマ（16.7ms）に収まればよい
-    assert.ok(cost.middle <= 8 * slack && cost.high <= 16 * slack, cost.text)
+    fast(cost.middle <= 8 * slack && cost.high <= 16 * slack, cost.text)
     assert.deepEqual(screen.errors, [])
     return `つかんで動かす1コマ ${cost.text}`
   })
@@ -1845,7 +1852,7 @@ for (const vertical of [true, false]) {
       costs.push(now.fitMs + now.paintMs)
     }
     const cost = summary(costs)
-    assert.ok(cost.middle <= 8 * slack && cost.high <= 16 * slack, cost.text)
+    fast(cost.middle <= 8 * slack && cost.high <= 16 * slack, cost.text)
 
     // 少しずつせり上がる間は、組み直しを間引き、最後の高さには必ず合わせる
     await screen.page.evaluate(async () => {
@@ -2140,7 +2147,7 @@ await checkSpeed('20万字：打鍵とスクロールが速く、開き直して
   assert.equal(await screen.text(), text)
   const [edit, waited, scroll] = [edits, waits, scrolls].map(summary)
   const note = `貼り付け ${pasted}ms、開き直し ${opened}ms　打鍵の計算 ${edit.text}　次のコマを待つ時間も含めると ${waited.text}　スクロールの1コマ ${scroll.text}　末尾での打鍵 ${(end.handleMs + end.paintMs).toFixed(1)}ms`
-  assert.ok(edit.middle <= 4 * slack && edit.high <= 8 * slack && scroll.high <= 8 * slack, note)
+  fast(edit.middle <= 4 * slack && edit.high <= 8 * slack && scroll.high <= 8 * slack, note)
   assert.deepEqual(screen.errors, [])
   return note
 })
@@ -2188,7 +2195,7 @@ await checkSpeed('20万字・改行なし：中ほどで打つ計算が速く、
   assert.equal(typed, before.head + 100)
   assert.equal(await screen.text(), long.slice(0, before.head) + 'あ'.repeat(100) + long.slice(before.head))
   const edit = summary(edits)
-  assert.ok(edit.middle <= 4 * slack && edit.high <= 8 * slack, `打鍵の計算 ${edit.text} ${edits.slice(0, 12).map((x) => x.toFixed(1))}`)
+  fast(edit.middle <= 4 * slack && edit.high <= 8 * slack, `打鍵の計算 ${edit.text} ${edits.slice(0, 12).map((x) => x.toFixed(1))}`)
 
   // 変換中の1文字も同じ
   const composing = []
@@ -2199,7 +2206,7 @@ await checkSpeed('20万字・改行なし：中ほどで打つ計算が速く、
   }
   await screen.commit('今日')
   const compose = summary(composing)
-  assert.ok(compose.high <= 8 * slack, `変換中の計算 ${compose.text}`)
+  fast(compose.high <= 8 * slack, `変換中の計算 ${compose.text}`)
 
   // 打つのをやめると、組み残りを組み終えて、描くのが止まる
   await screen.quiet(2500, 60_000 * slack)
@@ -3225,7 +3232,7 @@ for (const [name, make] of [['改行あり', () => longText()], ['改行なし',
       edits.push(first.handleMs + first.paintMs)
     }
     const edit = summary(edits)
-    assert.ok(edit.middle <= 8 * slack && edit.high <= 16 * slack, `打鍵の計算と描画 ${edit.text}`)
+    fast(edit.middle <= 8 * slack && edit.high <= 16 * slack, `打鍵の計算と描画 ${edit.text}`)
     assert.equal((await screen.probe()).head, before.head + 100)
     // 打つのをやめると、組み残しを組み終えて、描くのが止まる
     await screen.quiet(1500, 60_000 * slack)
