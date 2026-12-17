@@ -154,6 +154,11 @@ jobs:
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: built
+      # Playwright の Chromium。版は pnpm-lock.yaml が決める（#305）
+      - uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: ~/.cache/ms-playwright
+          key: playwright-${{ runner.os }}-${{ hashFiles('crates/*/check/pnpm-lock.yaml') }}
       - run: |
           tar -xf built.tar
           npm install --global pnpm@12.26.0
