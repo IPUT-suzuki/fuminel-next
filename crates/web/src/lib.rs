@@ -11,6 +11,7 @@ mod parts;
 mod rescue;
 mod screen;
 mod settings;
+mod shelf_ops;
 mod shelf_view;
 
 use std::cell::RefCell;

@@ -17,7 +17,11 @@ use js_sys::{Array, Date, Function, Object, Reflect};
 use ui::{Icon, InputEvent, InputState, Marks, typeset::Fitted};
 use wasm_bindgen::JsValue;
 
-use crate::{book::Library, messages};
+use crate::{
+    book::Library,
+    messages,
+    shelf_ops::{Ops, Spots, more_button},
+};
 
 /// 根元（`Desk`）への知らせ。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -82,7 +86,7 @@ struct Key {
 }
 
 pub struct ShelfView {
-    library: Library,
+    pub(crate) library: Library,
     fonts: Fonts,
     /// 「開き直す」を押した
     renewing: bool,
@@ -107,6 +111,8 @@ pub struct ShelfView {
     sort_items: [Rc<Cell<Bounds<Pixels>>>; 3],
     /// 「探す言葉を消す」
     clear_bounds: Rc<Cell<Bounds<Pixels>>>,
+    /// 作品の操作・作品のゴミ箱の窓と知らせ（#342）
+    pub(crate) ops: Ops,
 }
 
 impl ShelfView {
@@ -129,6 +135,7 @@ impl ShelfView {
             sort_bounds: Rc::default(),
             sort_items: Default::default(),
             clear_bounds: Rc::default(),
+            ops: Ops::default(),
         }
     }
 
@@ -353,6 +360,7 @@ impl ShelfView {
             set("clearX", f32::from(clear.center().x).into());
             set("clearY", f32::from(clear.center().y).into());
         }
+        self.probe_ops(set);
         set("sort", self.sort.name().into());
         set("query", self.query.as_str().into());
         let none = plan.is_some_and(|plan| plan.shown.is_empty() && !plan.key.rows.is_empty());
@@ -439,7 +447,7 @@ fn collate(compare: &Function, a: &str, b: &str) -> std::cmp::Ordering {
 
 /// 1970年からのマイクロ秒を、端末の暦で読みやすくする。今日・昨日・今年は月日、それより前は年も。
 /// `full` なら、前の年より前は「2025年12月8日」、そうでなければ「2025年」。
-fn day_label(micros: u64, full: bool) -> String {
+pub(crate) fn day_label(micros: u64, full: bool) -> String {
     let date = Date::new(&JsValue::from_f64(micros as f64 / 1000.));
     let now = Date::new_0();
     let same = |other: &Date| {
@@ -520,6 +528,13 @@ impl ShelfView {
                 .child("新しい作品")
         };
         let tools = (many && !narrow).then(|| self.render_tools(window, cx));
+        let trash = narrow.then(|| {
+            ui::button("trash-open", window, cx)
+                .on_click(cx.listener(|view, _, _, cx| view.open_trash(cx)))
+                .child(self.ops.spot("trash-open"))
+                .child(Icon::Trash.shown(colors.text, 18., cx))
+                .child("ゴミ箱")
+        });
         div()
             .flex_none()
             .h(px(48.))
@@ -531,6 +546,7 @@ impl ShelfView {
             .border_color(colors.line)
             .child(div().flex_1().text_size(ui::TITLE).child("本棚"))
             .children(tools)
+            .children(trash)
             .when(usable && has_works, |this| this.child(new))
             .into_any_element()
     }
@@ -613,6 +629,7 @@ impl ShelfView {
         plan: &Rc<Plan>,
         range: Range<usize>,
         marks: &Rc<RefCell<HashMap<String, Marks>>>,
+        spots: &Spots,
         view: &gpui::WeakEntity<Self>,
         window: &mut Window,
         cx: &mut App,
@@ -623,7 +640,7 @@ impl ShelfView {
             .map(|at| {
                 let members = plan.lines[at].clone();
                 let books: Vec<AnyElement> = members
-                    .map(|index| Self::book(plan, index, marks, view, window, cx))
+                    .map(|index| Self::book(plan, index, marks, spots, view, window, cx))
                     .collect();
                 div()
                     .w_full()
@@ -633,7 +650,9 @@ impl ShelfView {
                     .items_start()
                     .gap(px(dims.book_gap))
                     .px(px(dims.pad_side))
-                    .h(px(dims.height + dims.row_gap))
+                    .h(px(
+                        dims.height + ui::more_height(plan.key.narrow).max(dims.row_gap)
+                    ))
                     .children(books)
                     .into_any_element()
             })
@@ -644,11 +663,32 @@ impl ShelfView {
         plan: &Rc<Plan>,
         index: usize,
         marks: &Rc<RefCell<HashMap<String, Marks>>>,
+        spots: &Spots,
         view: &gpui::WeakEntity<Self>,
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
         let row = &plan.shown[index];
+        let side = ui::more_height(plan.key.narrow);
+        // 段の間（`row_gap`）の分も、ボタンの段に使う
+        let more = |book: AnyElement, width: f32| {
+            // 本の下に「作品の操作」の段を足す。本の高さと並びは変えない
+            div()
+                .flex_none()
+                .w(px(width))
+                .flex()
+                .flex_col()
+                .child(book)
+                .child(
+                    div()
+                        .flex_none()
+                        .h(px(side))
+                        .flex()
+                        .justify_end()
+                        .child(more_button(&row.name, view, spots, plan.key.narrow, cx)),
+                )
+                .into_any_element()
+        };
         let mark = marks
             .borrow_mut()
             .entry(row.name.clone())
@@ -680,7 +720,8 @@ impl ShelfView {
                 width: plan.open_width,
                 marks: mark,
             };
-            return ui::open_book(spec, open_it, window, cx).into_any_element();
+            let book = ui::open_book(spec, open_it, window, cx).into_any_element();
+            return more(book, plan.open_width);
         }
         let Some(Some((fitted, width))) = plan.fits.get(index) else {
             return div().into_any_element();
@@ -695,9 +736,10 @@ impl ShelfView {
             marks: mark,
         };
         let id = SharedString::from(format!("book-{name}"));
-        ui::spine(id, spec, window, cx)
+        let book = ui::spine(id, spec, window, cx)
             .on_click(move |event, window, cx| open_it(event, window, cx))
-            .into_any_element()
+            .into_any_element();
+        more(book, *width)
     }
 }
 
@@ -706,6 +748,7 @@ impl Render for ShelfView {
         let colors = ui::palette(cx).clone();
         let kind = ui::book_kind(cx);
         let narrow = ui::is_narrow(window);
+        self.ops.forget();
         let usable = self.is_usable();
         let all = self.rows();
         let many = all.len() >= ui::MANY;
@@ -767,10 +810,11 @@ impl Render for ShelfView {
             self.render_not_found(window, cx)
         } else {
             let marks = self.marks.clone();
+            let spots = self.ops.spots();
             let view = cx.weak_entity();
             let plan_for = plan.clone();
             let list = uniform_list("shelf-rows", plan.lines.len(), move |range, window, cx| {
-                Self::rows_for(&plan_for, range, &marks, &view, window, cx)
+                Self::rows_for(&plan_for, range, &marks, &spots, &view, window, cx)
             })
             .track_scroll(&self.scroll)
             .size_full()
@@ -784,8 +828,13 @@ impl Render for ShelfView {
                 .child(measured(self.list_bounds.clone()))
                 .into_any_element()
         };
+        let focus = self.keep_focus(window, cx);
+        let overlays = self.render_ops(window, cx);
         div()
+            .relative()
             .size_full()
+            .track_focus(&focus)
+            .on_key_down(cx.listener(|view, event, _, cx| view.on_key(event, cx)))
             .flex()
             .flex_col()
             .bg(ground)
@@ -797,6 +846,7 @@ impl Render for ShelfView {
             .children(renew)
             .children(narrow_tools)
             .child(div().flex_1().min_h_0().child(body))
+            .children(overlays)
     }
 }
 
