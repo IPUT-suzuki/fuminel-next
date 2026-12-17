@@ -43,7 +43,8 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           EVENT: ${{ github.event_name }}
         run: |
-          last=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow scheduled.yml --event schedule --json createdAt,conclusion,status --jq '[.[] | select(.status == "completed" and .conclusion != "cancelled")][0].createdAt // empty')
+          # 前の回を読めなかったときは、前の回が無いものとして回す
+          last=$(gh run list --repo "$GITHUB_REPOSITORY" --workflow scheduled.yml --event schedule --json createdAt,conclusion,status --jq '[.[] | select(.status == "completed" and .conclusion != "cancelled")][0].createdAt // empty') || last=
           head=$(git log -1 --format=%ct)
           if [ "$EVENT" != schedule ] || [ -z "$last" ] || [ "$head" -gt "$(date -d "$last" +%s)" ]; then run=true; else run=false; fi
           echo "run=$run" >> "$GITHUB_OUTPUT"
