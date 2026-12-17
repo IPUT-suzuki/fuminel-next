@@ -43,6 +43,12 @@ test('どの領域にも、領域に入る試験がある（印が空振りし�
   }
 })
 
+test('領域の無い試験は、check.mjs の外には無い（表から漏れたら落ちる）', () => {
+  const none = tests.filter(({ file, name }) => !classify(file, name).areas && !classify(file, name).through)
+  const outside = none.filter(({ file }) => !file.endsWith('/check.mjs'))
+  assert.deepEqual(outside.map(({ file, line }) => `${file}:${line}`), [])
+})
+
 test('領域の指定：空と all は全部、知らない領域は止める', () => {
   assert.equal(parseAreas(''), null)
   assert.equal(parseAreas(undefined), null)
