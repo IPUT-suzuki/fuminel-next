@@ -167,10 +167,12 @@ pub enum Part {
     Tools,
     Menu,
     Dialog,
+    /// 本棚の本（背表紙と開いた本）
+    Book,
 }
 
 impl Part {
-    pub const ALL: [Part; 12] = [
+    pub const ALL: [Part; 13] = [
         Part::Button,
         Part::Rail,
         Part::Segments,
@@ -183,6 +185,7 @@ impl Part {
         Part::Tools,
         Part::Menu,
         Part::Dialog,
+        Part::Book,
     ];
 
     pub fn name(self) -> &'static str {
@@ -199,6 +202,7 @@ impl Part {
             Part::Tools => "選んだ文の道具",
             Part::Menu => "メニュー",
             Part::Dialog => "窓",
+            Part::Book => "本",
         }
     }
 
@@ -217,6 +221,7 @@ impl Part {
             Part::Tools => "tools",
             Part::Menu => "menu",
             Part::Dialog => "dialog",
+            Part::Book => "book",
         }
     }
 
@@ -234,7 +239,7 @@ pub struct Tuning {
     pub motion: Motion,
     pub size: Size,
     /// 部品ごとの差し替え
-    pub parts: [Option<Kind>; 12],
+    pub parts: [Option<Kind>; 13],
 }
 
 impl Default for Tuning {
@@ -244,7 +249,7 @@ impl Default for Tuning {
             corner: Corner::Normal,
             motion: Motion::Normal,
             size: Size::Normal,
-            parts: [None; 12],
+            parts: [None; 13],
         }
     }
 }
@@ -550,7 +555,7 @@ mod tests {
         assert_eq!(broken.corner, Corner::Round);
         assert_eq!(broken.motion, Motion::Normal);
         assert_eq!(broken.size, Size::Small);
-        assert_eq!(broken.parts, [None; 12]);
+        assert_eq!(broken.parts, [None; 13]);
     }
 
     #[test]

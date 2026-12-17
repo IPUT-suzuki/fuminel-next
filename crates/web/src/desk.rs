@@ -342,6 +342,11 @@ impl Desk {
 
     // --- 試験と、JavaScript からの口 ---
 
+    /// 本棚の記録。
+    pub fn library(&self) -> &Library {
+        &self.library
+    }
+
     pub fn screen(&self) -> Option<&Entity<Screen>> {
         match &self.place {
             Place::Work { screen, .. } => Some(screen),

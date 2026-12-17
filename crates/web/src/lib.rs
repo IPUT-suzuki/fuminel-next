@@ -40,6 +40,8 @@ fn with_screen<T>(read: impl FnOnce(&screen::Screen, &App) -> T) -> Option<T> {
 /// 画面と書体の用意。本文のフォントの核と、選んだ見た目の文言用の書体を登録する。
 fn prepare(font: Vec<u8>, look_font: Vec<u8>, cx: &mut App) -> fonts::Fonts {
     let fonts = fonts::install(font, cx).expect("本文のフォントを登録できる");
+    // 本棚の縦書きの題名と文の続きを、本文と同じ核で組む
+    ui::set_body_font(fonts.core());
     cx.text_system()
         .add_fonts(ui::fonts())
         .expect("画面のフォントを登録できる");

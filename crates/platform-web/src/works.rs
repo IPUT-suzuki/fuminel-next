@@ -5,7 +5,7 @@
 
 use std::{cell::RefCell, future::Future, rc::Rc, time::Duration};
 
-use app::{EraseError, Look, StorageError, Works, WorksEvent, is_name, summarize};
+use app::{EraseError, Look, StorageError, Works, WorksEvent, glimpse, is_name, summarize};
 use wasm_bindgen::JsCast;
 use wasm_bindgen_futures::{JsFuture, spawn_local};
 use web_sys::FileSystemDirectoryHandle;
@@ -45,6 +45,9 @@ pub async fn look(name: &str) -> Result<Look, StorageError> {
         title: String::new(),
         count: None,
         changed,
+        excerpt: None,
+        place: None,
+        horizontal: None,
     };
     let (body, modified) = match files::read(&directory, false).await {
         Ok(Some(read)) => read,
@@ -60,10 +63,15 @@ pub async fn look(name: &str) -> Result<Look, StorageError> {
     Ok(match opened {
         Ok((replica, _)) => {
             let summary = summarize(replica.view());
+            // 書いた所は分からないので、初めの場面の終わりから取る
+            let glimpse = glimpse(replica.view(), None);
             Look::Found {
                 title: summary.title,
                 count: Some(summary.count),
                 changed,
+                excerpt: Some(glimpse.excerpt),
+                place: Some(glimpse.place),
+                horizontal: Some(replica.view().work.horizontal),
             }
         }
         Err(_) => unreadable(changed),

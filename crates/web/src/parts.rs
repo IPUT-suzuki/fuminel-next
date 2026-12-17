@@ -39,6 +39,7 @@ fn part_name(part: Part) -> &'static str {
         Part::Tools => "選んだ文の道具",
         Part::Menu => "メニュー",
         Part::Dialog => "窓",
+        Part::Book => "本の背",
     }
 }
 
