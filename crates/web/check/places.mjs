@@ -28,7 +28,10 @@ const brokenShelf = `if (self.name.includes('shelf')) throw new Error('試験の
 
 export const checkPlaces = async ({ check, server }) => {
   const url = () => server.url
-  for (const env of ONCE) {
+  const checkAll = check
+  // 本棚・行き来は書き方で変わらないので、パソコン・スマホの1通りずつだけ。書き方で結果が変わる試験だけ `checkAll` で4通りに回す（#319）
+  for (const env of ENVS) {
+    const check = (...args) => (ONCE.includes(env) ? checkAll(...args) : undefined)
     const init = (extra = '') =>
       `${extra === 'keyboard' ? `(${fakeKeyboard})();` : ''}${direction(env)}`
     const shelf = (context, extra) => Screen.openShelf(context, url(), init(extra))
@@ -219,6 +222,42 @@ export const checkPlaces = async ({ check, server }) => {
       await ordinary(screen, '連打の文')
       await toShelf(screen)
       assert.equal((await rowsOf(screen)).length, 1)
+      assert.deepEqual(screen.errors, [])
+    }, env.options)
+
+    await checkAll(`行き来：${env.name}：作品を10回続けて押して開いた直後に打つと、今ある文に足される`, async ({ context }) => {
+      const screen = await shelf(context)
+      await fresh(screen, '二つ目の文。')
+      await toShelf(screen)
+      const now = await screen.until((now) => now.place === 'shelf' && now.rows[0]?.x !== undefined)
+      await hand(screen, env).mash([now.rows[0].x, now.rows[0].y], 10)
+      await inWork(screen)
+      // 開いた直後のカーソルは先頭（`Editor::open`）なので、足した字は先頭に入る。カーソルの決まりを変えたら、ここの期待も変える。
+      // 連打の続きが本文に届くと、単語や段落が選ばれ、打った字がそれを置き換える
+      await screen.commit('あと')
+      const { start, end } = await screen.probe()
+      assert.equal(await screen.text(), 'あと二つ目の文。', `選択 ${start}..${end}`)
+      await screen.saved()
+      assert.deepEqual(screen.errors, [])
+    }, env.options)
+
+    await check(`行き来：${env.name}：作品を10回続けて押して開いたあと、間を空けて2回押すと単語が選ばれる`, async ({ context }) => {
+      const screen = await shelf(context)
+      await fresh(screen, '二つ目の文。')
+      await toShelf(screen)
+      const now = await screen.until((now) => now.place === 'shelf' && now.rows[0]?.x !== undefined)
+      await hand(screen, env).mash([now.rows[0].x, now.rows[0].y], 10)
+      await inWork(screen)
+      // 開いた直後の連打の続きは本文に届かない。数え直した押しは、ふつうに効く
+      const opened = await screen.probe()
+      assert.equal(opened.end, opened.start, '連打の続きが本文を選んだ')
+      await wait(500) // 残す：前の押しと続けて数えられないようにする。押しの間が、2回押しと見なされる長さより空いていること自体が試験の前提
+      const { caretX, caretY, length } = opened
+      await hand(screen, env).mash([caretX, caretY + 6], 2, 100)
+      const picked = await screen.until((now) => now.end > now.start)
+      assert.ok(picked.start === 0 && picked.end < length, `単語が選ばれていない ${picked.start}..${picked.end}`)
+      await screen.commit('あ')
+      assert.equal((await screen.text()).length, length - (picked.end - picked.start) + 1)
       assert.deepEqual(screen.errors, [])
     }, env.options)
 

@@ -8,13 +8,14 @@ use std::{cell::Cell, rc::Rc};
 use fonts::Fonts;
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, FontWeight, InteractiveElement as _,
-    IntoElement, ParentElement as _, Pixels, Render, StatefulInteractiveElement as _, Styled as _,
-    Subscription, Window, canvas, div, prelude::FluentBuilder as _, px,
+    IntoElement, MouseDownEvent, ParentElement as _, Pixels, Render,
+    StatefulInteractiveElement as _, Styled as _, Subscription, Window, canvas, div,
+    prelude::FluentBuilder as _, px,
 };
 use js_sys::Function;
 use wasm_bindgen::JsValue;
 
-use app::{History, Step, Travel};
+use app::{Carry, History, Step, Travel};
 use ui::Icon;
 
 use crate::{
@@ -41,6 +42,8 @@ pub struct Desk {
     place: Place,
     /// 行き来の判断。画面を動かすのは、これが返す動作を当てる `Desk`
     travel: Travel,
+    /// 場所を替えた直後に、前の画面から続く連打の押しを断る（#319）
+    carry: Carry,
     /// 本棚か作品か、開けない理由を描けたら1度だけ呼ぶ
     ready: Option<Function>,
     /// 左の帯の「本棚へ」「本棚」の場所（試験用）
@@ -103,6 +106,7 @@ impl Desk {
             library,
             place,
             travel,
+            carry: Carry::new(),
             ready,
             rail_item: Rc::default(),
             rail_width: Rc::default(),
@@ -221,6 +225,7 @@ impl Desk {
         // 本文の入力欄から焦点を外し、スマホのキーボードを閉じる
         window.blur(cx);
         window.dismiss_virtual_keyboard();
+        self.carry.moved();
         self.place = match target {
             Some(name) => Self::work_place(&self.fonts, &self.library, name, None, window, cx),
             None => Self::shelf_place(&self.library, &self.fonts, window, cx),
@@ -437,6 +442,14 @@ impl Render for Desk {
             .bg(colors.background)
             .flex()
             .font_weight(FontWeight::NORMAL)
+            // 場所を替える前から続く連打の押しは、新しい画面に届けない。本棚の行を連打して作品を開くと、残りの押しが
+            // 本文の単語・段落を選び、次に打った字がそれを置き換えてしまう（#319）。根元の capture で止めると、
+            // 本棚・作品・左の帯のどれにも届かない
+            .capture_any_mouse_down(cx.listener(|this, event: &MouseDownEvent, _, cx| {
+                if !this.carry.accepts(event.click_count) {
+                    cx.stop_propagation();
+                }
+            }))
             .children(rail)
             .child(div().relative().flex_1().min_w_0().h_full().child(content))
     }
