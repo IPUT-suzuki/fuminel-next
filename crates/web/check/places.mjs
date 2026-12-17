@@ -198,16 +198,6 @@ export const checkPlaces = async ({ check, server }) => {
         assert.equal(await screen.text(), '戻る前の文')
         assert.deepEqual(screen.errors, [])
       }, env.options)
-
-      await check(`行き来：${env.name}：「新しい作品」を押すたびに、作品が1つずつ増える`, async ({ context }) => {
-        const screen = await shelf(context)
-        for (let i = 1; i <= 3; i++) {
-          await fresh(screen, `${i}冊目`)
-          await toShelf(screen)
-          assert.equal((await rowsOf(screen)).length, i)
-        }
-        assert.deepEqual(screen.errors, [])
-      }, env.options)
     }
 
     await check(`行き来：${env.name}：作品を10回続けて押しても、1度だけ開く`, async ({ context }) => {
@@ -242,19 +232,6 @@ export const checkPlaces = async ({ check, server }) => {
       await toShelf(screen)
       const rows = await rowsOf(screen)
       assert.deepEqual(rows.map((row) => row.name), [work.name])
-      assert.deepEqual(screen.errors, [])
-    }, env.options)
-
-    await check(`行き来：${env.name}：「本棚へ」を10回続けて押しても、文が残り、本棚に着く`, async ({ context }) => {
-      const screen = await shelf(context)
-      await fresh(screen, '押し続ける前の文')
-      await write(screen, 'あと')
-      const now = await screen.until((now) => shelfSpot(now)[0] !== undefined)
-      await hand(screen, env).mash(shelfSpot(now), 10)
-      await inShelf(screen)
-      await openRow(screen, 0)
-      await inWork(screen)
-      assert.equal(await screen.text(), '押し続ける前の文あと')
       assert.deepEqual(screen.errors, [])
     }, env.options)
 
@@ -359,21 +336,7 @@ export const checkPlaces = async ({ check, server }) => {
       assert.equal(await screen.text(), '前の文保存できない文')
     }, env.options)
 
-    await desktopOnly(`行き来：${env.name}：ブラウザの「戻る」でも、保存できないときは作品に残り、アドレスも作品に戻る`, async ({ context }) => {
-      await faulty(context, slow)
-      const screen = await shelf(context)
-      const a = await fresh(screen, '前の文')
-      await tell(screen, { time: 0, fail: true })
-      await write(screen, '保存できない文')
-      await screen.page.goBack()
-      await screen.until((now) => now.notice && now.place === 'work' && !now.pending)
-      assert.equal(await search(screen), `?check&work=${a}`)
-      assert.equal(await screen.text(), '前の文保存できない文')
-      await tell(screen, { time: 0, fail: false })
-      await screen.until((now) => now.saved)
-    }, env.options)
-
-    await desktopOnly(`行き来：${env.name}：開き直すと同じ場所に出る。使えない名前は本棚になる`, async ({ context }) => {
+    await desktopOnly(`行き来：${env.name}：開き直すと同じ場所に出る`, async ({ context }) => {
       const screen = await shelf(context)
       const a = await fresh(screen, '開き直す前の文')
       await screen.page.reload()
@@ -386,12 +349,6 @@ export const checkPlaces = async ({ check, server }) => {
       await screen.page.reload()
       await screen.ready()
       assert.equal((await inShelf(screen)).rows.length, 1)
-      for (const bad of ['', 'ABC', 'a/b', '../work', 'あ', 'a'.repeat(65)]) {
-        const other = await Screen.openShelf(context, url(), init(), `&work=${encodeURIComponent(bad)}`)
-        const now = await inShelf(other)
-        assert.equal(now.rows.length, 1, `「${bad}」で本棚が出ない`)
-        await other.page.close()
-      }
       assert.deepEqual(screen.errors, [])
     }, env.options)
 

@@ -14,6 +14,7 @@ use gpui::{
 use js_sys::Function;
 use wasm_bindgen::JsValue;
 
+use app::{History, Step, Travel};
 use ui::Icon;
 
 use crate::{
@@ -34,23 +35,14 @@ enum Place {
     },
 }
 
-/// 最後に頼まれた行き先。閉じる流れが済んだら、そこへ行く。
-struct Pending {
-    /// `None` は本棚
-    target: Option<String>,
-    /// 行き先を押して頼んだ。済んだときにアドレスを足す。「戻る」「進む」なら、アドレスはもう替わっている
-    pushes: bool,
-}
-
 pub struct Desk {
     fonts: Fonts,
     library: Library,
     place: Place,
-    pending: Option<Pending>,
+    /// 行き来の判断。画面を動かすのは、これが返す動作を当てる `Desk`
+    travel: Travel,
     /// 本棚か作品か、開けない理由を描けたら1度だけ呼ぶ
     ready: Option<Function>,
-    /// 本棚で「開き直す」を押した。本棚の記録が保存し終えたら読み直す
-    renewing: bool,
     /// 左の帯の「本棚へ」「本棚」の場所（試験用）
     rail_item: Rc<Cell<Bounds<Pixels>>>,
     /// 左の帯の幅（試験用）
@@ -97,7 +89,9 @@ impl Desk {
         });
         let history = address::listen(history);
         // 本棚の記録は、本棚を出すときに開く。作品を直接開いたときは、作品が書けるようになってから開く
-        let (place, ready) = match address::current() {
+        let at = address::current();
+        let travel = Travel::new(at.clone());
+        let (place, ready) = match at {
             Some(name) => (
                 Self::work_place(&fonts, &library, name, Some(ready), window, cx),
                 None,
@@ -108,9 +102,8 @@ impl Desk {
             fonts,
             library,
             place,
-            pending: None,
+            travel,
             ready,
-            renewing: false,
             rail_item: Rc::default(),
             rail_width: Rc::default(),
             _history: history,
@@ -183,10 +176,7 @@ impl Desk {
 
     // --- 行き来 ---
 
-    /// `target` へ行く。作品の中なら、まず閉じる流れで保存を済ませる。
-    ///
-    /// `pushes` は、利用者が押して頼んだとき真。行き先に着いたらアドレスを足す。「戻る」「進む」では、アドレスはもう
-    /// 替わっている。閉じる間に、また頼まれたら、あとのものだけを行き先にする。
+    /// `target` へ行く。何をするかは [`Travel`] が決める。
     fn go(
         &mut self,
         target: Option<String>,
@@ -194,43 +184,40 @@ impl Desk {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        match &self.place {
-            Place::Shelf { .. } => {
-                self.pending = None;
-                match target {
-                    Some(name) => self.arrive(Some(name), pushes, window, cx),
-                    // 本棚にいて、本棚へ。アドレスだけを合わせる
-                    None => address::go(None, Mode::Replace),
+        let steps = self.travel.go(target, pushes);
+        self.apply(steps, window, cx);
+    }
+
+    /// [`Travel`] が返した動作を、画面・履歴に順に当てる。
+    fn apply(&mut self, steps: Vec<Step>, window: &mut Window, cx: &mut Context<Self>) {
+        for step in steps {
+            match step {
+                Step::Stay => {
+                    if let Place::Work { screen, .. } = &self.place {
+                        let screen = screen.clone();
+                        screen.update(cx, |screen, cx| screen.stay(cx));
+                    }
                 }
-            }
-            Place::Work { screen, .. } => {
-                if target.as_deref() == Some(screen.read(cx).name()) {
-                    // この作品に残る。閉じる途中だったら、やめる
-                    self.pending = None;
-                    let screen = screen.clone();
-                    screen.update(cx, |screen, cx| screen.stay(cx));
-                    address::go(target.as_deref(), Mode::Replace);
-                    return;
+                Step::Leave => {
+                    if let Place::Work { screen, .. } = &self.place {
+                        let screen = screen.clone();
+                        screen.update(cx, |screen, cx| screen.leave(window, cx));
+                    }
                 }
-                self.pending = Some(Pending { target, pushes });
-                let screen = screen.clone();
-                screen.update(cx, |screen, cx| screen.leave(window, cx));
+                Step::Address { target, history } => {
+                    let mode = match history {
+                        History::Push => Mode::Push,
+                        History::Replace => Mode::Replace,
+                    };
+                    address::go(target.as_deref(), mode);
+                }
+                Step::Open { target } => self.open(target, window, cx),
             }
         }
     }
 
-    /// 行き先に着く。作品の画面を手放したあと、または本棚から作品を開くとき。
-    fn arrive(
-        &mut self,
-        target: Option<String>,
-        pushes: bool,
-        window: &mut Window,
-        cx: &mut Context<Self>,
-    ) {
-        if pushes {
-            address::go(target.as_deref(), Mode::Push);
-        }
-        self.renewing = false;
+    /// 行き先の画面を出す。作品の画面を手放したあと、または本棚から作品を開くとき。
+    fn open(&mut self, target: Option<String>, window: &mut Window, cx: &mut Context<Self>) {
         // 本文の入力欄から焦点を外し、スマホのキーボードを閉じる
         window.blur(cx);
         window.dismiss_virtual_keyboard();
@@ -263,11 +250,8 @@ impl Desk {
             }
             ScreenEvent::Stayed => {
                 // 作品に残る。「戻る」で替わったアドレスは、作品に戻す
-                if self.pending.take().is_some()
-                    && let Place::Work { screen, .. } = &self.place
-                {
-                    address::go(Some(screen.read(cx).name()), Mode::Replace);
-                }
+                let steps = self.travel.stayed();
+                self.apply(steps, window, cx);
                 cx.notify();
             }
         }
@@ -283,19 +267,12 @@ impl Desk {
         let Place::Work { screen: shown, .. } = &self.place else {
             return;
         };
-        let Some(screen) = screen.upgrade().filter(|screen| screen == shown) else {
-            return;
-        };
-        let Some(pending) = self.pending.take() else {
-            return;
-        };
-        // 知らせてから手放すまでの間に、打った字や変換の途中の字があれば、もう一度済ませてから
-        if !screen.read(cx).can_release(cx) {
-            self.pending = Some(pending);
-            screen.update(cx, |screen, cx| screen.leave(window, cx));
-            return;
-        }
-        self.arrive(pending.target, pending.pushes, window, cx);
+        let screen = screen.upgrade().filter(|screen| screen == shown);
+        let can_release = screen
+            .as_ref()
+            .is_some_and(|screen| screen.read(cx).can_release(cx));
+        let steps = self.travel.release(screen.is_some(), can_release);
+        self.apply(steps, window, cx);
     }
 
     fn on_shelf_event(
@@ -308,7 +285,7 @@ impl Desk {
         match event {
             ShelfEvent::Open(name) => self.go(Some(name.clone()), true, window, cx),
             ShelfEvent::Renew => {
-                self.renewing = true;
+                self.travel.renew_asked();
                 self.renew(cx);
             }
             ShelfEvent::New => {
@@ -325,11 +302,11 @@ impl Desk {
 
     /// 新しい版を開くと決めていれば、本棚の記録が保存し終えるのを待って、読み直す。
     fn renew(&mut self, cx: &mut Context<Self>) {
-        if !self.renewing || !matches!(self.place, Place::Shelf { .. }) {
+        if !matches!(self.place, Place::Shelf { .. }) {
             return;
         }
-        if self.library.is_stopped() || self.library.is_saved() {
-            self.renewing = false;
+        let settled = self.library.is_stopped() || self.library.is_saved();
+        if self.travel.should_reload(settled) {
             // 離れる前の確認がこの中で呼ばれても画面を見られるよう、gpui から出てから開き直す
             cx.spawn(async move |_, _| {
                 if let Some(window) = web_sys::window() {
@@ -379,7 +356,7 @@ impl Desk {
                 view.read(cx).probe(set);
             }
         }
-        set("pending", self.pending.is_some().into());
+        set("pending", self.travel.is_pending().into());
         let item = self.rail_item.get();
         if item.size.width > px(0.) {
             set("railX", f32::from(item.center().x).into());
