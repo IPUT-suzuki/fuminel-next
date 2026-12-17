@@ -64,6 +64,8 @@ export const TESTS = [
   { file: `${WEB}random.mjs`, areas: ['入力', '送り', '組版'] },
 
   // ---- crates/web/check/check.mjs は、いろいろな領域が混ざるので、名前で分ける
+  // 名前を次の行や式で書いたもの（静的には名前が空）。Mac と Windows の Ctrl を押しながらのクリックだけ（実行時の名前は、下の「Ctrl を押しながら」に合う）
+  { file: `${WEB}check.mjs`, name: /^$/, areas: ['入力'] },
   { file: `${WEB}check.mjs`, name: /^スマホ・縦書きで書く：|^スマホ・.*で書く：/, areas: ['入力', '送り', '組版'] },
   { file: `${WEB}check.mjs`, name: /^20万字・スマホ縦書きで書く|^20万字：打鍵とスクロール|^20万字・改行なし/, areas: ['送り', '組版'] },
   { file: `${WEB}check.mjs`, name: /^20万字・.*スクロールバー|^20万字・スマホ・縦書き：中ほど/, areas: ['送り'] },
