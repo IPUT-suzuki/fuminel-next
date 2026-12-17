@@ -1,11 +1,13 @@
-// 読み込み中の画面から、選んだ明るさにする。はじめての端末では OS に合わせる。
+// 読み込み中の画面から、選んだ見た目と明るさにする。はじめての端末では、見た目は「動くカーソル」、明るさは OS に合わせる。
 {
-  let theme
+  let theme, look
   try {
     theme = localStorage.getItem('fuminel-theme')
+    look = localStorage.getItem('fuminel-look')
   } catch {
     // 端末に残せないブラウザでは、毎回 OS に合わせる
   }
+  document.documentElement.dataset.look = ['machine', 'morph', 'cursor', 'margin', 'dot'].includes(look) ? look : 'cursor'
   document.documentElement.dataset.theme = theme ?? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
 }
 

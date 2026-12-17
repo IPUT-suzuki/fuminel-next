@@ -76,14 +76,28 @@ addEventListener('beforeunload', (event) => {
 // 起動の時間の印（?times で表にする）。数が決まっていて軽いので、いつも付ける
 const mark = (name) => performance.mark(`fuminel:${name}`)
 const core = 'CORE_FONT'
+// 見た目ごとの文言用の書体。build.sh が「見た目の名前: ファイル名」の表を書き込む
+const lookFonts = JSON.parse('LOOK_FONTS')
+/** 端末に残した見た目。無い、または壊れていれば、はじめの見た目（Rust の側の `Kind::DEFAULT`）と同じ */
+const chosenLook = () => {
+  try {
+    const stored = localStorage.getItem('fuminel-look')
+    return stored in lookFonts ? stored : 'cursor'
+  } catch {
+    return 'cursor'
+  }
+}
 // ?record のときだけ、画面を作る前から出来事を書き留める。取り出す画面では書き留めない
 const record = query.has('record') && !rescuing ? (await import('./record.js')).start() : null
 // 裏の処理は、同じ版のものを使う。画面を作る前に読めることを確かめておき、版が入れ替わっていたら、
 // 読み込みの失敗として boot.js に開き直させる（#84）。読んだものは、あとの Worker が通信せずに使う
 const worker = new URL('./worker.js', import.meta.url).href
 // 取り出す画面は、本文を描かないので、本文のフォントを読まない
-const [font] = await Promise.all([
+const lookFont = lookFonts[chosenLook()]
+const [font, uiFont] = await Promise.all([
   rescuing ? null : read(core).then((bytes) => (mark('font'), bytes)),
+  // 選んだ見た目の文言用の書体は、核と並べて読む。読めなくても始める（同梱の書体で出て、届いたら替わる）
+  rescuing || !lookFont ? null : read(lookFont).catch(() => null),
   init().then(() => mark('init')),
   ...['./worker.js', './storage-worker.js', './storage-worker_bg.wasm'].map(async (name) => {
     const response = await fetch(new URL(name, import.meta.url))
@@ -97,7 +111,7 @@ if (rescuing) {
 } else {
   started = true
   mark('start')
-  app.start(font, worker, () => {
+  app.start(font, uiFont ?? new Uint8Array(), worker, () => {
     mark('ready')
     record?.ready(app)
     find('loading')?.remove()

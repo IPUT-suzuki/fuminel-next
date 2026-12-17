@@ -59,8 +59,13 @@ impl Kind {
         Kind::ALL.into_iter().find(|kind| kind.id() == id)
     }
 
-    /// 画面の文言の書体（使う字だけを抜いたもの）。
+    /// 画面の文言の書体。届くまでは、同梱の書体。
     pub fn family(self) -> &'static str {
+        crate::fontset::ui_family(self)
+    }
+
+    /// 画面の文言の書体の名前（使う字だけを抜いたもの）。
+    pub(crate) fn own_family(self) -> &'static str {
         match self {
             Kind::Machine => "Fuminel Machine UI",
             Kind::Morph => "Fuminel Morph UI",
@@ -70,7 +75,7 @@ impl Kind {
         }
     }
 
-    /// 題名の書体（JIS 第1・第2水準）。余白は、題名も明朝のまま。
+    /// 題名の書体の名前（JIS 第1・第2水準）。余白は、題名も明朝のまま。
     pub fn title_family(self) -> Option<&'static str> {
         match self {
             Kind::Machine => Some("Fuminel Machine Title"),
@@ -197,7 +202,25 @@ impl Part {
         }
     }
 
-    fn index(self) -> usize {
+    /// 端末に残すときの名前。
+    pub fn id(self) -> &'static str {
+        match self {
+            Part::Button => "button",
+            Part::Rail => "rail",
+            Part::Segments => "segments",
+            Part::Row => "row",
+            Part::Field => "field",
+            Part::Switch => "switch",
+            Part::Swatch => "swatch",
+            Part::Status => "status",
+            Part::Notice => "notice",
+            Part::Tools => "tools",
+            Part::Menu => "menu",
+            Part::Dialog => "dialog",
+        }
+    }
+
+    pub(crate) fn index(self) -> usize {
         Part::ALL.iter().position(|part| *part == self).unwrap_or(0)
     }
 }
@@ -223,6 +246,84 @@ impl Default for Tuning {
             size: Size::Normal,
             parts: [None; 12],
         }
+    }
+}
+
+impl Tuning {
+    /// 端末に残す文字。「名前=値」を「,」でつなぐ。既定のままの項目は書かない。
+    pub fn encode(&self) -> String {
+        let mut items = Vec::new();
+        if let Some(color) = self.accent {
+            items.push(format!("accent={color:06x}"));
+        }
+        let corner = match self.corner {
+            Corner::Sharp => Some("sharp"),
+            Corner::Normal => None,
+            Corner::Round => Some("round"),
+        };
+        items.extend(corner.map(|name| format!("corner={name}")));
+        let motion = match self.motion {
+            Motion::Off => Some("off"),
+            Motion::Normal => None,
+            Motion::Slow => Some("slow"),
+        };
+        items.extend(motion.map(|name| format!("motion={name}")));
+        let size = match self.size {
+            Size::Small => Some("small"),
+            Size::Normal => None,
+            Size::Large => Some("large"),
+        };
+        items.extend(size.map(|name| format!("size={name}")));
+        for part in Part::ALL {
+            if let Some(kind) = self.parts[part.index()] {
+                items.push(format!("{}={}", part.id(), kind.id()));
+            }
+        }
+        items.join(",")
+    }
+
+    /// `encode` の逆。壊れた項目は、その項目だけ既定に戻す。
+    pub fn decode(text: &str) -> Self {
+        let mut tuning = Self::default();
+        for item in text.split(',') {
+            let Some((name, value)) = item.split_once('=') else {
+                continue;
+            };
+            match name {
+                "accent" => {
+                    tuning.accent = (value.len() == 6)
+                        .then(|| u32::from_str_radix(value, 16).ok())
+                        .flatten();
+                }
+                "corner" => {
+                    tuning.corner = match value {
+                        "sharp" => Corner::Sharp,
+                        "round" => Corner::Round,
+                        _ => Corner::Normal,
+                    }
+                }
+                "motion" => {
+                    tuning.motion = match value {
+                        "off" => Motion::Off,
+                        "slow" => Motion::Slow,
+                        _ => Motion::Normal,
+                    }
+                }
+                "size" => {
+                    tuning.size = match value {
+                        "small" => Size::Small,
+                        "large" => Size::Large,
+                        _ => Size::Normal,
+                    }
+                }
+                _ => {
+                    if let Some(part) = Part::ALL.into_iter().find(|part| part.id() == name) {
+                        tuning.parts[part.index()] = Kind::from_id(value);
+                    }
+                }
+            }
+        }
+        tuning
     }
 }
 
@@ -429,6 +530,27 @@ mod tests {
         assert_eq!(look.skin(Part::Button).kind, Kind::Dot);
         assert_eq!(look.skin(Part::Rail).kind, Kind::Margin);
         assert_eq!(look.skin(Part::Button).rd, 0.);
+    }
+
+    #[test]
+    fn tuning_round_trips_and_a_broken_item_falls_back_alone() {
+        let mut tuning = Tuning {
+            accent: Some(0x2438ff),
+            corner: Corner::Round,
+            motion: Motion::Slow,
+            size: Size::Large,
+            ..Tuning::default()
+        };
+        tuning.parts[Part::Rail.index()] = Some(Kind::Dot);
+        assert_eq!(Tuning::decode(&tuning.encode()), tuning);
+        assert_eq!(Tuning::decode(""), Tuning::default());
+        let broken =
+            Tuning::decode("accent=zzzzzz,corner=round,motion=??,size=small,rail=nothing,x");
+        assert_eq!(broken.accent, None);
+        assert_eq!(broken.corner, Corner::Round);
+        assert_eq!(broken.motion, Motion::Normal);
+        assert_eq!(broken.size, Size::Small);
+        assert_eq!(broken.parts, [None; 12]);
     }
 
     #[test]

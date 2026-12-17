@@ -13,7 +13,9 @@ use js_sys::{Array, Uint8Array};
 use ttf_parser::Face;
 use wasm_bindgen::prelude::*;
 
-use crate::{FAMILY, Owner, Parts, Want, core_file, family, load, owner, part_files, parts_for};
+use crate::{
+    FAMILY, Owner, Parts, Want, core_file, family, load, look_files, owner, part_files, parts_for,
+};
 
 // 画面の入口も同じファイルで核を読むので、埋め込まずに、隣に置いたものを使う
 #[wasm_bindgen(raw_module = "./fonts.js")]
@@ -90,7 +92,7 @@ pub fn install(core: Vec<u8>, cx: &mut App) -> anyhow::Result<Fonts> {
     })
     .detach();
     cx.spawn(async |_| {
-        let names = part_files().chain([core_file()]);
+        let names = part_files().chain([core_file()]).chain(look_files());
         if let Err(error) = forget_others(names.map(JsValue::from).collect()).await {
             log::warn!("前のフォントを消せません：{error:?}");
         }
@@ -101,6 +103,11 @@ pub fn install(core: Vec<u8>, cx: &mut App) -> anyhow::Result<Fonts> {
         face,
         outlines,
     })
+}
+
+/// 見た目の書体など、1つのファイルを読む。一度読んだものは端末に残し、次からは通信しない。
+pub async fn read_file(name: &str) -> Result<Vec<u8>, JsValue> {
+    Ok(read(name).await?.to_vec())
 }
 
 /// サーバーに無いという失敗か。`fonts.js` が、この名前の失敗にする。

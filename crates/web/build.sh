@@ -22,8 +22,12 @@ done
 cp crates/platform-web/web/worker.js crates/fonts/web/fonts.js dist/stage/
 split=assets/fonts/noto-serif-jp/split
 cp "$split"/*.otf dist/fonts/
+# 見た目ごとの書体。文言用だけ、選んだ見た目の分を先に読めるよう、「見た目: ファイル名」の表を書き込む
+cp assets/fonts/looks/*.ttf dist/fonts/
+looks=$(awk '$2 == "ui" { printf "%s\"%s\":\"%s\"", sep, $1, $3; sep = "," } BEGIN { printf "{" } END { printf "}" }' assets/fonts/looks/files.txt)
 # プログラムを待たずに核を読み始められるよう、核の名前を書き込む
 sed -i "s/CORE_FONT/$(head -n 1 "$split/files.txt")/" dist/stage/main.js
+sed -i "s/LOOK_FONTS/$looks/" dist/stage/main.js
 version=$(cd dist/stage && find . -type f -print0 | LC_ALL=C sort -z | xargs -0 sha256sum | sha256sum | cut -c1-16)
 mkdir dist/v && mv dist/stage "dist/v/$version"
 # 入口は、版の番号を持つ。毎回確かめて読まれる

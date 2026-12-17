@@ -8,14 +8,12 @@ description = "Fuminel の画面の部品と色"
 [dependencies]
 gpui.workspace = true
 gpui-base.workspace = true
+ttf-parser = "0.25"
 web-time = "1.1"
 
 [target.'cfg(target_family = "wasm")'.dependencies]
 js-sys = "0.3"
 wasm-bindgen = "0.2"
-
-[dev-dependencies]
-ttf-parser = "0.25"
 
 [lints]
 workspace = true

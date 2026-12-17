@@ -9,6 +9,24 @@ const FILES: &str = include_str!("../../../assets/fonts/noto-serif-jp/split/file
 /// 字形番号ごとに1バイト。部品の番号（0〜42）か、255（核）、254（組版で出てこない字形）
 const OWNER: &[u8] = include_bytes!("../../../assets/fonts/noto-serif-jp/split/owner.bin");
 
+/// 見た目の書体の表。「見た目の名前 役割 ファイル名」の行（`tools/fonts/looks.py` が書く）。
+const LOOKS: &str = include_str!("../../../assets/fonts/looks/files.txt");
+
+/// 見た目の書体のファイルの名前。`kind` は見た目の名前（`machine` など）、`role` は `ui`・`title`・`mono`。
+/// 余白（`margin`）は、画面に同梱した書体を使うので無い。
+pub fn look_file(kind: &str, role: &str) -> Option<&'static str> {
+    LOOKS.lines().find_map(|line| {
+        let mut parts = line.split(' ');
+        let found = (parts.next()? == kind && parts.next()? == role).then(|| parts.next());
+        found.flatten()
+    })
+}
+
+/// 見た目の書体のファイルの名前の全部。
+pub fn look_files() -> impl Iterator<Item = &'static str> {
+    LOOKS.lines().filter_map(|line| line.split(' ').nth(2))
+}
+
 /// 字形の輪郭を持つファイル。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Owner {

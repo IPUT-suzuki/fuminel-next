@@ -9,10 +9,12 @@ mod loading;
 #[cfg(target_family = "wasm")]
 mod web;
 
-pub use files::{Owner, PARTS, core_file, family, owner, part_files, parts_for};
+pub use files::{
+    Owner, PARTS, core_file, family, look_file, look_files, owner, part_files, parts_for,
+};
 pub use loading::{Parts, Want, load};
 #[cfg(target_family = "wasm")]
-pub use web::{Fonts, install};
+pub use web::{Fonts, install, read_file};
 
 /// gpui での書体名。
 pub const FAMILY: &str = "Noto Serif JP";

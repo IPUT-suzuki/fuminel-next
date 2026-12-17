@@ -3,6 +3,7 @@
 
 mod book;
 mod check;
+mod looks;
 mod messages;
 mod rescue;
 mod screen;
@@ -28,9 +29,10 @@ fn with_screen<T>(read: impl FnOnce(&Screen, &App) -> T) -> Option<T> {
 }
 
 /// 画面を作る。`font` は本文のフォントの核。`worker` は、この版の裏の処理（`worker.js`）のアドレス。
+/// `look_font` は、選んだ見た目の文言用の書体（無ければ空）。
 /// `ready` は、作品か、開けない理由を描けるようになったときに呼ぶ。
 #[wasm_bindgen]
-pub fn start(font: Vec<u8>, worker: String, ready: Function) {
+pub fn start(font: Vec<u8>, look_font: Vec<u8>, worker: String, ready: Function) {
     gpui_platform::web_init();
     gpui_platform::single_threaded_web().run(move |cx: &mut App| {
         let fonts = fonts::install(font, cx).expect("本文のフォントを登録できる");
@@ -38,6 +40,12 @@ pub fn start(font: Vec<u8>, worker: String, ready: Function) {
             .add_fonts(ui::fonts())
             .expect("画面のフォントを登録できる");
         ui::init(cx);
+        let settings = settings::Settings::load();
+        if !look_font.is_empty()
+            && let Err(error) = ui::register_font(settings.look, ui::Role::Ui, look_font, cx)
+        {
+            looks::note(&format!("見た目のフォントを登録できません：{error}"));
+        }
         cx.bind_keys(editor_view::key_bindings());
         cx.bind_keys(screen::key_bindings());
         let app = cx.to_async();

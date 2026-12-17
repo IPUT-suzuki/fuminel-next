@@ -7,7 +7,6 @@ use gpui::{
 use gpui_base::Button;
 
 use crate::{
-    BODY,
     button::{ring, weight},
     glide::{Glide, Mark},
     kit::{self, black, height, inner},
@@ -61,14 +60,7 @@ impl Rows {
             .children(rows)
     }
 
-    pub fn row(
-        &self,
-        index: usize,
-        entry: Entry,
-        title_font: &'static str,
-        window: &Window,
-        cx: &App,
-    ) -> AnyElement {
+    pub fn row(&self, index: usize, entry: Entry, window: &Window, cx: &App) -> AnyElement {
         let skin = skin(Part::Row, cx);
         let c = skin.c;
         let kind = skin.kind;
@@ -100,6 +92,7 @@ impl Rows {
             div()
                 .ml_auto()
                 .flex_none()
+                .font_family(crate::fontset::number_font(kind))
                 .text_size(kit::small_size(&skin))
                 .text_color(if kind == Kind::Cursor && on {
                     c.on_accent
@@ -110,11 +103,7 @@ impl Rows {
                 })
                 .child(count)
         });
-        let label_font = if kind == Kind::Margin {
-            BODY
-        } else {
-            title_font
-        };
+        let label_font = crate::fontset::title_font(kind, &entry.label);
         let item = Button::new(entry.id)
             .relative()
             .w_full()

@@ -142,7 +142,9 @@ impl Screen {
     ) -> Self {
         crate::mark("screen");
         let settings = Settings::load();
-        ui::set_dark(settings.dark, cx);
+        ui::set_look(settings.look, settings.tuning, settings.dark, cx);
+        // 題名用・数字用の書体は、画面が出たあとに読む
+        crate::looks::load(settings.look, cx);
         let changed = Self::from_outside(window, cx, |screen, (), window, cx| {
             screen.on_work_changed(window, cx);
         });
@@ -416,8 +418,18 @@ impl Screen {
     ) {
         change(&mut self.settings);
         self.settings.save();
-        if ui::palette(cx).dark != self.settings.dark {
-            ui::set_dark(self.settings.dark, cx);
+        let now = ui::look(cx);
+        if ui::palette(cx).dark != self.settings.dark
+            || now.kind != self.settings.look
+            || now.tuning != self.settings.tuning
+        {
+            ui::set_look(
+                self.settings.look,
+                self.settings.tuning,
+                self.settings.dark,
+                cx,
+            );
+            crate::looks::load(self.settings.look, cx);
         }
         self.sync_layout(window, cx);
         cx.notify();
