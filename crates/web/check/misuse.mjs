@@ -511,6 +511,18 @@ export const checkMisuse = async ({ check, server }) => {
 
     const ruby = async (screen) => {
       const { tap, mash } = hand(screen, env)
+      /**
+       * 同じ所を、0.12秒おきに2回押す。1回目の返事を待たずに送る。待つと、混んだ機械で画面が止まった間に間が開き、
+       * 2回目が「押しを受けない間」（0.4秒）のあとに届いて、別のボタンを押してしまう（連打でなくなる）。
+       */
+      const twice = async (spot) => {
+        const first = tap(...spot)
+        first.catch(() => {})
+        await wait(120)
+        const second = tap(...spot)
+        second.catch(() => {})
+        await Promise.race([Promise.allSettled([first, second]), wait(2000 * slack)])
+      }
       const height = bar(env)
       const notes = []
       const cases = [
@@ -558,7 +570,7 @@ export const checkMisuse = async ({ check, server }) => {
       const applySpot = (now) => [now.toolsX + 4 + 150 + 29, now.toolsY + 4 + height / 2]
       // 「付ける」を、0.12秒おきに2回、0.06秒おきに10回押す
       for (const [name, press] of [
-        ['2回', async (spot) => (await tap(...spot), await wait(120), await tap(...spot))],
+        ['2回', twice],
         ['10回', (spot) => mash(spot, 10)],
       ]) {
         const opened = await open(true)
@@ -598,9 +610,7 @@ export const checkMisuse = async ({ check, server }) => {
         now = await screen.probe()
         assert.equal(now.toolCount, 3, '読みの欄に「外す」が出ない')
         const remove = [now.tool2X, now.tool2Y]
-        await tap(...remove)
-        await wait(120)
-        await tap(...remove)
+        await twice(remove)
         await calm(screen)
         assert.equal(await screen.text(), SAMPLE, '「外す」を続けて押して、本文が変わった')
         assert.equal((await screen.probe()).marks, '', '「外す」を続けて押して、ルビが残った・傍点が付いた')
@@ -610,9 +620,7 @@ export const checkMisuse = async ({ check, server }) => {
       {
         const now = await choose(screen, env, true)
         const spot = toolSpot(now, env, 0)
-        await tap(...spot)
-        await wait(120)
-        await tap(...spot)
+        await twice(spot)
         await calm(screen)
         assert.equal(await screen.text(), SAMPLE, '「ルビ」を続けて押して、本文が変わった')
         assert.equal((await screen.probe()).marks, '', '「ルビ」を続けて押して、ルビか傍点が付いた')
