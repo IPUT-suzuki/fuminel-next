@@ -184,23 +184,27 @@ impl ShelfView {
         let rect = || div().flex_1().bg(colors.line).rounded(px(1.));
         let picture = match form {
             // 表紙：3列×2段
-            ShelfForm::Cover => div()
-                .flex()
-                .flex_col()
-                .gap(px(3.))
-                .children((0..2).map(|_| {
-                    div()
-                        .flex_1()
-                        .flex()
-                        .gap(px(3.))
-                        .children((0..3).map(|_| rect()))
-                })),
+            ShelfForm::Cover => {
+                div()
+                    .size_full()
+                    .flex()
+                    .flex_col()
+                    .gap(px(3.))
+                    .children((0..2).map(|_| {
+                        div()
+                            .flex_1()
+                            .flex()
+                            .gap(px(3.))
+                            .children((0..3).map(|_| rect()))
+                    }))
+            }
             // 背表紙：縦長の背を横に並べる
             ShelfForm::Spine => {
                 div()
+                    .size_full()
                     .flex()
                     .gap(px(2.))
-                    .children([10., 14., 8., 12., 10., 14.].map(|w| {
+                    .children([6., 9., 5., 8., 6., 9.].map(|w| {
                         div()
                             .w(px(w))
                             .h_full()
