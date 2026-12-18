@@ -270,6 +270,7 @@ pub fn spine(id: impl Into<ElementId>, spec: Spine, window: &Window, cx: &App) -
         .flex()
         .flex_col()
         .items_center()
+        .whitespace_nowrap()
         .text_size(px(11.5))
         .line_height(relative(1.4))
         .font_family(kind.family())

@@ -6,6 +6,7 @@ use gpui_base::{Input, input::InputState};
 
 use crate::{
     BODY,
+    button::ring,
     kit::{black, frame, height, inner, shadow, white},
     look::{Kind, Part, skin},
 };
@@ -51,11 +52,9 @@ pub fn field(input: &Entity<InputState>, window: &Window, cx: &App) -> impl Styl
         Kind::Margin => base
             .h(height(&skin, 34., window))
             .px(skin.s(10.))
-            .rounded(skin.r(6.))
-            .border_1()
-            .border_color(c.line)
-            .when(focused, |this| this.border_2().border_color(c.accent))
-            .bg(c.background)
+            .rounded(skin.r(9.))
+            .bg(c.hover)
+            .when(focused, |this| this.shadow(ring(c.accent)))
             .text_color(c.text),
         Kind::Dot => base
             .m(px(3.))

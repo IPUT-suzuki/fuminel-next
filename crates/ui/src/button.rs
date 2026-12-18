@@ -48,6 +48,8 @@ enum Variant {
     Main,
     /// 消すなど、取り返しのつかないもの
     Danger,
+    /// 枠も地も無い、字だけのもの。指したときだけ薄く塗る
+    Quiet,
 }
 
 pub(crate) fn weight(skin: &Skin) -> FontWeight {
@@ -67,6 +69,11 @@ pub fn outlined(id: &'static str, window: &Window, cx: &App) -> Button {
 /// いちばん押してほしいボタン。
 pub fn filled(id: &'static str, window: &Window, cx: &App) -> Button {
     dress(id, Variant::Main, window, cx)
+}
+
+/// 字だけのボタン（並べ替えなど）。どの見た目でも、枠も地の色も影も無い。
+pub fn quiet(id: &'static str, window: &Window, cx: &App) -> Button {
+    dress(id, Variant::Quiet, window, cx)
 }
 
 /// 消すなど、取り返しのつかない操作のボタン。
@@ -96,6 +103,16 @@ fn dress(id: &'static str, variant: Variant, window: &Window, cx: &App) -> Butto
         .text_color(c.text)
         .cursor_pointer();
     let ring_color = c.accent;
+    if variant == Variant::Quiet {
+        let hover = c.hover;
+        return base
+            .px(skin.s(10.))
+            .rounded(skin.r(8.))
+            .hover(move |style| style.bg(hover))
+            .active(move |style| style.bg(hover))
+            .focus_visible(move |style| style.shadow(ring(ring_color)))
+            .styles(|styles| styles.disabled(|style| style.opacity(0.45).cursor_not_allowed()));
+    }
     match skin.kind {
         Kind::Machine => {
             let (bg, text) = match variant {
@@ -142,7 +159,7 @@ fn dress(id: &'static str, variant: Variant, window: &Window, cx: &App) -> Butto
                 Variant::Main => (c.text, c.background, c.accent),
                 Variant::Danger => (c.lift, c.text, crate::color::hex(0xff4d4d)),
                 Variant::Outline => (c.lift, c.text, c.accent),
-                Variant::Plain => (c.background, c.text, c.accent),
+                Variant::Plain | Variant::Quiet => (c.background, c.text, c.accent),
             };
             let hover = c.hover;
             let (accent, on_accent) = (c.accent, c.on_accent);

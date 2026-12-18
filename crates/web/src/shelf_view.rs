@@ -535,6 +535,18 @@ impl ShelfView {
                 .child(Icon::Trash.shown(colors.text, 18., cx))
                 .child("ゴミ箱")
         });
+        // 帯の下の線はドットだけ（見本 #149）。見出しは見た目ごとの大きさと書体
+        let kind = ui::look(cx).kind;
+        let (family, weight) = match kind {
+            ui::Kind::Margin => (ui::BODY, 500.),
+            _ => (kind.family(), kind.weight()),
+        };
+        let size = match kind {
+            ui::Kind::Machine => 22.,
+            ui::Kind::Morph => 30.,
+            ui::Kind::Cursor | ui::Kind::Dot => 24.,
+            ui::Kind::Margin => 20.,
+        };
         div()
             .flex_none()
             .h(px(48.))
@@ -542,9 +554,17 @@ impl ShelfView {
             .flex()
             .items_center()
             .gap(px(8.))
-            .border_b_1()
-            .border_color(colors.line)
-            .child(div().flex_1().text_size(ui::TITLE).child("本棚"))
+            .when(kind == ui::Kind::Dot, |this| {
+                this.border_b(px(3.)).border_color(colors.line)
+            })
+            .child(
+                div()
+                    .flex_1()
+                    .font_family(family)
+                    .font_weight(gpui::FontWeight(weight))
+                    .text_size(px(size))
+                    .child("本棚"),
+            )
             .children(tools)
             .children(trash)
             .when(usable && has_works, |this| this.child(new))
@@ -576,13 +596,13 @@ impl ShelfView {
     }
 
     fn render_sort(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let trigger = ui::outlined("sort", window, cx)
+        let trigger = ui::quiet("sort", window, cx)
             .on_mouse_down(gpui::MouseButton::Left, |_, window, _| {
                 window.prevent_default()
             })
             .child(measured(self.sort_bounds.clone()))
             .child(self.sort.name())
-            .child(div().text_size(px(9.)).child("▼"));
+            .child(div().text_size(px(8.)).child("▼"));
         let view = cx.weak_entity();
         let opened = view.clone();
         let current = self.sort;
@@ -861,7 +881,7 @@ impl Render for ShelfView {
 impl ShelfView {
     /// 0冊のとき。
     fn render_nothing(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let colors = ui::palette(cx).clone();
+        let heading_weight = ui::look(cx).kind.weight().max(600.);
         let start = ui::filled("new-work", window, cx)
             .on_click(cx.listener(|_, _, _, cx| cx.emit(ShelfEvent::New)))
             .child(measured(self.new_button.clone()))
@@ -871,15 +891,21 @@ impl ShelfView {
             .flex()
             .flex_col()
             .items_center()
-            .justify_center()
             .gap(px(8.))
             .px(px(16.))
+            .pt(px(40.))
             .text_center()
-            .child(div().text_size(px(20.)).child("まだ作品がありません"))
             .child(
                 div()
+                    .text_size(px(20.))
+                    .font_weight(gpui::FontWeight(heading_weight))
+                    .child("まだ作品がありません"),
+            )
+            .child(
+                div()
+                    .max_w(px(390.))
                     .mb(px(8.))
-                    .text_color(colors.muted)
+                    .text_size(px(15.))
                     .child("題名はあとで決められます。すぐに1行目から書けます。"),
             )
             .child(start)
