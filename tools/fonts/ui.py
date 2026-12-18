@@ -15,6 +15,8 @@ from fontTools.ttLib import TTFont
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "assets/fonts/noto-sans-jp-ui"
 CRATES = ["ui", "editor-view", "web"]
+# 画面に出す文言を持つ、ほかの crate のファイル（目次の行の名前）
+EXTRA = ["crates/app/src/toc.rs"]
 SOURCE = "https://github.com/notofonts/noto-cjk/raw/Sans2.004/Sans/SubsetOTF/JP/NotoSansJP-{}.otf"
 FAMILY = "Noto Sans JP UI"
 WEIGHTS = {
@@ -32,6 +34,9 @@ def characters() -> set[str]:
         for path in sorted((ROOT / "crates" / crate / "src").rglob("*.rs")):
             for line in path.read_text().split("#[cfg(test)]\nmod ")[0].splitlines():
                 found |= {char for char in line.split("//")[0] if ord(char) > 0x7F}
+    for name in EXTRA:
+        for line in (ROOT / name).read_text().split("#[cfg(test)]\nmod ")[0].splitlines():
+            found |= {char for char in line.split("//")[0] if ord(char) > 0x7F}
     return found
 
 

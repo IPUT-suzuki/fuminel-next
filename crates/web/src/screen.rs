@@ -106,6 +106,8 @@ pub struct Screen {
     pub(crate) editor: Entity<EditorView>,
     /// 開いている左の面。パソコンは作品を開いたときに目次を開いておく
     pub(crate) side: Option<Side>,
+    /// 画面の大きさが決まったら、広ければ目次を開く（まだ決めていない）
+    pub(crate) side_auto: bool,
     pub(crate) toc: Toc,
     /// 面を閉じた直後に、連打の続きの押しを本文に届けない（#319）
     pub(crate) carry: Carry,
@@ -202,7 +204,8 @@ impl Screen {
             book,
             fonts,
             editor,
-            side: (!ui::is_narrow(window)).then_some(Side::Toc),
+            side: None,
+            side_auto: true,
             toc: Toc::new(),
             carry: Carry::new(),
             settings,
@@ -833,6 +836,9 @@ impl Screen {
         .when(wide, |this| this.child("やり直す"));
         // 狭い画面には左の帯が無いので、題名の左に「目次」を置く（広い画面は、根元が帯に置く）
         let shelf = (!wide).then(|| self.render_toc_button(window, cx));
+        if wide {
+            self.toc.opener.set(Bounds::default());
+        }
         div()
             .flex_none()
             .h(px(48.))
@@ -1157,6 +1163,7 @@ impl Screen {
         set("access", format!("{:?}", self.book.access()).into());
         set("mode", format!("{:?}", editor.mode()).into());
         set("saved", self.book.is_saved().into());
+        set("canUndo", editor.can_undo().into());
         set("status", self.status(cx).map(|(text, _)| text).into());
         set("title", self.book.title().into());
         let field = self.title.as_ref();
@@ -1240,6 +1247,7 @@ impl Render for Screen {
         let toast = self.toast.as_ref().map(|(text, _)| text.clone());
         self.follow_keyboard(window, cx);
         self.sync_layout(window, cx);
+        self.open_side_when_wide(window);
         let side = self.render_side(window, cx);
         let (wide_side, narrow_side) = if ui::is_narrow(window) {
             (None, side)

@@ -13,6 +13,7 @@ import { checkMisuse } from './misuse.mjs'
 import { checkPlaces } from './places.mjs'
 import { checkShelf } from './shelf.mjs'
 import { checkShelfTrash } from './shelf-trash.mjs'
+import { checkToc } from './toc.mjs'
 import { checkRandom } from './random.mjs'
 import { checkRecord } from './record.mjs'
 import { checkRescue } from './rescue.mjs'
@@ -3394,5 +3395,6 @@ await checkLooks({ check, server })
 await checkPlaces({ check, server })
 await checkShelf({ check, server })
 await checkShelfTrash({ check, server })
+await checkToc({ check, checkSpeed, fast, server })
 
 suite.finish()

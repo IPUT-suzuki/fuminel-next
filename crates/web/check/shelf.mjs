@@ -12,7 +12,7 @@
 import assert from 'node:assert/strict'
 import { setTimeout as wait } from 'node:timers/promises'
 import { fakeKeyboard, keyboard, Screen } from './browser.mjs'
-import { direction, hand, ONCE, touching } from './misuse.mjs'
+import { direction, hand, ONCE, tapShelf, touching } from './misuse.mjs'
 import { books, edges } from './shelf-books.mjs'
 
 // 見た目の違いは寸法の計算（`ui` の単体試験が5つとも見る）。画面では、背の欄を最も削る機材と、削らない余白の両端だけを見る
@@ -163,8 +163,7 @@ export const checkShelf = async ({ check, server }) => {
       else await screen.page.keyboard.type(text)
       await screen.saved()
       if (env.phone) await keyboard(screen, 300)
-      const work = await screen.until((now) => now.place === 'work' && (env.phone ? now.shelfX : now.railX) !== undefined)
-      await at(screen).tap(...(env.phone ? [work.shelfX, work.shelfY] : [work.railX, work.railY]))
+      await tapShelf(screen, env)
       const now = await screen.until((now) => now.place === 'shelf' && now.books[0]?.box && now.books[0].excerpt !== undefined)
       assert.equal(now.books[0].kind, 'open')
       assert.equal(now.books[0].excerpt, text, `書いた所の終わりが出ていない ${JSON.stringify(now.books[0])}`)
@@ -231,8 +230,7 @@ export const checkShelf = async ({ check, server }) => {
       else await screen.page.keyboard.type('一つ目')
       await screen.saved()
       const toShelf = async () => {
-        const now = await screen.until((now) => now.place === 'work' && (env.phone ? now.shelfX : now.railX) !== undefined)
-        await at(screen).tap(...(env.phone ? [now.shelfX, now.shelfY] : [now.railX, now.railY]))
+        await tapShelf(screen, env)
         return screen.until((now) => now.place === 'shelf' && now.usable && now.books[0]?.box)
       }
       const one = await toShelf()

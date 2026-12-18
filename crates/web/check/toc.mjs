@@ -1,0 +1,260 @@
+// 作品の中の目次の面（#373）。check.mjs から呼ぶ。
+//
+// 目次はいつも横書きの一覧で、書き方では変わらない。本文に触れる操作（場面の切り替え）だけ4通りで動かし、
+// ほかは、パソコン1通り＋スマホの指1通りにする（`.claude/rules/tests.md`）。
+// スマホは、指（touch）と、キーボードからの文字（commit・compose）だけで動かす。press と mouse は準備にだけ使う。
+// 押す所は、画面が `probe` の `toc`（見えている行）と `spots`（`bar:toc`・`side:close`・`side:shelf`）で教える。
+// 試験の名前は、どれも「目次：」で始める（`node check.mjs 目次：`）。
+import assert from 'node:assert/strict'
+import { Screen } from './browser.mjs'
+import { direction, ENVS, hand, ONCE } from './misuse.mjs'
+
+const A = 'あ'
+/** 章（話が1つ、場面が2つ）と、章の外の話。作品を開くと、題名の無い話（場面1つ）が先頭に出る。 */
+export const TREE = [
+  {
+    kind: 'chapter',
+    title: '序章',
+    children: [
+      {
+        kind: 'episode',
+        title: '朝の話',
+        children: [
+          { kind: 'scene', title: '', chars: 12 },
+          { kind: 'scene', title: '夕', chars: 30 },
+        ],
+      },
+    ],
+  },
+  { kind: 'episode', title: '章の外の話', chars: 5 },
+]
+const LABELS = ['無題の話', '序章', '朝の話', '場面 1', '夕', '章に入っていない話', '章の外の話']
+
+/** 10章 × 10話 × 10場面 = 1,000場面。 */
+const thousand = () =>
+  Array.from({ length: 10 }, (_, c) => ({
+    kind: 'chapter',
+    title: `第${c + 1}章`,
+    children: Array.from({ length: 10 }, (_, e) => ({
+      kind: 'episode',
+      title: `第${c + 1}章の${e + 1}話`,
+      children: Array.from({ length: 10 }, (_, s) => ({ kind: 'scene', title: `場面${c}-${e}-${s}`, chars: 40 + s })),
+    })),
+  }))
+
+export const checkToc = async ({ check, checkSpeed, fast, server }) => {
+  const url = () => server.url
+  const checkAll = check
+  for (const env of ENVS) {
+    const once = ONCE.includes(env)
+    // 書き方で変わらない操作は、パソコン・縦書きとスマホ・縦書きの2通りだけ
+    const check = (...args) => (once ? checkAll(...args) : undefined)
+    const options = env.options ?? { viewport: { width: 900, height: 640 } }
+    const at = (screen) => hand(screen, env)
+    const open = (context) => Screen.open(context, url(), direction(env))
+    const inWork = (screen) => screen.until((now) => now.place === 'work' && now.mode === 'Writable' && now.status !== undefined)
+    const write = (screen, text) => (env.phone ? screen.commit(text) : screen.page.keyboard.type(text))
+    const seed = async (screen, tree = TREE) => {
+      assert.equal(await screen.page.evaluate((tree) => window.fuminel.seed_tree(tree), tree), true, '木を足せない')
+      // 面が開いていれば、足した行が出るまで待つ（閉じていれば、開いたときに作る）
+      return screen.until((now) => now.side !== 'toc' || now.tocLines > 1)
+    }
+    /** 目次を開いて、見えている行を返す。パソコンは、はじめから開いている。 */
+    const show = async (screen) => {
+      let now = await screen.probe()
+      if (now.side !== 'toc') {
+        const spot = env.phone ? now.spots['bar:toc'] : { x: now.railTocX, y: now.railTocY }
+        await at(screen).tap(spot.x, spot.y)
+      }
+      now = await screen.until((now) => now.side === 'toc' && now.toc.length > 0)
+      return now
+    }
+    const rowOf = (now, label) => now.toc.find((row) => row.label === label)
+    /** 目次の行を押して、その場面に移るのを待つ。移ったあとの本文を返す。 */
+    const pick = async (screen, label) => {
+      await show(screen)
+      const now = await screen.until((now) => rowOf(now, label)?.x !== undefined)
+      const row = rowOf(now, label)
+      await at(screen).tap(row.x, row.y)
+      await screen.until((now) => now.scene === label)
+      return screen.text()
+    }
+    const first = async (screen, text) => {
+      await inWork(screen)
+      await write(screen, text)
+      assert.equal(await screen.text(), text)
+      await screen.saved()
+    }
+
+    // 目次の見え方は、書き方で変わらない
+    if (env.vertical && !env.phone) {
+      await checkAll(`目次：${env.name}：開くと目次が出て、今の場面に印がある`, async ({ context }) => {
+        const screen = await open(context)
+        await inWork(screen)
+        await seed(screen)
+        const now = await screen.until((now) => now.side === 'toc' && now.toc.length === LABELS.length)
+        assert.deepEqual(now.toc.map((row) => row.label), LABELS)
+        assert.deepEqual(now.toc.map((row) => row.kind), ['scene', 'chapter', 'episode', 'scene', 'scene', 'outside', 'scene'])
+        assert.deepEqual(now.toc.map((row) => row.count), [0, null, null, 12, 30, null, 5], '字数が合わない')
+        assert.deepEqual(now.toc.filter((row) => row.current).map((row) => row.label), ['無題の話'], '今の場面の印が1つではない')
+        assert.equal(now.scene, '無題の話')
+        assert.ok(now.railW > 0 && now.railTocX !== undefined, '左の帯に「目次」が無い')
+        assert.deepEqual(screen.errors, [])
+      }, options)
+
+      await checkAll(`目次：${env.name}：帯の「目次」で面を開け閉めすると、本文の先頭の字が残る`, async ({ context }) => {
+        const screen = await open(context)
+        await first(screen, Array.from({ length: 120 }, (_, i) => `${i + 1}行目の文。`).join('\n'))
+        await screen.press('Control+Home')
+        const before = await screen.probe()
+        assert.equal(before.side, 'toc')
+        const toggle = async (side) => {
+          const now = await screen.probe()
+          await at(screen).tap(now.railTocX, now.railTocY)
+          return screen.until((now) => now.side === side)
+        }
+        await toggle(null)
+        const closed = await screen.until((now) => now.position === before.position)
+        assert.equal(closed.side, null)
+        const opened = await toggle('toc')
+        assert.equal(opened.position, before.position, '開け閉めで本文の先頭が動いた')
+        assert.deepEqual(screen.errors, [])
+      }, options)
+    }
+
+    if (env.phone && env.vertical) {
+      await checkAll(`目次：${env.name}：上の帯の「目次」で全面に開き、「閉じる」で閉じる`, async ({ context }) => {
+        const screen = await open(context)
+        await inWork(screen)
+        await seed(screen)
+        const closed = await screen.probe()
+        assert.equal(closed.side, null, 'スマホは閉じた状態から始まる')
+        assert.equal(closed.railTocX, undefined, 'スマホに左の帯は無い')
+        const now = await show(screen)
+        assert.deepEqual(now.toc.map((row) => row.label), LABELS)
+        assert.ok(now.spots['side:shelf'] && now.spots['side:close'], '面の上に「本棚へ」「閉じる」が無い')
+        await at(screen).tap(now.spots['side:close'].x, now.spots['side:close'].y)
+        const after = await screen.until((now) => now.side === null)
+        assert.equal(after.spots['side:close'], undefined)
+        assert.deepEqual(screen.errors, [])
+      }, options)
+    }
+
+    // 場面を移る：本文に触れるので4通り
+    await checkAll(`目次：${env.name}：場面を押すと${env.phone ? '面が閉じて' : ''}本文が替わり、戻ると前の位置に出る`, async ({ context }) => {
+      const screen = await open(context)
+      await first(screen, 'ひとつめの文')
+      await seed(screen)
+      await screen.press('Control+Home')
+      assert.equal(await pick(screen, '夕'), A.repeat(30), '押した場面の本文に替わっていない')
+      if (env.phone) assert.equal((await screen.probe()).side, null, 'スマホは移ったら面が閉じる')
+      assert.equal(await pick(screen, '無題の話'), 'ひとつめの文')
+      await screen.page.waitForFunction(() => document.activeElement?.tagName === 'TEXTAREA', undefined, { timeout: 5000 })
+      // カーソルは、離れたときの先頭に戻っている
+      await write(screen, '先')
+      assert.equal(await screen.text(), '先ひとつめの文')
+      // 元に戻すは、場面を移ると使えない
+      assert.equal((await pick(screen, '夕')), A.repeat(30))
+      assert.equal((await screen.probe()).canUndo, false, '場面を移ったあとも「元に戻す」が押せる')
+      assert.deepEqual(screen.errors, [])
+    }, options)
+
+    if (env.vertical) {
+      await checkAll(`目次：${env.name}：変換の途中で場面を移ると、字は前の場面に残る`, async ({ context }) => {
+        const screen = await open(context)
+        await first(screen, 'ひとつめ')
+        await seed(screen)
+        await screen.compose('へんかん')
+        assert.equal(await pick(screen, '夕'), A.repeat(30), '変換の字が次の場面に混ざった')
+        assert.equal(await pick(screen, '無題の話'), 'ひとつめへんかん', '変換の字が前の場面に入っていない')
+        assert.deepEqual(screen.errors, [])
+      }, options)
+
+      await checkAll(`目次：${env.name}：行の連打で、本文の単語が選ばれない`, async ({ context }) => {
+        const screen = await open(context)
+        await first(screen, 'ひとつめ')
+        await seed(screen)
+        const now = await show(screen)
+        const row = rowOf(now, '夕')
+        await at(screen).mash([row.x, row.y], 3)
+        await screen.until((now) => now.scene === '夕')
+        await screen.quiet(300)
+        const after = await screen.probe()
+        assert.equal(after.start, after.end, `本文の文字が選ばれた ${after.start}-${after.end}`)
+        assert.equal(await screen.text(), A.repeat(30))
+        assert.deepEqual(screen.errors, [])
+      }, options)
+    }
+
+    await check(`目次：${env.name}：開き直すと、最後に書いた場面と位置から始まる`, async ({ context }) => {
+      const screen = await open(context)
+      await first(screen, 'ひとつめ')
+      await seed(screen)
+      await pick(screen, '夕')
+      await screen.press('Control+End')
+      await write(screen, '追記')
+      const written = await screen.probe()
+      await screen.saved()
+      await screen.quiet(1500)
+      await screen.saved()
+      await screen.page.reload()
+      await screen.ready()
+      const now = await screen.until((now) => now.head !== undefined && now.scene !== undefined)
+      assert.equal(now.scene, '夕', '最後に書いた場面から始まっていない')
+      assert.equal(await screen.text(), `${A.repeat(30)}追記`)
+      assert.equal(now.head, written.head, '最後に書いた位置に無い')
+      assert.deepEqual(screen.errors, [])
+    }, options)
+
+    await check(`目次：${env.name}：1,000場面で目次を開いて端まで送っても固まらない`, async ({ context }) => {
+      const screen = await open(context)
+      await inWork(screen)
+      await seed(screen, thousand())
+      const now = await show(screen)
+      assert.ok(now.tocLines >= 1000, `行が足りない ${now.tocLines}`)
+      assert.ok(now.toc.length < 60, `見えていない行まで作っている ${now.toc.length}`)
+      // 端まで送る。最後の行が見えるまで、送り続ける
+      const last = '場面9-9-9'
+      for (let i = 0; i < 400 && !(await screen.probe()).toc.some((row) => row.label === last); i++) {
+        const here = await screen.probe()
+        const middle = here.toc[Math.floor(here.toc.length / 2)]
+        if (env.phone) await at(screen).slide([middle.x, middle.y + 160], [middle.x, middle.y - 160])
+        else {
+          await screen.page.mouse.move(middle.x, middle.y)
+          await screen.page.mouse.wheel(0, 4000)
+        }
+      }
+      const end = await screen.until((now) => now.toc.some((row) => row.label === last))
+      assert.ok(end.toc.length < 60)
+      assert.deepEqual(screen.errors, [])
+    }, options)
+  }
+
+  // 速さ：1,000場面で、目次を開く・送る1コマ。CI では判定せず、`pnpm run bench`（CHECK_SPEED=1）のときだけ判定する
+  await checkSpeed('目次：1,000場面で開く・端まで送る1コマが、16.7ms に収まる', async ({ context }) => {
+    const screen = await Screen.open(context, url(), direction(ENVS[0]))
+    await screen.until((now) => now.place === 'work' && now.mode === 'Writable')
+    await screen.page.evaluate((tree) => window.fuminel.seed_tree(tree), thousand())
+    await screen.until((now) => now.tocLines >= 1000)
+    await screen.page.mouse.move(120, 300)
+    const frames = screen.page.evaluate(
+      () =>
+        new Promise((done) => {
+          const works = []
+          const tick = (now) => {
+            works.push(performance.now() - now)
+            if (works.length < 100) requestAnimationFrame(tick)
+            else done(works)
+          }
+          requestAnimationFrame(tick)
+        }),
+    )
+    await Promise.all(Array.from({ length: 400 }, () => screen.page.mouse.wheel(0, 60)))
+    const works = (await frames).sort((a, b) => a - b)
+    const at = (rate) => works[Math.min(works.length - 1, Math.floor(works.length * rate))]
+    const note = `目次の送る1コマ 中央 ${at(0.5).toFixed(1)} / 95% ${at(0.95).toFixed(1)} / 最大 ${at(1).toFixed(1)} ミリ秒`
+    console.log(note)
+    fast(at(0.95) <= 16.7, note)
+    assert.deepEqual(screen.errors, [])
+  }, { viewport: { width: 900, height: 640 } })
+}

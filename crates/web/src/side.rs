@@ -135,6 +135,19 @@ impl Screen {
         self.side.is_some()
     }
 
+    /// 作品を開いたとき、広い画面なら目次を開いておく。画面の大きさが決まる前（幅0）は待つ。
+    pub(crate) fn open_side_when_wide(&mut self, window: &Window) {
+        if !self.side_auto || window.viewport_size().width <= px(0.) {
+            return;
+        }
+        self.side_auto = false;
+        if !ui::is_narrow(window) {
+            self.side = Some(Side::Toc);
+            self.toc.invalidate();
+            self.refresh_toc();
+        }
+    }
+
     /// 作品が変わったとき。面が開いていれば、目次を合わせる。
     pub(crate) fn refresh_toc(&mut self) {
         if self.side.is_none() {
@@ -146,6 +159,7 @@ impl Screen {
 
     /// 左の帯・上の帯の「目次」。開いていれば閉じ、閉じていれば開く。
     pub fn toggle_toc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.side_auto = false;
         if self.side.take().is_some() {
             return cx.notify();
         }
@@ -416,11 +430,17 @@ impl Screen {
             ("bar:toc", &self.toc.opener),
         ] {
             let bounds = cell.get();
-            if bounds.size.width > px(0.) {
-                let at = Array::of2(
-                    &f32::from(bounds.center().x).into(),
-                    &f32::from(bounds.center().y).into(),
-                );
+            // 面の中のボタンは、面を閉じたら出さない（前の場所が残らないように）
+            let shown = self.side.is_some() || key == "bar:toc";
+            if shown && bounds.size.width > px(0.) {
+                let at = Object::new();
+                let put = |key: &str, value: Pixels| {
+                    let _ = Reflect::set(&at, &key.into(), &f32::from(value).into());
+                };
+                put("x", bounds.center().x);
+                put("y", bounds.center().y);
+                put("w", bounds.size.width);
+                put("h", bounds.size.height);
                 let _ = Reflect::set(&spots, &key.into(), &at);
             }
         }

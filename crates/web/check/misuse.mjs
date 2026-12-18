@@ -52,6 +52,22 @@ export const ENVS = [
  */
 export const ONCE = [ENVS[0], ENVS[2]]
 
+/**
+ * 「本棚へ」を押す。パソコンは左の帯。スマホは、上の帯の「目次」で全面の面を開き、面の上の「本棚へ」を押す。
+ * 押せる所が描かれるまで待つ。
+ */
+export const tapShelf = async (screen, env) => {
+  const { tap } = hand(screen, env)
+  if (!env.phone) {
+    const now = await screen.until((now) => now.place === 'work' && now.railX !== undefined)
+    return tap(now.railX, now.railY)
+  }
+  const now = await screen.until((now) => now.place === 'work' && (now.side === 'toc' ? now.spots?.['side:shelf'] : now.spots?.['bar:toc']))
+  if (now.side !== 'toc') await tap(now.spots['bar:toc'].x, now.spots['bar:toc'].y)
+  const open = await screen.until((now) => now.side === 'toc' && now.spots?.['side:shelf'])
+  await tap(open.spots['side:shelf'].x, open.spots['side:shelf'].y)
+}
+
 /** 道具のボタン1つの高さ。 */
 const bar = (env) => (env.phone ? 40 : 34)
 export const direction = (env) => `localStorage.setItem('fuminel-direction', '${env.vertical ? 'vertical' : 'horizontal'}')`

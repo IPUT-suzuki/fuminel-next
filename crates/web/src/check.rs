@@ -91,6 +91,9 @@ pub fn seed_tree(tree: JsValue) -> bool {
     fn parse(items: &JsValue) -> Vec<TreeSeed> {
         let get =
             |item: &JsValue, key: &str| Reflect::get(item, &key.into()).unwrap_or(JsValue::NULL);
+        if !Array::is_array(items) {
+            return Vec::new();
+        }
         Array::from(items)
             .iter()
             .map(|item| TreeSeed {
