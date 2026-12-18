@@ -1,8 +1,6 @@
 use std::time::Duration;
 
-use model::{
-    Content, DeviceId, Edit, Home, Kind, NodeId, Op, OpId, Order, ParaId, Part, Place, State,
-};
+use model::{Content, DeviceId, Edit, Home, Kind, NodeId, Op, OpId, ParaId, Part, State};
 use sync::{Pos, Replica};
 
 use crate::{ANSWER, Event, Machine, Storage, StorageError, TAKE_OVER, schedule::Schedule};
@@ -132,12 +130,10 @@ impl<S: Storage> Work<S> {
         self.replica.as_ref().map(Replica::view)
     }
 
-    /// はじめの場面の本文。場面が無ければ `None`。
+    /// はじめの場面の本文。読む順で最初の、ゴミ箱に無い場面。場面が無ければ `None`。
     pub fn scene(&self) -> Option<Home> {
-        let nodes = self.view()?.nodes.iter();
-        let scenes = nodes.filter(|(_, node)| node.kind == Kind::Scene && node.trashed.is_none());
-        let first = scenes.min_by_key(|(id, node)| (&node.order, **id));
-        first.map(|(id, _)| body(*id))
+        let scene = crate::opening_scene(self.view()?, None)?;
+        Some(body(scene))
     }
 
     /// 作品を開き直したときにカーソルを置く所。`home` の場面に残してある、最後に書いた所。
@@ -209,18 +205,10 @@ impl<S: Storage> Work<S> {
 
     // --- 書く ---
 
-    /// 場面を1つ作る。
-    pub fn create_scene(&mut self, now: Duration) -> Result<Home, WriteError> {
-        let place = Place {
-            parent: None,
-            order: Order::between(None, None, self.device),
-        };
-        let create = Op::CreateNode {
-            kind: Kind::Scene,
-            place,
-            title: String::new(),
-        };
-        Ok(body(NodeId(self.push(create, now)?)))
+    /// 新しい作品のはじめの場面を作る。題名の無い話（場面が1つ）を作り、その場面の本文を返す。
+    pub fn create_first(&mut self, now: Duration) -> Result<Home, WriteError> {
+        let made = self.create(Kind::Episode, None, None, "", now)?;
+        made.scene.map(body).ok_or(WriteError::Missing)
     }
 
     /// 本文のエディタが作った置き換えを書く。終わりの位置を返す。

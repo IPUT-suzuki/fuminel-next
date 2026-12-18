@@ -180,7 +180,7 @@ impl Book {
             return;
         };
         let found = session.read(|work| work.scene());
-        let home = found.or_else(|| session.update(|work, now| work.create_scene(now).ok()));
+        let home = found.or_else(|| session.update(|work, now| work.create_first(now).ok()));
         self.0.home.set(home);
     }
 

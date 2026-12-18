@@ -9,6 +9,7 @@ mod schedule;
 mod shelf;
 mod storage;
 mod text;
+mod toc;
 mod travel;
 mod tree;
 mod work;
@@ -24,6 +25,7 @@ pub use shelf::{
 };
 pub use storage::{Event, Machine, Storage, StorageError};
 pub use text::{ExportOptions, Exported, SceneBreak, export, import};
+pub use toc::{TocLine, fill, longest, opening_scene, toc_lines};
 pub use travel::{Carry, Here, History, Step, Travel};
 pub use tree::{Counts, Created, Restored, TrashRow, TreeRow, trash_rows, tree_rows};
 pub use work::{Access, Problem, Work, WriteError};
