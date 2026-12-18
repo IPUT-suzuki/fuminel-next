@@ -14,6 +14,7 @@ import { checkPlaces } from './places.mjs'
 import { checkShelf } from './shelf.mjs'
 import { checkExport } from './export.mjs'
 import { checkSettings } from './settings.mjs'
+import { checkShelfDisplay } from './shelf-display.mjs'
 import { checkShelfTrash } from './shelf-trash.mjs'
 import { checkToc } from './toc.mjs'
 import { checkRandom } from './random.mjs'
@@ -3397,6 +3398,7 @@ await checkLooks({ check, server })
 await checkPlaces({ check, server })
 await checkShelf({ check, server })
 await checkShelfTrash({ check, server })
+await checkShelfDisplay({ check, server })
 await checkToc({ check, checkSpeed, fast, server })
 await checkSettings({ check, server })
 await checkExport({ check, server })

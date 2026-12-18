@@ -123,8 +123,8 @@ impl ShelfView {
         let spec = ui::Lead {
             name: row.name.clone(),
             title: row.title.clone(),
-            count: ui::count_label(row.count),
-            date: (row.changed > 0).then(|| day_label(row.changed, true)),
+            count: ui::count_label(row.count).filter(|_| plan.key.info.count),
+            date: (row.changed > 0 && plan.key.info.date).then(|| day_label(row.changed, true)),
             width: plan.grid.cols as f32 * plan.grid.width
                 + (plan.grid.cols - 1) as f32 * plan.grid.gap,
             marks: mark,
@@ -150,8 +150,9 @@ impl ShelfView {
         let spec = ui::Cover {
             name: row.name.clone(),
             title: row.title.clone(),
-            count: ui::count_label(row.count),
-            date: (row.changed > 0).then(|| day_label(row.changed, false)),
+            count: ui::count_label(row.count).filter(|_| plan.key.info.count),
+            date: (row.changed > 0 && plan.key.info.date).then(|| day_label(row.changed, false)),
+            excerpt: row.excerpt.clone().filter(|_| plan.key.info.excerpt),
             width: plan.grid.width,
             marks: mark,
         };
