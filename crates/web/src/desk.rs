@@ -21,6 +21,7 @@ use ui::Icon;
 use crate::{
     address::{self, Mode},
     book::Library,
+    export_window::{ExportEvent, ExportWindow},
     screen::{Screen, ScreenEvent},
     settings_window::{SettingsEvent, SettingsWindow},
     shelf_view::{ShelfEvent, ShelfView},
@@ -44,6 +45,9 @@ pub struct Desk {
     /// 設定の窓。開け閉めは中の印で行い、閉じても作ったまま持つ
     settings: Entity<SettingsWindow>,
     _settings_events: Subscription,
+    /// 書き出しの窓。設定の窓と同じく、開け閉めは中の印で行う
+    export: Entity<ExportWindow>,
+    _export_events: Subscription,
     /// 行き来の判断。画面を動かすのは、これが返す動作を当てる `Desk`
     travel: Travel,
     /// 場所を替えた直後に、前の画面から続く連打の押しを断る（#319）
@@ -117,12 +121,16 @@ impl Desk {
         };
         let settings = cx.new(|cx| SettingsWindow::new(window, cx));
         let settings_events = cx.subscribe_in(&settings, window, Self::on_settings_event);
+        let export = cx.new(ExportWindow::new);
+        let export_events = cx.subscribe_in(&export, window, Self::on_export_event);
         let mut desk = Self {
             fonts,
             library,
             place,
             settings,
             _settings_events: settings_events,
+            export,
+            _export_events: export_events,
             travel,
             carry: Carry::new(),
             ready,
@@ -224,6 +232,10 @@ impl Desk {
             self.settings
                 .update(cx, |settings, cx| settings.close(window, cx));
         }
+        if !steps.is_empty() && self.export.read(cx).is_open() {
+            self.export
+                .update(cx, |export, cx| export.close(window, cx));
+        }
         for step in steps {
             match step {
                 Step::Stay => {
@@ -274,6 +286,11 @@ impl Desk {
         match event {
             ScreenEvent::ToShelf => self.go(None, true, window, cx),
             ScreenEvent::OpenSettings => self.open_settings(window, cx),
+            ScreenEvent::OpenExport => {
+                let book = screen.read(cx).book.clone();
+                self.export
+                    .update(cx, |export, cx| export.open_with(book, window, cx));
+            }
             ScreenEvent::Left => {
                 // 作品の窓口は、その知らせの中で手放さない。次の処理に送ってから手放す
                 let screen = screen.downgrade();
@@ -321,6 +338,13 @@ impl Desk {
         match event {
             ShelfEvent::Open(name) => self.go(Some(name.clone()), true, window, cx),
             ShelfEvent::OpenSettings => self.open_settings(window, cx),
+            ShelfEvent::Export(name) => {
+                let library = self.library.clone();
+                let name = name.clone();
+                self.export.update(cx, |export, cx| {
+                    export.open_named(name, &library, window, cx);
+                });
+            }
             ShelfEvent::Renew => {
                 self.travel.renew_asked();
                 self.renew(cx);
@@ -352,6 +376,24 @@ impl Desk {
     ) {
         match event {
             SettingsEvent::Closed => {
+                if let Place::Work { screen, .. } = &self.place {
+                    screen.update(cx, |screen, cx| screen.focus_editor(window, cx));
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    /// 窓が閉じたら、作品の中なら本文に焦点を戻す。
+    fn on_export_event(
+        &mut self,
+        _: &Entity<ExportWindow>,
+        event: &ExportEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            ExportEvent::Closed => {
                 if let Place::Work { screen, .. } = &self.place {
                     screen.update(cx, |screen, cx| screen.focus_editor(window, cx));
                 }
@@ -449,6 +491,7 @@ impl Desk {
         set("dark", ui::palette(cx).dark.into());
         set("theme", now.theme.id().into());
         self.settings.read(cx).probe(cx, set);
+        self.export.read(cx).probe(set);
     }
 
     /// 左の帯。作品の中では「本棚へ」、本棚では「本棚」を出す。形と幅は、選んだ見た目の帯（`ui::rail`）による。
@@ -597,6 +640,9 @@ impl Render for Desk {
             .child(div().relative().flex_1().min_w_0().h_full().child(content))
             .when(self.settings.read(cx).is_open(), |this| {
                 this.child(self.settings.clone())
+            })
+            .when(self.export.read(cx).is_open(), |this| {
+                this.child(self.export.clone())
             })
     }
 }

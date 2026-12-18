@@ -2,8 +2,11 @@
 
 use std::time::Duration;
 
-use app::{Event, ExportOptions, SceneBreak, Storage, Work, WriteError, export, import};
-use model::{Content, Kind, MarkKind, NodeId, Op, Order, Place, Style, WorkField};
+use app::{
+    Event, ExportOptions, SceneBreak, Storage, Work, WriteError, episode_of, export, file_name,
+    import,
+};
+use model::{Content, Kind, Mark, MarkKind, NodeId, Op, Order, Place, Style, WorkField};
 use sync::{Save, Stored};
 
 /// 何もしない窓口。
@@ -307,4 +310,117 @@ fn 長い文章を足す時間() {
         source.chars().count(),
         began.elapsed()
     );
+}
+
+/// 書き方によって、書けるものと書けないものが分かれる3つの段落を持つ作品。
+fn tricky() -> Work<Nothing> {
+    let mut work = opened();
+    let episode = node(&mut work, None, Kind::Episode, "", 1);
+    let scene = node(&mut work, Some(episode), Kind::Scene, "", 1);
+    let home = model::Home {
+        node: scene,
+        part: model::Part::Body,
+    };
+    let mark = |text: &str, from: usize, to: usize, kind: MarkKind| Content {
+        text: text.to_owned(),
+        marks: vec![Mark {
+            range: from..to,
+            kind,
+        }],
+    };
+    let contents = [
+        // 読みに「》」が入るルビ：どの書き方でも書けない
+        mark("猫", 0, 3, MarkKind::Ruby("ね》こ".into())),
+        // 親文字が「｜」で始まるルビ：カクヨムの形だけ、本文の「｜」と区別できない
+        mark("｜猫", 0, 6, MarkKind::Ruby("ねこ".into())),
+        // 「》」で終わる傍点：カクヨムの形だけ、終わりの印と区別できない
+        mark("猫》", 0, 6, MarkKind::Emphasis),
+        mark("吾輩", 0, 6, MarkKind::Ruby("わがはい".into())),
+    ];
+    for content in contents {
+        work.append_paragraph(home, content, NOW).unwrap();
+    }
+    work
+}
+
+#[test]
+fn 書き出す形ごとに本文と表せないものの数が決まる() {
+    let work = tricky();
+    let state = work.view().unwrap();
+    let run = |style| export(state, None, &options(style, false, SceneBreak::BlankLine));
+    let kakuyomu = run(Style::Kakuyomu);
+    assert_eq!(kakuyomu.text, "猫\n｜｜猫\n猫》\n｜吾輩《わがはい》\n");
+    assert_eq!(kakuyomu.dropped, 3);
+    let aozora = run(Style::Aozora);
+    assert_eq!(
+        aozora.text,
+        "猫\n｜※［＃縦線、1-1-35］猫《ねこ》\n［＃傍点］猫※［＃終わり二重山括弧、1-1-53］［＃傍点終わり］\n｜吾輩《わがはい》\n"
+    );
+    assert_eq!(aozora.dropped, 1);
+    // ルビも傍点も出さない書き方は、飾りを数えない
+    let plain = run(Style::Plain);
+    assert_eq!(plain.text, "猫\n｜猫\n猫》\n吾輩\n");
+    assert_eq!(plain.dropped, 0);
+}
+
+#[test]
+fn 飾りの無い作品はどの形でも表せないものが0() {
+    let work = novel();
+    let state = work.view().unwrap();
+    for style in [Style::Kakuyomu, Style::Aozora, Style::Plain] {
+        let exported = export(state, None, &options(style, true, SceneBreak::BlankLine));
+        assert_eq!(exported.dropped, 0, "{style:?}");
+    }
+}
+
+#[test]
+fn 今の話は場面から上の話をたどる() {
+    let work = novel();
+    let state = work.view().unwrap();
+    let find = |title: &str| {
+        let found = state.nodes.iter().find(|(_, node)| node.title == title);
+        *found.map(|(id, _)| id).unwrap()
+    };
+    let first = find("はじまり");
+    let scene = state
+        .nodes
+        .iter()
+        .find(|(_, node)| node.parent == Some(first) && node.kind == Kind::Scene)
+        .map(|(id, _)| *id)
+        .unwrap();
+    assert_eq!(episode_of(state, scene), first);
+    // 話そのもの、話の外の場面は、そのまま
+    assert_eq!(episode_of(state, first), first);
+    let chapter = find("一");
+    assert_eq!(episode_of(state, chapter), chapter);
+    // 1つの話だけを書き出すと、その話の題名と本文だけ
+    let exported = export(
+        state,
+        Some(episode_of(state, scene)),
+        &options(Style::Kakuyomu, true, SceneBreak::BlankLine),
+    );
+    assert!(
+        exported
+            .text
+            .starts_with("はじまり\n\n｜吾輩《わがはい》は")
+    );
+    assert!(!exported.text.contains("泣いて"));
+}
+
+#[test]
+fn 書き出すファイルの名前() {
+    assert_eq!(file_name("吾輩は猫である", None), "吾輩は猫である.txt");
+    assert_eq!(
+        file_name("吾輩は猫である", Some("はじまり")),
+        "吾輩は猫である はじまり.txt"
+    );
+    // 使えない字は替え、空と空白だけは「無題」。前の「.」は除く
+    assert_eq!(file_name("a/b:c?", None), "a＿b＿c＿.txt");
+    assert_eq!(file_name("", None), "無題.txt");
+    assert_eq!(file_name("  \n ", Some("")), "無題.txt");
+    assert_eq!(file_name("..hidden", None), "hidden.txt");
+    assert_eq!(file_name("", Some("話")), "話.txt");
+    // 長い題名は切る
+    let long = "あ".repeat(500);
+    assert_eq!(file_name(&long, None).chars().count(), 60 + ".txt".len());
 }
