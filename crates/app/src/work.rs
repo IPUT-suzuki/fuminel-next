@@ -74,6 +74,31 @@ pub enum WriteError {
     NoHome,
 }
 
+/// 場面の節に、最後に書いた所を残す値の名前。
+const CURSOR: &str = "cursor";
+
+fn cursor_bytes(pos: Pos) -> Vec<u8> {
+    let OpId { device, seq, index } = pos.para.0;
+    let mut bytes = Vec::with_capacity(18);
+    bytes.extend(device.to_le_bytes());
+    bytes.extend(seq.to_le_bytes());
+    bytes.extend(index.to_le_bytes());
+    bytes.extend((pos.byte as u64).to_le_bytes());
+    bytes
+}
+
+fn cursor_pos(bytes: &[u8]) -> Option<Pos> {
+    let bytes: &[u8; 18] = bytes.try_into().ok()?;
+    let device = u16::from_le_bytes(bytes[0..2].try_into().ok()?);
+    let seq = u32::from_le_bytes(bytes[2..6].try_into().ok()?);
+    let index = u32::from_le_bytes(bytes[6..10].try_into().ok()?);
+    let byte = u64::from_le_bytes(bytes[10..18].try_into().ok()?);
+    Some(Pos {
+        para: ParaId(OpId { device, seq, index }),
+        byte: usize::try_from(byte).ok()?,
+    })
+}
+
 pub(crate) fn body(node: NodeId) -> Home {
     Home {
         node,
@@ -113,6 +138,50 @@ impl<S: Storage> Work<S> {
         let scenes = nodes.filter(|(_, node)| node.kind == Kind::Scene && node.trashed.is_none());
         let first = scenes.min_by_key(|(id, node)| (&node.order, **id));
         first.map(|(id, _)| body(*id))
+    }
+
+    /// 作品を開き直したときにカーソルを置く所。`home` の場面に残してある、最後に書いた所。
+    ///
+    /// 残していないか、その段落がもう無ければ（ほかの端末で消えたなど）、場面の最後の段落の終わり。
+    /// 段落が1つも無ければ `None`。字の途中を指していれば、手前の字の切れ目に直す。
+    pub fn resume(&self, home: Home) -> Option<Pos> {
+        let state = self.view()?;
+        let body = state.body(home);
+        let saved = state.nodes.get(&home.node);
+        let saved = saved.and_then(|node| cursor_pos(node.fields.get(CURSOR)?));
+        let saved = saved.and_then(|pos| {
+            let para = body.iter().find(|para| para.id == pos.para)?;
+            let text = para.main.as_ref()?.content.text.as_str();
+            let mut byte = pos.byte.min(text.len());
+            while !text.is_char_boundary(byte) {
+                byte -= 1;
+            }
+            Some(Pos { byte, ..pos })
+        });
+        saved.or_else(|| {
+            let last = body.iter().rfind(|para| para.main.is_some())?;
+            let text = last.main.as_ref()?.content.text.as_str();
+            Some(Pos {
+                para: last.id,
+                byte: text.len(),
+            })
+        })
+    }
+
+    /// 最後に書いた所を、場面の節に残す。同じ所なら何もしない。
+    pub fn remember(&mut self, home: Home, pos: Pos, now: Duration) -> Result<(), WriteError> {
+        let value = Some(cursor_bytes(pos));
+        let known = self.view().and_then(|state| state.nodes.get(&home.node));
+        match known {
+            Some(node) if node.fields.get(CURSOR) != value.as_ref() => {}
+            _ => return Ok(()),
+        }
+        let op = Op::Field {
+            node: home.node,
+            key: CURSOR.to_owned(),
+            value,
+        };
+        self.push(op, now).map(|_| ())
     }
 
     pub fn access(&self) -> Access {

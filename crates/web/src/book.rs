@@ -82,6 +82,8 @@ struct Inner {
     home: Cell<Option<Home>>,
     /// 最後に書いた所。本棚に、文の続きを写すときに使う
     last: Cell<Option<Spot>>,
+    /// 最後に書いた所を作品に残した時刻（1970年からのマイクロ秒）
+    remembered: Cell<u64>,
     /// 利用者がここで何かを書いた
     written: Cell<bool>,
     /// 本棚に、開いた時刻を残した
@@ -125,6 +127,7 @@ impl Book {
                 name,
                 home: Cell::new(None),
                 last: Cell::new(None),
+                remembered: Cell::new(0),
                 written: Cell::new(false),
                 noted: Cell::new(false),
                 leaving: Cell::new(false),
@@ -222,7 +225,22 @@ impl Book {
     }
 }
 
+/// 開き直したとき用に、最後に書いた所を作品に残す間隔（マイクロ秒）。
+const REMEMBER_EVERY: u64 = 5_000_000;
+
 impl Inner {
+    /// 最後に書いた所を作品に残す。書き続けている間は [`REMEMBER_EVERY`] おき、ページを離れるときはすぐ。
+    fn remember(&self, session: &Session, at: u64, force: bool) {
+        let Some(spot) = self.last.get().filter(|_| self.written.get()) else {
+            return;
+        };
+        let due = force || at.saturating_sub(self.remembered.get()) >= REMEMBER_EVERY;
+        if due && session.read(|work| work.is_saved()) {
+            let _ = session.update(|work, now| work.remember(spot.home, spot.pos, now));
+            self.remembered.set(at);
+        }
+    }
+
     /// 作品が変わったとき。本棚に、開いた時刻と、題名・字数を写す。写すかどうかは本棚が決める。
     fn note(&self) {
         let (Ok(session), Some(shelf)) = (&self.session, self.library.session()) else {
@@ -234,6 +252,7 @@ impl Inner {
             shelf.update(|shelf, now| shelf.opened(&self.name, at, now));
         }
         let (wrote, force) = (self.written.get(), self.leaving.take());
+        self.remember(session, at, force);
         let mirrored = session.read(|work| {
             shelf.update(|shelf, now| {
                 shelf.mirror(&self.name, work, self.last.get(), wrote, force, now, at)
@@ -253,6 +272,11 @@ impl Manuscript for Book {
         self.0.written.set(true);
         self.0.last.set(Some(Spot { home, pos: end }));
         Some(end)
+    }
+
+    fn resume(&self) -> Option<Pos> {
+        let (session, home) = (self.0.session.as_ref().ok()?, self.0.home.get()?);
+        session.read(|work| work.resume(home))
     }
 
     fn read(&self, read: &mut dyn FnMut(&[Arc<model::Paragraph>])) {

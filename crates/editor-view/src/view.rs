@@ -23,6 +23,11 @@ pub trait Manuscript: 'static {
 
     /// 今の本文を渡す。
     fn read(&self, read: &mut dyn FnMut(&[Arc<model::Paragraph>]));
+
+    /// 開き直したときにカーソルを置く所。無ければ（空の本文など）先頭。
+    fn resume(&self) -> Option<Pos> {
+        None
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -441,11 +446,13 @@ impl EditorView {
 
     // --- 本文の持ち主とのやりとり ---
 
-    /// 別の本文を開き、先頭から表示する。変換を受ける入力欄の写しも、開いた本文にそろえる。
+    /// 別の本文を開き、カーソルを [`Manuscript::resume`] の所に置いて見せる。変換を受ける入力欄の写しも、開いた本文にそろえる。
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.drop_bar();
         let editor = &mut self.editor;
-        self.manuscript.read(&mut |body| editor.open(body));
+        let at = self.manuscript.resume();
+        self.manuscript.read(&mut |body| editor.open_at(body, at));
+        self.want(Follow::Center);
         self.count = count(&self.text());
         window.notify_text_input_changed(&self.focus);
         cx.emit(EditorEvent::Edited);

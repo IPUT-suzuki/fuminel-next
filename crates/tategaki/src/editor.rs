@@ -143,6 +143,12 @@ impl Editor {
 
     /// 別の本文を開き、先頭から表示する。変換の途中の文字と、元に戻すための控えは捨てる。
     pub fn open(&mut self, body: &[Arc<model::Paragraph>]) {
+        self.open_at(body, None);
+    }
+
+    /// 別の本文を開き、カーソルを `at` に置く。`at` の段落が本文に無ければ（`None` も）先頭。
+    /// 表示の位置は、見せる側が [`Self::reveal_caret`] で決める。
+    pub fn open_at(&mut self, body: &[Arc<model::Paragraph>], at: Option<Pos>) {
         self.document = Document::new(&shown(body));
         let paragraphs = self.document.paragraphs();
         self.layouts = paragraphs.iter().map(|_| None).collect();
@@ -155,7 +161,9 @@ impl Editor {
         self.top = (0, 0.);
         self.goal = None;
         self.affinity = Affinity::Downstream;
-        self.anchor = self.document.start();
+        let start = self.document.start();
+        let at = at.filter(|at| self.document.paragraphs().iter().any(|p| p.id() == at.para));
+        self.anchor = at.unwrap_or(start);
         self.head = self.anchor;
     }
 
