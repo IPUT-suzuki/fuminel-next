@@ -103,7 +103,7 @@ export const SOURCES = [
   { path: /^crates\/fonts\//, areas: ['フォント', '組版', '配信'] },
   { path: /^assets\/fonts\//, areas: ['フォント', '組版'] },
   { path: /^deploy\//, areas: ['配信', 'フォント'] },
-  { path: /^crates\/web\/src\/(shelf_view|shelf_ops|address)\.rs$/, areas: ['本棚'] },
+  { path: /^crates\/web\/src\/(shelf_view|shelf_cover|shelf_ops|address)\.rs$/, areas: ['本棚'] },
   { path: /^crates\/web\/src\/(settings|settings_window)\.rs$/, areas: ['設定', '見た目'] },
   { path: /^crates\/web\/src\/looks\.rs$/, areas: ['見た目'] },
   { path: /^crates\/ui\/src\/settings\.rs$/, areas: ['設定'] },
@@ -112,7 +112,7 @@ export const SOURCES = [
   { path: /^crates\/web\/www\/(record|times|viewport)\.js$/, areas: ['記録'] },
   { path: /^crates\/web\/www\/rescue\.js$/, areas: ['保存'] },
   { path: /^crates\/web\/www\/boot\.js$/, areas: ['配信'] },
-  { path: /^crates\/ui\/src\/(shelf|book)\.rs$/, areas: ['本棚', '見た目'] },
+  { path: /^crates\/ui\/src\/(shelf|book|cover|grid)\.rs$/, areas: ['本棚', '見た目'] },
   { path: /^crates\/ui\/src\/(look|swatch)\.rs$/, areas: ['見た目'] },
   // 上のどれにも合わない（tategaki・model・sync・app・crypto・ui の共通部分・web の共通部分・Cargo・workflow など）は全部
 ]
