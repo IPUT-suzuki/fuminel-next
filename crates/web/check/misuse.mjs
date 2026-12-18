@@ -1055,25 +1055,27 @@ export const checkMisuse = async ({ check, server }) => {
     }, { ...env.options, needs: ['cdp'] })
 
     // 開き直したときのカーソル（#323）。最後に書いた所に置き、そこを見せる。書き方と端末で、見える範囲が変わる
-    const ROWS = Array.from({ length: 80 }, (_, i) => `${i + 1}行目の段落です。吾輩は猫である。名前はまだ無い。`).join('\n')
-    await check(`開き直した直後は、カーソルが最後に書いた所にあり、見えている・${env.name}`, async ({ open }) => {
+    const ROWS = Array.from({ length: 300 }, (_, i) => `${i + 1}行目。`).join('\n')
+    await check(`開き直した直後は、カーソルが最後に書いた所（最初の画面に入らない奥）にあり、そこまで送られて見えている・${env.name}`, async ({ open }) => {
       const screen = await open(init())
       await screen.paste(ROWS)
-      // 場面の終わりではなく、先頭の段落に最後に書く
-      await screen.press('Control+Home')
+      // 場面の終わりでも先頭でもない、150段落目のはじめに最後に書く（1段落は1行なので、書く向きの「次の行」へ149回）
+      await screen.press('Control+Home', ...Array(149).fill(env.vertical ? 'ArrowLeft' : 'ArrowDown'))
       await screen.commit('ここ')
       const written = await screen.probe()
-      assert.equal(written.caretX !== undefined, true, '書いた所が見えていない（準備）')
+      assert.ok(written.caretX !== undefined, '書いた所が見えていない（準備）')
       // 書いた所を作品に残す保存まで済むのを待つ
       await screen.saved()
       await screen.quiet(1500)
       await screen.saved()
       const text = await screen.text()
+      assert.ok(text.includes('\nここ150行目。\n'), '150段落目に書けていない（準備）')
       await screen.page.reload()
       await screen.ready()
       const now = await screen.until((now) => now.head !== undefined && now.caretX !== undefined)
       assert.equal(await screen.text(), text)
       assert.equal(now.head, written.head, '開き直したら、カーソルが最後に書いた所に無い')
+      assert.ok(now.position > 0, '最初の画面のまま（奥へ送られていない）')
       const { height } = screen.page.viewportSize()
       const inside = now.caretX > 0 && now.caretX < env.width && now.caretY > 0 && now.caretY < height
       assert.ok(inside, `最後に書いた所が見えていない：(${now.caretX}, ${now.caretY})`)
