@@ -463,7 +463,7 @@ impl Screen {
         }
     }
 
-    fn toast(&mut self, text: &'static str, cx: &mut Context<Self>) {
+    pub(crate) fn toast(&mut self, text: &'static str, cx: &mut Context<Self>) {
         let hide = cx.spawn(async move |screen, cx| {
             cx.background_executor().timer(TOAST).await;
             screen
@@ -1332,7 +1332,12 @@ impl Render for Screen {
                 this.child(
                     div()
                         .absolute()
-                        .bottom(px(20.))
+                        // 狭い画面で面が開いている間は、下の「＋話」などの欄を隠さない
+                        .bottom(px(if self.side.is_some() && ui::is_narrow(window) {
+                            72.
+                        } else {
+                            20.
+                        }))
                         .left_0()
                         .w_full()
                         .px(px(16.))
