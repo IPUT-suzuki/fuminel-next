@@ -12,14 +12,16 @@ use gpui::{
     prelude::FluentBuilder as _, px,
 };
 use js_sys::{Object, Reflect};
-use ui::{Group, Icon, InputEvent, InputState, Setting, typeset};
+use ui::{Group, Icon, InputEvent, InputState, Kind, Part, Saved, Setting, typeset};
 use wasm_bindgen::JsValue;
 
 use crate::{
     settings::{self, SIZES, Settings},
-    sheet::measured,
+    sheet::{self, Rename, Titled, measured},
     typefaces,
 };
+
+mod parts;
 
 /// 部品を名前のどこに置くか。
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -53,6 +55,8 @@ pub struct Item {
 
 /// 分類「キーの一覧」。
 const KEYS: &str = "キーの一覧";
+/// 分類「この端末の保存」。
+const STORAGE: &str = "この端末の保存";
 
 /// `editor_view::SHOWN` の n 行目を、項目の1行にする。
 macro_rules! key_item {
@@ -213,6 +217,78 @@ pub const ITEMS: &[Item] = &[
     },
     Item {
         setting: Setting {
+            id: "parts",
+            category: "見た目",
+            name: "部品ごとの見た目",
+            about: "ボタンや本の背などを、ほかの見た目にできます。",
+            words: &[
+                "差し替え",
+                "ボタン",
+                "帯の項目",
+                "切り替え",
+                "一覧の行",
+                "入力欄",
+                "スイッチ",
+                "色の見本",
+                "札",
+                "知らせ",
+                "選んだ文の道具",
+                "メニュー",
+                "窓",
+                "本",
+                "背",
+            ],
+        },
+        place: Place::Side,
+        build: parts::parts_control,
+        values: Vec::new,
+        peek: false,
+        opens: Some(parts::parts_face),
+    },
+    Item {
+        setting: Setting {
+            id: "saved",
+            category: "見た目",
+            name: "組み合わせ",
+            about: "今の見た目に名前を付けて残し、あとで呼び出せます。",
+            words: &["保存", "プリセット", "お気に入り"],
+        },
+        place: Place::Under,
+        build: saved_control,
+        values: Vec::new,
+        peek: false,
+        opens: None,
+    },
+    Item {
+        setting: Setting {
+            id: "usage",
+            category: STORAGE,
+            name: "使っている量",
+            about: "",
+            words: &["容量", "ストレージ", "空き", "作品の数"],
+        },
+        place: Place::Side,
+        build: usage_control,
+        values: Vec::new,
+        peek: false,
+        opens: None,
+    },
+    Item {
+        setting: Setting {
+            id: "persist",
+            category: STORAGE,
+            name: "消えないように頼む",
+            about: "ブラウザに、保存した原稿を残すよう頼みます。",
+            words: &["永続", "persist"],
+        },
+        place: Place::Under,
+        build: keep_control,
+        values: Vec::new,
+        peek: false,
+        opens: None,
+    },
+    Item {
+        setting: Setting {
             id: "key-note",
             category: KEYS,
             name: "Mac では、Ctrl の代わりに Command も使えます。",
@@ -255,7 +331,7 @@ pub const ITEMS: &[Item] = &[
 
 /// キーの字。1つずつ小さな枠に入れ、狭ければ折り返す。
 fn keys_control(at: usize, cx: &App) -> AnyElement {
-    let colors = ui::palette(cx);
+    let colors = ui::window_palette(cx);
     div()
         .w_full()
         .flex()
@@ -281,14 +357,14 @@ fn chevron_control(_: &SettingsWindow, _: &Window, cx: &App) -> AnyElement {
         .w_full()
         .flex()
         .justify_end()
-        .text_color(ui::palette(cx).muted)
+        .text_color(ui::window_palette(cx).muted)
         .child("›")
         .into_any_element()
 }
 
 /// 「使っている書体」の面。書体ごとに名前・使う所・著作権の行・ライセンス、いちばん下にライセンスの全文。
 fn fonts_face(win: &SettingsWindow, window: &Window, cx: &App) -> AnyElement {
-    let colors = ui::palette(cx);
+    let colors = ui::window_palette(cx);
     let faces = typefaces::TYPEFACES.iter().map(|face| {
         div()
             .w_full()
@@ -337,6 +413,154 @@ fn fonts_face(win: &SettingsWindow, window: &Window, cx: &App) -> AnyElement {
                     .text_size(ui::SMALL)
                     .text_color(colors.muted)
                     .child(typefaces::LICENSE_TEXT),
+            )
+        })
+        .into_any_element()
+}
+
+/// 組み合わせ。「名前を付けて残す」と、残した組み合わせの一覧。
+fn saved_control(win: &SettingsWindow, window: &Window, cx: &App) -> AnyElement {
+    let c = ui::window_palette(cx);
+    let now = settings::get(cx);
+    let full = win.saved.len() >= ui::SAVED_MAX;
+    let me = win.me.clone();
+    let save = ui::outlined("settings-save", window, cx)
+        .relative()
+        .disabled(full)
+        .on_click(move |_, window, cx| {
+            me.update(cx, |this, cx| this.start_naming(None, window, cx))
+                .ok();
+        })
+        .child(win.spot("settings:save"))
+        .child("名前を付けて残す");
+    let narrow = ui::is_narrow(window);
+    let rows = win.saved.iter().enumerate().map(|(at, item)| {
+        let same = item.kind == now.look && item.tuning == now.tuning;
+        let (kind, tuning) = (item.kind, item.tuning);
+        let dot = ui::apply(kind, &tuning, c.dark).palette.accent;
+        let view = win.me.clone();
+        // 描く前に `render` が、行の数だけ用意してある
+        let handle = win.saved_handles.borrow()[at].clone().tab_stop(true);
+        let more = sheet::more_button_in(
+            SharedString::from(format!("settings-saved-more-{at}")),
+            format!("settings:saved-more:{at}"),
+            move |cx| {
+                view.update(cx, |this, cx| {
+                    this.saved_menu = Some(at);
+                    cx.notify();
+                })
+                .ok();
+            },
+            &win.spots,
+            narrow,
+            c.muted,
+            c.hover,
+            cx,
+        );
+        div()
+            .id(("settings-saved", at))
+            .relative()
+            .w_full()
+            .min_h(px(40.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .cursor_pointer()
+            // Tab で着き、Enter・Space で呼べる。マウスで押したときは焦点を移さない（#346）
+            .track_focus(&handle)
+            .focus_visible(move |style| style.bg(c.tint))
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
+            .on_click(move |_, _, cx| {
+                settings::change(cx, |settings| {
+                    settings.look = kind;
+                    settings.tuning = tuning;
+                });
+            })
+            .child(win.spot(format!("settings:saved:{at}")))
+            .child(
+                // 今と同じ組み合わせの印（字でなく丸で描く）
+                div().flex_none().w(px(14.)).flex().items_center().child(
+                    div()
+                        .size(px(8.))
+                        .rounded_full()
+                        .when(same, |this| this.bg(c.accent)),
+                ),
+            )
+            .child(div().flex_1().min_w_0().truncate().child(item.name.clone()))
+            .child(div().flex_none().size(px(10.)).rounded_full().bg(dot))
+            .child(
+                div()
+                    .flex_none()
+                    .text_size(ui::SMALL)
+                    .text_color(c.muted)
+                    .child(kind.name()),
+            )
+            .child(more)
+    });
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .child(div().pb(px(6.)).child(save))
+        .when(full, |this| {
+            this.child(
+                div()
+                    .pb(px(6.))
+                    .text_size(ui::SMALL)
+                    .text_color(c.muted)
+                    .child("20個まで残せます。使わないものを消してください。"),
+            )
+        })
+        .children(rows)
+        .into_any_element()
+}
+
+/// 「使っている量」：量の字と、その下に作品の数。
+fn usage_control(win: &SettingsWindow, _: &Window, cx: &App) -> AnyElement {
+    let c = ui::window_palette(cx);
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .items_end()
+        .child(win.usage_text())
+        .children(
+            win.works_text()
+                .map(|works| div().text_size(ui::SMALL).text_color(c.muted).child(works)),
+        )
+        .into_any_element()
+}
+
+/// 「消えないように頼む」：状態の字と、頼んでいなければ「頼む」ボタン。
+fn keep_control(win: &SettingsWindow, window: &Window, cx: &App) -> AnyElement {
+    let c = ui::window_palette(cx);
+    let me = win.me.clone();
+    let ask = (win.kept == Read::Known(false)).then(|| {
+        ui::outlined("settings-keep", window, cx)
+            .relative()
+            .on_click(move |_, _, cx| {
+                // Firefox は、押した指の続きで頼まないと、許可の窓を出さない。その場で頼み、答えを待つ
+                let answer = platform_web::ask_keep();
+                me.update(cx, |this, cx| this.wait_keep(answer, cx)).ok();
+            })
+            .child(win.spot("settings:keep"))
+            .child("頼む")
+    });
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .items_start()
+        .gap(px(8.))
+        .child(win.kept_text())
+        .children(ask)
+        .when(win.refused, |this| {
+            this.child(
+                div()
+                    .text_size(ui::SMALL)
+                    .text_color(c.muted)
+                    .child("空きが足りないとき、ブラウザが消すことがあります。"),
             )
         })
         .into_any_element()
@@ -401,7 +625,7 @@ fn corner_control(win: &SettingsWindow, window: &Window, cx: &App) -> AnyElement
     if ui::look(cx).kind == ui::Kind::Dot {
         return div()
             .text_size(ui::SMALL)
-            .text_color(ui::palette(cx).muted)
+            .text_color(ui::window_palette(cx).muted)
             .child("ドットは四角だけで描くので、変わりません")
             .into_any_element();
     }
@@ -437,7 +661,7 @@ fn motion_control(win: &SettingsWindow, window: &Window, cx: &App) -> AnyElement
             this.child(
                 div()
                     .text_size(ui::SMALL)
-                    .text_color(ui::palette(cx).muted)
+                    .text_color(ui::window_palette(cx).muted)
                     .child("端末の設定で動きを減らしているので、動きません"),
             )
         })
@@ -513,6 +737,16 @@ const WRITING: &str = "書く画面";
 /// 押す所の場所。試験の `probe` が読む。
 type Spots = Rc<RefCell<HashMap<String, Rc<Cell<Bounds<Pixels>>>>>>;
 
+/// ブラウザから読んだ答え。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Read<T> {
+    /// 読んでいる
+    Reading,
+    Known(T),
+    /// 読めないブラウザ
+    Unknown,
+}
+
 pub enum SettingsEvent {
     /// 窓が閉じた
     Closed,
@@ -556,6 +790,33 @@ pub struct SettingsWindow {
     deep_scroll: ScrollHandle,
     /// 探す欄に焦点があるまま描いた。変換を受ける仕組みは、焦点が着いた次の絵から効く
     search_focused: Cell<bool>,
+    /// 焦点が着いている、残した組み合わせの行の番号（試験が読む）
+    saved_focus: Cell<Option<usize>>,
+    /// 残した組み合わせの行ごとの焦点（Tab で着く）
+    saved_handles: RefCell<Vec<FocusHandle>>,
+    /// 一段深い面「部品ごとの見た目」で、札を開いている部品の番号
+    parts_open: Option<usize>,
+    /// 部品の見本の「入力欄」。見本は押せない
+    sample: Entity<InputState>,
+    /// 名前を付けて残した組み合わせ
+    saved: Vec<Saved>,
+    /// 名前を付ける・変える窓（と、欄の変わりを見張るもの）
+    naming: Option<(Rename<Option<usize>>, Subscription)>,
+    /// 組み合わせの「…」の面を開いている行
+    saved_menu: Option<usize>,
+    /// 消す前の確かめを出している行
+    confirm: Option<usize>,
+    /// 使っている量と、頼んであるか。分類を開いたときに読む
+    usage: Read<u64>,
+    kept: Read<bool>,
+    /// 「頼む」を断られた
+    refused: bool,
+    /// 本棚の作品の数（ゴミ箱を除く）。窓を開いたときに知らされる
+    works: Option<usize>,
+    /// 読み直しの番号。古い答えは捨てる
+    reads: u32,
+    /// 名前の欄を作った次の絵では、焦点を窓へ戻さない（欄は前の絵の木に無いので、外れたと見ない）
+    fresh_focus: Cell<bool>,
     me: WeakEntity<Self>,
     _events: Vec<Subscription>,
 }
@@ -572,11 +833,16 @@ impl SettingsWindow {
                 if text != this.query {
                     this.query = text;
                     this.deeper = None;
+                    // 探す結果に「使っている量」が出るので、まだ読んでいなければ読む
+                    if !this.query.trim().is_empty() && this.reads == 0 {
+                        this.refresh_storage(cx);
+                    }
                     cx.notify();
                 }
             }
         });
         let observed = cx.observe_global::<Settings>(|_, cx| cx.notify());
+        let sample = cx.new(|cx| InputState::new(window, cx));
         Self {
             open: false,
             category: 0,
@@ -596,6 +862,20 @@ impl SettingsWindow {
             license: false,
             deep_scroll: ScrollHandle::new(),
             search_focused: Cell::new(false),
+            saved_focus: Cell::new(None),
+            saved_handles: RefCell::new(Vec::new()),
+            parts_open: None,
+            sample,
+            saved: Vec::new(),
+            naming: None,
+            saved_menu: None,
+            confirm: None,
+            usage: Read::Reading,
+            kept: Read::Reading,
+            refused: false,
+            works: None,
+            reads: 0,
+            fresh_focus: Cell::new(false),
             me: cx.weak_entity(),
             _events: vec![typed, observed],
         }
@@ -651,6 +931,18 @@ impl SettingsWindow {
         }
     }
 
+    /// 焦点を持ちうる部品。試験の `probe` が、どれに焦点があるかを読む。
+    pub fn focus_holders(&self, cx: &App) -> Vec<(&'static str, FocusHandle)> {
+        // 探す欄は窓の中にあるので、先に見る。窓の中の部品（札やボタン）に焦点があるときは「settings」
+        vec![
+            (
+                "search",
+                gpui::Focusable::focus_handle(self.input.read(cx), cx),
+            ),
+            ("settings", self.focus.clone()),
+        ]
+    }
+
     /// 開く。開いていれば、焦点を置き直すだけ。
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.open {
@@ -659,6 +951,13 @@ impl SettingsWindow {
             self.level = Level::Categories;
             self.peek = false;
             self.deeper = None;
+            self.parts_open = None;
+            self.saved = settings::load_saved();
+            // 前に選んだ分類が「この端末の保存」なら、開いたときに読む
+            let items = self.items();
+            if ui::categories(&items).get(self.category) == Some(&STORAGE) {
+                self.refresh_storage(cx);
+            }
         }
         self.focus_in(window, cx);
         cx.notify();
@@ -672,6 +971,10 @@ impl SettingsWindow {
         self.open = false;
         self.peek = false;
         self.deeper = None;
+        self.parts_open = None;
+        self.naming = None;
+        self.saved_menu = None;
+        self.confirm = None;
         self.query.clear();
         self.input
             .update(cx, |input, cx| input.set_value("", window, cx));
@@ -691,6 +994,267 @@ impl SettingsWindow {
             self.focus_input = true;
             cx.notify();
         }
+    }
+
+    /// 本棚の作品の数（ゴミ箱を除く）を知らせる。窓を開く前に呼ぶ。
+    pub fn set_works(&mut self, works: Option<usize>) {
+        self.works = works;
+    }
+
+    /// 使っている量と、頼んであるかを読み直す。分類を開いたときと、開くときに呼ぶ。回し続けない。
+    fn refresh_storage(&mut self, cx: &mut Context<Self>) {
+        self.usage = Read::Reading;
+        self.kept = Read::Reading;
+        self.refused = false;
+        self.reads = self.reads.wrapping_add(1);
+        let id = self.reads;
+        cx.spawn(async move |this, cx| {
+            let usage = platform_web::usage().await;
+            let kept = platform_web::is_kept().await;
+            let _ = this.update(cx, |this, cx| {
+                if this.reads == id {
+                    this.usage = usage.map_or(Read::Unknown, Read::Known);
+                    this.kept = kept.map_or(Read::Unknown, Read::Known);
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+        cx.notify();
+    }
+
+    /// 「頼む」の答えを待ち、頼んだあとの状態を1度だけ読む。
+    fn wait_keep(
+        &mut self,
+        answer: impl std::future::Future<Output = Option<bool>> + 'static,
+        cx: &mut Context<Self>,
+    ) {
+        self.reads = self.reads.wrapping_add(1);
+        let id = self.reads;
+        cx.spawn(async move |this, cx| {
+            let answer = answer.await;
+            let kept = platform_web::is_kept().await;
+            let _ = this.update(cx, |this, cx| {
+                if this.reads != id {
+                    return;
+                }
+                match answer {
+                    Some(given) => {
+                        this.refused = !given;
+                        this.kept = Read::Known(kept.unwrap_or(given));
+                    }
+                    None => this.kept = Read::Unknown,
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn usage_text(&self) -> String {
+        match self.usage {
+            Read::Reading => "調べています".to_owned(),
+            Read::Known(bytes) => ui::used_text(bytes),
+            Read::Unknown => "分かりません".to_owned(),
+        }
+    }
+
+    fn works_text(&self) -> Option<String> {
+        self.works.map(|works| format!("{works}作品"))
+    }
+
+    fn kept_text(&self) -> &'static str {
+        match self.kept {
+            Read::Reading => "調べています",
+            Read::Known(true) => "頼んであります",
+            Read::Known(false) if self.refused => "ブラウザが断りました",
+            Read::Known(false) => "頼んでいません",
+            Read::Unknown => "分かりません",
+        }
+    }
+
+    /// 組み合わせの名前を付ける窓（`at` が無ければ新しく、あればその行の名前を変える）を開く。
+    fn start_naming(&mut self, at: Option<usize>, window: &mut Window, cx: &mut Context<Self>) {
+        if at.is_none() && self.saved.len() >= ui::SAVED_MAX {
+            return;
+        }
+        let before = match at.and_then(|at| self.saved.get(at)) {
+            Some(item) => item.name.clone(),
+            None => format!("{}の組み合わせ", settings::get(cx).look.name()),
+        };
+        let rename = Rename::open(
+            at,
+            before,
+            "組み合わせの名前",
+            window,
+            cx,
+            |this: &mut Self, cx| this.finish_naming(cx),
+        );
+        // 初めの字は全部を選んでおく。打てば置き換わる
+        rename
+            .input
+            .update(cx, |input, cx| input.select_all(window, cx));
+        let watch = cx.observe(&rename.input, |_, _, cx| cx.notify());
+        self.saved_menu = None;
+        self.naming = Some((rename, watch));
+        self.fresh_focus.set(true);
+        cx.notify();
+    }
+
+    /// 名前を決める。付けられない名前（空・同じ名前・20個）は、何もしない。
+    fn finish_naming(&mut self, cx: &mut Context<Self>) {
+        let Some((rename, _)) = &self.naming else {
+            return;
+        };
+        let (name, key) = (ui::clean_name(&rename.value(cx)), rename.key);
+        if ui::check_name(&self.saved, &name, key) != ui::Naming::Fine {
+            return;
+        }
+        match key {
+            None => {
+                let now = settings::get(cx);
+                self.saved.push(Saved {
+                    name,
+                    kind: now.look,
+                    tuning: now.tuning,
+                });
+            }
+            Some(at) => {
+                if let Some(item) = self.saved.get_mut(at) {
+                    item.name = name;
+                }
+            }
+        }
+        settings::store_saved(&self.saved);
+        self.naming = None;
+        cx.notify();
+    }
+
+    /// 重ねて出す窓：名前を付ける窓、「…」の面、消す前の確かめ。
+    fn render_layers(&self, window: &Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
+        let mut layers = Vec::new();
+        if let Some(at) = self.saved_menu.filter(|at| *at < self.saved.len()) {
+            layers.push(self.render_saved_menu(at, window, cx));
+        }
+        if let Some((rename, _)) = &self.naming {
+            layers.push(self.render_naming(rename, window, cx));
+        }
+        if let Some(at) = self.confirm.filter(|at| *at < self.saved.len()) {
+            layers.push(self.render_confirm(at, window, cx));
+        }
+        layers
+    }
+
+    fn render_naming(
+        &self,
+        rename: &Rename<Option<usize>>,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let check = ui::check_name(&self.saved, &rename.value(cx), rename.key);
+        let close = |this: &mut Self, cx: &mut Context<Self>| {
+            this.naming = None;
+            cx.notify();
+        };
+        let cancel: Rc<dyn Fn(&mut App)> = Rc::new(sheet::act(cx, close));
+        let ok = sheet::act(cx, |this: &mut Self, cx| this.finish_naming(cx));
+        let titled = if rename.key.is_some() {
+            Titled {
+                title: "組み合わせの名前を変える",
+                ok: "変える",
+                enabled: check == ui::Naming::Fine,
+            }
+        } else {
+            Titled {
+                title: "組み合わせの名前",
+                ok: "残す",
+                enabled: check == ui::Naming::Fine,
+            }
+        };
+        let note = (check == ui::Naming::Taken).then_some("同じ名前があります");
+        let card = sheet::rename_card_with(
+            titled,
+            &rename.input,
+            cancel.clone(),
+            ok,
+            &self.spots,
+            note,
+            window,
+            cx,
+        );
+        sheet::sheet("settings-naming", card, move |cx| cancel(cx), cx)
+    }
+
+    fn render_saved_menu(&self, at: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let close = |this: &mut Self, cx: &mut Context<Self>| {
+            this.saved_menu = None;
+            cx.notify();
+        };
+        let head = sheet::head(
+            self.saved[at].name.clone(),
+            "saved-menu-close",
+            sheet::act(cx, close),
+            &self.spots,
+            window,
+            cx,
+        );
+        let rename = ui::menu_item("名前を変える", "", false, true, window, cx)
+            .relative()
+            .child(self.spot("settings:saved-rename"))
+            .on_click(cx.listener(move |this, _, window, cx| {
+                this.start_naming(Some(at), window, cx);
+            }))
+            .into_any_element();
+        let erase = ui::menu_item("消す", "", false, true, window, cx)
+            .relative()
+            .child(self.spot("settings:saved-delete"))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.saved_menu = None;
+                this.confirm = Some(at);
+                cx.notify();
+            }))
+            .into_any_element();
+        let card = sheet::menu_card(head, vec![rename, erase], cx);
+        sheet::sheet("saved-menu", card, sheet::act(cx, close), cx)
+    }
+
+    /// 消す前の確かめ。「今の見た目は変わりません」を添える。
+    fn render_confirm(&self, at: usize, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let cancel = ui::outlined("saved-delete-cancel", window, cx)
+            .relative()
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.confirm = None;
+                cx.notify();
+            }))
+            .child(self.spot("settings:saved-delete-cancel"))
+            .child("やめる")
+            .into_any_element();
+        let erase = ui::danger("saved-delete-ok", window, cx)
+            .relative()
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if at < this.saved.len() {
+                    this.saved.remove(at);
+                    settings::store_saved(&this.saved);
+                }
+                this.confirm = None;
+                cx.notify();
+            }))
+            .child(self.spot("settings:saved-delete-ok"))
+            .child("消す")
+            .into_any_element();
+        ui::dialog(
+            "組み合わせを消しますか",
+            self.confirm_text(at),
+            None,
+            vec![cancel, erase],
+            cx,
+        )
+        .into_any_element()
+    }
+
+    fn confirm_text(&self, at: usize) -> String {
+        let name = self.saved.get(at).map_or("", |item| item.name.as_str());
+        format!("「{name}」を消しますか。今の見た目は変わりません。")
     }
 
     /// 試験のために、仮の項目を表の後ろに足す。
@@ -727,16 +1291,29 @@ impl SettingsWindow {
     }
 
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
-        // 変換している間の Esc は、変換を取りやめるだけ
-        if event.keystroke.key == "escape" && !self.input.read(cx).is_composing() {
-            // たたんでいる間の Esc は、元の窓に戻るだけ
-            if self.peek {
-                self.unfold(window, cx);
-            } else {
-                self.close(window, cx);
-            }
-            cx.stop_propagation();
+        if event.keystroke.key != "escape" {
+            return;
         }
+        // いちばん上の窓だけを閉じる。変換している間の Esc は、変換を取りやめるだけ
+        if self.confirm.is_some() {
+            self.confirm = None;
+        } else if let Some((rename, _)) = &self.naming {
+            if rename.composing(cx) {
+                return;
+            }
+            self.naming = None;
+        } else if self.saved_menu.is_some() {
+            self.saved_menu = None;
+        } else if self.input.read(cx).is_composing() {
+            return;
+        } else if self.peek {
+            // たたんでいる間の Esc は、元の窓に戻るだけ
+            self.unfold(window, cx);
+        } else {
+            self.close(window, cx);
+        }
+        cx.notify();
+        cx.stop_propagation();
     }
 
     // --- 項目の部品 ---
@@ -780,7 +1357,7 @@ impl SettingsWindow {
                 .w_full()
                 .py(px(14.))
                 .text_size(ui::SMALL)
-                .text_color(ui::palette(cx).muted)
+                .text_color(ui::window_palette(cx).muted)
                 .child(item.name)
                 .child(self.spot(format!("settings:item:{}", item.id)))
                 .into_any_element();
@@ -823,7 +1400,7 @@ impl SettingsWindow {
 
     /// 一段深い面の見出し。左に「戻る」、右に項目の名前。
     fn deeper_back(&self, with_label: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let colors = ui::palette(cx).clone();
+        let colors = ui::window_palette(cx).clone();
         ui::quiet("settings-back", window, cx)
             .on_click(cx.listener(|this, _, _, cx| {
                 this.deeper = None;
@@ -894,7 +1471,7 @@ impl SettingsWindow {
         window: &Window,
         cx: &App,
     ) -> AnyElement {
-        let muted = ui::palette(cx).muted;
+        let muted = ui::window_palette(cx).muted;
         if groups.is_empty() {
             return div()
                 .py(px(16.))
@@ -964,6 +1541,9 @@ impl SettingsWindow {
                 this.category = at;
                 this.deeper = None;
                 this.level = Level::Items;
+                if name == STORAGE {
+                    this.refresh_storage(cx);
+                }
                 cx.notify();
             }))
             .child(self.spot(format!("settings:cat:{name}")));
@@ -973,7 +1553,7 @@ impl SettingsWindow {
     }
 
     fn close_button(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
-        let colors = ui::palette(cx).clone();
+        let colors = ui::window_palette(cx).clone();
         ui::quiet("settings-close", window, cx)
             .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)))
             .child(self.spot("settings:close"))
@@ -1098,7 +1678,7 @@ impl SettingsWindow {
     }
 
     fn render_wide(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let colors = ui::palette(cx).clone();
+        let colors = ui::window_palette(cx).clone();
         let items = self.items();
         let categories = ui::categories(&items);
         let category = categories.get(self.category).copied().unwrap_or(WRITING);
@@ -1218,7 +1798,7 @@ impl SettingsWindow {
     }
 
     fn render_narrow(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let colors = ui::palette(cx).clone();
+        let colors = ui::window_palette(cx).clone();
         let items = self.items();
         let categories = ui::categories(&items);
         let category = categories.get(self.category).copied().unwrap_or(WRITING);
@@ -1330,7 +1910,77 @@ impl SettingsWindow {
 
     // --- 試験 ---
 
-    pub fn probe(&self, _cx: &App, set: &dyn Fn(&str, JsValue)) {
+    /// 部品ごとの見た目・組み合わせ・この端末の保存の、試験が読む状態。
+    fn probe_made(&self, cx: &App, set: &dyn Fn(&str, JsValue)) {
+        let put = |item: &Object, key: &str, value: JsValue| {
+            let _ = Reflect::set(item, &key.into(), &value);
+        };
+        set("settingsParts", parts::probe_parts(cx));
+        let kinds = js_sys::Array::new();
+        for part in Part::ALL {
+            kinds.push(&ui::skin(part, cx).kind.id().into());
+        }
+        set("partKinds", kinds.into());
+        let names = js_sys::Array::new();
+        for item in &self.saved {
+            names.push(&item.name.as_str().into());
+        }
+        set("settingsSaved", names.into());
+        let now = settings::get(cx);
+        let mark = self
+            .saved
+            .iter()
+            .position(|item| item.kind == now.look && item.tuning == now.tuning);
+        set(
+            "settingsSavedMark",
+            mark.map_or(JsValue::NULL, |at| (at as f64).into()),
+        );
+        set(
+            "settingsSavedFocus",
+            self.saved_focus
+                .get()
+                .map_or(JsValue::NULL, |at| (at as f64).into()),
+        );
+        let full = self.saved.len() >= ui::SAVED_MAX;
+        set("settingsSaveFull", full.into());
+        set(
+            "settingsSaveNote",
+            full.then_some("20個まで残せます。使わないものを消してください。")
+                .into(),
+        );
+        match self.naming.as_ref().filter(|_| self.open) {
+            Some((rename, _)) => {
+                let item = Object::new();
+                let check = ui::check_name(&self.saved, &rename.value(cx), rename.key);
+                put(&item, "value", rename.value(cx).into());
+                put(&item, "ok", (check == ui::Naming::Fine).into());
+                let note = (check == ui::Naming::Taken).then_some("同じ名前があります");
+                put(&item, "note", note.into());
+                set("settingsNaming", item.into());
+            }
+            None => set("settingsNaming", JsValue::NULL),
+        }
+        let confirm = self
+            .confirm
+            .filter(|at| self.open && *at < self.saved.len())
+            .map(|at| self.confirm_text(at));
+        set("settingsConfirm", confirm.into());
+        if self.open {
+            let item = Object::new();
+            put(&item, "usage", self.usage_text().into());
+            put(&item, "works", self.works_text().into());
+            put(&item, "kept", self.kept_text().into());
+            let note = self
+                .refused
+                .then_some("空きが足りないとき、ブラウザが消すことがあります。");
+            put(&item, "note", note.into());
+            set("settingsStorage", item.into());
+        } else {
+            set("settingsStorage", JsValue::NULL);
+        }
+    }
+
+    pub fn probe(&self, cx: &App, set: &dyn Fn(&str, JsValue)) {
         set("settingsOpen", self.open.into());
         set("settingsPeek", (self.open && self.peek).into());
         let items = self.items();
@@ -1366,6 +2016,7 @@ impl SettingsWindow {
         );
         set("settingsLicense", (self.open && self.license).into());
         set("settingsQuery", self.query.as_str().into());
+        self.probe_made(cx, set);
         let searching = !self.query.trim().is_empty();
         set(
             "settingsHits",
@@ -1441,9 +2092,19 @@ impl Render for SettingsWindow {
         // 窓が出ている間は、焦点を窓の中に置く（Esc を受けるため）
         let search = gpui::Focusable::focus_handle(self.input.read(cx), cx);
         self.search_focused.set(search.is_focused(window));
+        {
+            let mut handles = self.saved_handles.borrow_mut();
+            while handles.len() < self.saved.len() {
+                handles.push(cx.focus_handle());
+            }
+            self.saved_focus
+                .set(handles.iter().position(|handle| handle.is_focused(window)));
+        }
+        // 毎回の描画で下ろす。残すと、次に焦点が外れたときに窓へ戻せず、Esc で閉じられなくなる
+        let fresh_focus = self.fresh_focus.take();
         if std::mem::take(&mut self.focus_input) {
             window.focus(&search, cx);
-        } else if !self.focus.contains_focused(window, cx) {
+        } else if !self.focus.contains_focused(window, cx) && !fresh_focus {
             window.focus(&self.focus, cx);
         }
         // もう出ていない所を、試験が押さないようにする
@@ -1458,6 +2119,7 @@ impl Render for SettingsWindow {
         } else {
             self.render_wide(window, cx)
         };
+        let layers = self.render_layers(window, cx);
         div()
             .absolute()
             .top_0()
@@ -1466,6 +2128,7 @@ impl Render for SettingsWindow {
             .track_focus(&self.focus)
             .on_key_down(cx.listener(|this, event, window, cx| this.on_key(event, window, cx)))
             .child(body)
+            .children(layers)
             .into_any_element()
     }
 }

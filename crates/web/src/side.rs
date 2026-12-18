@@ -90,6 +90,8 @@ pub(crate) struct Toc {
     shown: Option<NodeId>,
     pub(crate) close: Rc<Cell<Bounds<Pixels>>>,
     pub(crate) shelf: Rc<Cell<Bounds<Pixels>>>,
+    /// スマホの面の上の「設定」
+    pub(crate) settings: Rc<Cell<Bounds<Pixels>>>,
     /// 作品の操作の「書き出す」
     pub(crate) export: Rc<Cell<Bounds<Pixels>>>,
     pub(crate) import: Rc<Cell<Bounds<Pixels>>>,
@@ -166,6 +168,7 @@ impl Toc {
             shown: None,
             close: Rc::default(),
             shelf: Rc::default(),
+            settings: Rc::default(),
             export: Rc::default(),
             import: Rc::default(),
             opener: Rc::default(),
@@ -1144,6 +1147,14 @@ impl Screen {
                         .child(measured(self.toc.shelf.clone()))
                         .child("本棚へ"),
                 )
+                .child(
+                    ui::quiet("side-settings", window, cx)
+                        .relative()
+                        .w(px(44.))
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(ScreenEvent::OpenSettings)))
+                        .child(measured(self.toc.settings.clone()))
+                        .child(Icon::Settings.shown(colors.text, 18., cx)),
+                )
                 .child(div().flex_1())
                 .child(
                     ui::button("side-close", window, cx)
@@ -1384,6 +1395,7 @@ impl Screen {
         for (key, cell) in [
             ("side:close", &self.toc.close),
             ("side:shelf", &self.toc.shelf),
+            ("side:settings", &self.toc.settings),
             ("side:export", &self.toc.export),
             ("side:import", &self.toc.import),
             ("bar:toc", &self.toc.opener),

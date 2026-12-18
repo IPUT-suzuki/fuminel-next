@@ -3,9 +3,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Div, FontWeight, InteractiveElement as _, ParentElement as _, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _,
-    px, relative,
+    AnyElement, App, Div, FontWeight, InteractiveElement as _, MouseButton, ParentElement as _,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled, Window, div,
+    prelude::FluentBuilder as _, px, relative,
 };
 use gpui_base::Button;
 
@@ -45,6 +45,66 @@ pub fn categories(items: &[Setting]) -> Vec<&'static str> {
         }
     }
     found
+}
+
+/// 「部品ごとの見た目」の窓の見本。窓の外の地の上に、小さなカードを載せる。
+pub fn window_sample(cx: &App) -> Div {
+    let skin = skin(Part::Dialog, cx);
+    let card = div()
+        .w(px(110.))
+        .h(px(34.))
+        .bg(skin.c.lift)
+        .text_color(skin.c.text)
+        .text_size(kit::small_size(&skin))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child("窓");
+    // 窓の地（`lift`）の上に窓の見本を置くと、枠や影が地と溶けて、字だけに見える。窓の外の地（`background`）の上に載せる
+    div()
+        .p(px(8.))
+        .bg(skin.c.background)
+        .child(card_style(card, &skin))
+}
+
+/// 設定の窓の中の色。窓の中は、全体の見た目や行の差し替えの色を混ぜず、「窓」の見た目の色だけで描く。
+/// 色が混ざると、地と字が別の見た目の色になり、読めない組ができる。
+pub fn window_palette(cx: &App) -> &Palette {
+    skin(Part::Dialog, cx).c
+}
+
+/// 窓の中で、字が地の上に載る組（名前と字の色と地の色）。どれも比が4.5以上になる。試験が全部の見た目・色で見る。
+/// 選んだ分類（`tint`）の上に出る字は、分類の名前だけ。薄い字の「›」は、選んだ印の無いスマホの一覧にだけ出る。
+pub fn window_pairs(look: &crate::look::Look) -> Vec<(&'static str, gpui::Hsla, gpui::Hsla)> {
+    let c = look.skin(Part::Dialog).c;
+    vec![
+        ("text on lift", c.text, c.lift),
+        // 見た目の札の名前と、選んだ札の枠（どちらも窓の地の上）
+        ("look tile label on lift", c.text, c.lift),
+        ("muted on lift", c.muted, c.lift),
+        ("text on base", c.text, c.base),
+        ("muted on base", c.muted, c.base),
+        ("text on background", c.text, c.background),
+        ("muted on background", c.muted, c.background),
+        ("text on tint", c.text, c.tint),
+        ("on_accent on accent", c.on_accent, c.accent),
+    ]
+}
+
+/// 「この端末の保存」の使っている量の字。1MB（1,000,000バイト）未満は「1MB未満」、1,000MB 未満は小数1桁の「12.3MB」、
+/// それ以上は小数1桁の「1.2GB」。丸めて 1,000.0MB になるときは「1.0GB」にする。
+pub fn used_text(bytes: u64) -> String {
+    const MB: u64 = 1_000_000;
+    if bytes < MB {
+        return "1MB未満".to_owned();
+    }
+    // 小数1桁に丸めた十分の一MB。丸めて 1,000.0MB になるなら GB にする
+    let tenths = (bytes + MB / 20) / (MB / 10);
+    if tenths < 10_000 {
+        return format!("{}.{}MB", tenths / 10, tenths % 10);
+    }
+    let tenths = (bytes + 50 * MB) / (100 * MB);
+    format!("{}.{}GB", tenths / 10, tenths % 10)
 }
 
 /// 比べる前にそろえる。全角の英数字と記号を半角に、英字を小文字に、カタカナをひらがなにする。
@@ -165,7 +225,7 @@ pub fn category_row(
     cx: &App,
 ) -> Button {
     let skin = skin(Part::Row, cx);
-    let c = skin.c;
+    let c = window_palette(cx);
     let accent = c.accent;
     Button::new(id)
         .relative()
@@ -197,8 +257,19 @@ pub fn item_row(
     below: bool,
     cx: &App,
 ) -> Div {
+    item_row_in(name, about, control, below, window_palette(cx), cx)
+}
+
+/// 項目の行を、与えた色で描く。窓の中は `item_row`（窓の色）。部品の見本は、行の見た目の色で描く。
+pub fn item_row_in(
+    name: &'static str,
+    about: &'static str,
+    control: AnyElement,
+    below: bool,
+    c: &Palette,
+    cx: &App,
+) -> Div {
     let skin = skin(Part::Row, cx);
-    let c = skin.c;
     let text = div()
         .flex_1()
         .min_w_0()
@@ -234,8 +305,8 @@ pub fn look_tiles(
     window: &Window,
     cx: &App,
 ) -> Stateful<Div> {
-    let skin = skin(Part::Row, cx);
-    let c = skin.c;
+    // 窓の中に出るので、窓の色で描く（行の差し替えの色を混ぜない）
+    let c = window_palette(cx);
     let dark = c.dark;
     let accent = c.accent;
     let on_pick = Rc::new(on_pick);
@@ -267,6 +338,9 @@ pub fn look_tiles(
             Kind::Dot => shape.bg(own.key).border_2().border_color(own.text),
         };
         Button::new(SharedString::from(format!("look-tile-{}", kind.id())))
+            // 押しても焦点を移さない。見た目を替えたあとも、焦点は押す前の部品（探す欄など）に残り、続けてキーで操作できる（#346）。
+            // 焦点を受ける部品のままにして、Tab で着き、Enter・Space で選べる
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .relative()
             .flex_col()
             .flex_none()
@@ -401,6 +475,98 @@ mod tests {
         assert!(search(&ITEMS, "").is_empty());
         assert!(search(&ITEMS, " 　 ").is_empty());
         assert!(search(&ITEMS, "ありません").is_empty());
+    }
+
+    #[test]
+    fn used_bytes_are_written_in_mb_and_gb() {
+        assert_eq!(used_text(0), "1MB未満");
+        assert_eq!(used_text(999_999), "1MB未満");
+        assert_eq!(used_text(1_000_000), "1.0MB");
+        assert_eq!(used_text(12_345_678), "12.3MB");
+        assert_eq!(used_text(999_940_000), "999.9MB");
+        assert_eq!(used_text(999_960_000), "1.0GB");
+        assert_eq!(used_text(1_000_000_000), "1.0GB");
+        assert_eq!(used_text(1_234_000_000), "1.2GB");
+    }
+
+    /// 項目60個・分類12個でも、分類は表の順に重ならず、検索は1つだけを見つける。
+    #[test]
+    fn sixty_items_in_twelve_categories_keep_working() {
+        let names: Vec<&'static str> = (0..60)
+            .map(|n| &*Box::leak(format!("仮の項目 {n}").into_boxed_str()))
+            .collect();
+        let groups: Vec<&'static str> = (0..12)
+            .map(|n| &*Box::leak(format!("仮の分類 {n}").into_boxed_str()))
+            .collect();
+        let items: Vec<Setting> = names
+            .iter()
+            .enumerate()
+            .map(|(n, name)| {
+                let id: &'static str = Box::leak(format!("fake{n}").into_boxed_str());
+                item(id, groups[n % 12], name, "", &[])
+            })
+            .collect();
+        assert_eq!(categories(&items), groups);
+        let hits = search(&items, "仮の項目 59");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].items, [59]);
+        assert_eq!(search(&items, "仮の分類 11")[0].items.len(), 5);
+        assert_eq!(
+            search(&items, "仮の項目")
+                .iter()
+                .map(|g| g.items.len())
+                .sum::<usize>(),
+            60
+        );
+    }
+
+    /// 設定の窓の字は、見た目・窓と行の差し替え・明るさ・色のどの組でも、使う地の上で読める（比が4.5以上）。
+    /// 窓の中は「窓」の見た目の色だけで描くので、窓と一覧の行を別の見た目に差し替えた組も見る。
+    #[test]
+    fn the_window_text_is_readable_in_every_look_and_color() {
+        use crate::{
+            color::contrast,
+            look::{ACCENTS, Part, Tuning, apply},
+        };
+        let mut worst = (f32::MAX, String::new());
+        for kind in Kind::ALL {
+            for dialog in std::iter::once(None).chain(Kind::ALL.map(Some)) {
+                for row in std::iter::once(None).chain(Kind::ALL.map(Some)) {
+                    for dark in [false, true] {
+                        for accent in std::iter::once(None).chain(ACCENTS.map(|(c, _)| Some(c))) {
+                            let mut tuning = Tuning {
+                                accent,
+                                ..Tuning::default()
+                            };
+                            tuning.parts[Part::Dialog.index()] = dialog;
+                            tuning.parts[Part::Row.index()] = row;
+                            for (name, front, ground) in window_pairs(&apply(kind, &tuning, dark)) {
+                                let ratio = contrast(front, ground);
+                                if ratio < worst.0 {
+                                    worst = (
+                                        ratio,
+                                        format!(
+                                            "{} 窓={} 行={} {} {:?} {name}",
+                                            kind.name(),
+                                            dialog.map_or("そのまま", Kind::name),
+                                            row.map_or("そのまま", Kind::name),
+                                            if dark { "暗い" } else { "明るい" },
+                                            accent.map(|c| format!("{c:06x}"))
+                                        ),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            worst.0 >= 4.5,
+            "読めない組がある。いちばん低い：{:.2} {}",
+            worst.0,
+            worst.1
+        );
     }
 
     #[test]

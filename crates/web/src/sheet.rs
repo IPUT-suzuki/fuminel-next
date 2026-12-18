@@ -273,8 +273,46 @@ pub fn rename_card_note(
     window: &Window,
     cx: &App,
 ) -> Div {
+    rename_card_with(
+        Titled {
+            title: "題名を変える",
+            ok: "変える",
+            enabled: true,
+        },
+        input,
+        cancel,
+        ok,
+        spots,
+        note,
+        window,
+        cx,
+    )
+}
+
+/// 名前を付ける窓の、見出し・決めるボタンの字・決められるか。
+#[derive(Clone, Copy)]
+pub struct Titled {
+    pub title: &'static str,
+    /// 決めるボタンの字
+    pub ok: &'static str,
+    /// 決められなければ、決めるボタンを押せなくする
+    pub enabled: bool,
+}
+
+/// 見出しと決めるボタンを選べる [`rename_card_note`]。見出しは `Titled::title`。
+#[allow(clippy::too_many_arguments)]
+pub fn rename_card_with(
+    titled: Titled,
+    input: &Entity<InputState>,
+    cancel: Rc<dyn Fn(&mut App)>,
+    ok: impl Fn(&mut App) + 'static,
+    spots: &Spots,
+    note: Option<&'static str>,
+    window: &Window,
+    cx: &App,
+) -> Div {
     let head = head(
-        "題名を変える",
+        titled.title,
         "rename-close",
         {
             let cancel = cancel.clone();
@@ -290,9 +328,10 @@ pub fn rename_card_note(
         .child(spot(spots, "rename:cancel"))
         .child("やめる");
     let ok_button = ui::filled("rename-ok", window, cx)
+        .disabled(!titled.enabled)
         .on_click(move |_, _, cx| ok(cx))
         .child(spot(spots, "rename:ok"))
-        .child("変える");
+        .child(titled.ok);
     ui::menu(cx)
         .w(px(400.))
         .max_w(relative(1.))
@@ -347,7 +386,30 @@ pub fn more_button(
     color: gpui::Hsla,
     cx: &App,
 ) -> AnyElement {
-    let colors = ui::palette(cx).clone();
+    more_button_in(
+        id,
+        key,
+        press,
+        spots,
+        narrow,
+        color,
+        ui::palette(cx).hover,
+        cx,
+    )
+}
+
+/// `more_button`。押したときの下地の色を指定する（窓の中は、窓の色に合わせる）。
+#[allow(clippy::too_many_arguments)]
+pub fn more_button_in(
+    id: SharedString,
+    key: String,
+    press: impl Fn(&mut App) + 'static,
+    spots: &Spots,
+    narrow: bool,
+    color: gpui::Hsla,
+    hover: gpui::Hsla,
+    cx: &App,
+) -> AnyElement {
     let square = ui::book_kind(cx) == ui::Kind::Dot;
     div()
         .id(id)
@@ -362,7 +424,7 @@ pub fn more_button(
         // 下の行・背に重ねるので、押しを渡さない
         .block_mouse_except_scroll()
         .cursor_pointer()
-        .hover(move |style| style.bg(colors.hover))
+        .hover(move |style| style.bg(hover))
         .on_click(move |_, _, cx| press(cx))
         .child(ui::more_dots(color, square))
         .child(spot(spots, key))

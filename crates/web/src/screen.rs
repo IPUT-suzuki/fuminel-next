@@ -529,6 +529,19 @@ impl Screen {
         }));
     }
 
+    /// 本文の焦点。
+    pub(crate) fn editor_focus(&self, cx: &App) -> gpui::FocusHandle {
+        gpui::Focusable::focus_handle(self.editor.read(cx), cx)
+    }
+
+    /// 設定の窓を閉じたあと、本文に焦点を戻す。スマホで目次の面が開いているときは、面のままにする。
+    pub(crate) fn focus_after_settings(&self, window: &mut Window, cx: &mut App) {
+        if self.side.is_some() && ui::is_narrow(window) {
+            return;
+        }
+        self.focus_editor(window, cx);
+    }
+
     pub(crate) fn focus_editor(&self, window: &mut Window, cx: &mut App) {
         let focus = gpui::Focusable::focus_handle(self.editor.read(cx), cx);
         window.focus(&focus, cx);

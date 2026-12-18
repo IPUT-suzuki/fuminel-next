@@ -28,6 +28,15 @@ use crate::{
     shelf_view::{ShelfEvent, ShelfView},
 };
 
+thread_local! {
+    /// 窓を描いた回数（試験用）。何もしていないとき、増えない
+    static DRAWS: Cell<u32> = const { Cell::new(0) };
+    /// 最後に描いたとき、焦点のあった部品の名前（試験用）
+    static HELD: Cell<Option<&'static str>> = const { Cell::new(None) };
+    /// 焦点のあった絵のあとに、焦点がどこにも無い絵を描いた回数（試験用）。焦点が外れたことを表す
+    static LOST: Cell<u32> = const { Cell::new(0) };
+}
+
 enum Place {
     Shelf {
         view: Entity<ShelfView>,
@@ -387,8 +396,13 @@ impl Desk {
 
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let in_work = matches!(self.place, Place::Work { .. });
+        let works = self
+            .library
+            .session()
+            .map(|session| session.read(|shelf| shelf.rows().len()));
         self.settings.update(cx, |settings, cx| {
             settings.set_in_work(in_work);
+            settings.set_works(works);
             settings.open(window, cx)
         });
     }
@@ -404,7 +418,7 @@ impl Desk {
         match event {
             SettingsEvent::Closed => {
                 if let Place::Work { screen, .. } = &self.place {
-                    screen.update(cx, |screen, cx| screen.focus_editor(window, cx));
+                    screen.update(cx, |screen, cx| screen.focus_after_settings(window, cx));
                 }
                 cx.notify();
             }
@@ -509,6 +523,9 @@ impl Desk {
             }
         }
         set("pending", self.travel.is_pending().into());
+        set("draws", f64::from(DRAWS.get()).into());
+        set("focus", HELD.get().into());
+        set("focusLost", f64::from(LOST.get()).into());
         let item = self.rail_item.get();
         if item.size.width > px(0.) {
             set("railX", f32::from(item.center().x).into());
@@ -669,11 +686,41 @@ impl Render for Desk {
             }
         };
         let rail = wide.then(|| self.render_rail(window, cx));
+        // 試験用：設定の窓が開いている間だけ、描くたびに数え、そのとき焦点のある部品の名前を控える。
+        // 閉じている間は、毎コマの計測も、焦点の持ち主の一覧を作ることもしない
+        let measure = self.settings.read(cx).is_open().then(|| {
+            let mut holders = self.settings.read(cx).focus_holders(cx);
+            if let Place::Work { screen, .. } = &self.place {
+                holders.push(("editor", screen.read(cx).editor_focus(cx)));
+            }
+            canvas(
+                |_, _, _| (),
+                move |_, (), window, cx| {
+                    DRAWS.set(DRAWS.get().wrapping_add(1));
+                    let held = holders
+                        .iter()
+                        .find(|(_, handle)| handle.contains_focused(window, cx))
+                        .map(|(name, _)| *name);
+                    // どれでもない焦点は「other」、焦点が無ければ空
+                    let held = held.or_else(|| window.focused(cx).map(|_| "other"));
+                    if held.is_none() && HELD.get().is_some() {
+                        LOST.set(LOST.get().wrapping_add(1));
+                    }
+                    HELD.set(held);
+                },
+            )
+            .absolute()
+            .size_0()
+        });
+        if measure.is_none() {
+            HELD.set(None);
+        }
         div()
             .relative()
             .size_full()
             .bg(colors.background)
             .flex()
+            .children(measure)
             .font_weight(FontWeight::NORMAL)
             // 場所を替える前から続く連打の押しは、新しい画面に届けない。本棚の行を連打して作品を開くと、残りの押しが
             // 本文の単語・段落を選び、次に打った字がそれを置き換えてしまう（#319）。根元の capture で止めると、
