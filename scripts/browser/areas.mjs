@@ -96,7 +96,8 @@ export const TESTS = [
  * その試験ファイルの試験が入る領域（`TESTS` から数える）。どれにも合わないファイルは、全部の領域を回す。
  */
 export const SOURCES = [
-  { path: /^crates\/web\/check\/(export|finger-tools|fling|fonts|graphics|looks|misuse|places|record|rescue|settings|shelf|toc|version)\.mjs$/, areas: 'tests' },
+  // 画面の試験のファイルは、`TESTS` に載っていればその試験の領域。名前を1行に並べると、試験を足す PR どうしで毎回ぶつかる
+  { path: { test: (file) => file.startsWith(WEB) && !/\/(check|random)\.mjs$/.test(file) && TESTS.some((test) => test.file === file) }, areas: 'tests' },
   // 試験の道具・組み立て・でたらめな操作・check.mjs（領域が混ざる）は、決められない
   { path: /^crates\/web\/check\//, areas: null },
   { path: /^crates\/platform-web\/check\//, areas: ['保存'] },
