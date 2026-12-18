@@ -10,7 +10,7 @@ use std::{
     sync::Arc,
 };
 
-use app::{Counts, Seat, TocLine, fill, longest, toc_lines, tree_rows};
+use app::{Add, Counts, Seat, TocLine, fill, longest, toc_lines, tree_rows};
 use editor_view::Viewpoint;
 use gpui::{
     AnyElement, App, Bounds, Context, InteractiveElement as _, IntoElement, MouseButton,
@@ -20,7 +20,7 @@ use gpui::{
 };
 use js_sys::{Array, Object, Reflect};
 use model::{Node, NodeId, State};
-use ui::{Entry, Rows};
+use ui::{Entry, Icon, Rows};
 use wasm_bindgen::JsValue;
 
 use crate::screen::{Screen, ScreenEvent, with_commas};
@@ -52,6 +52,8 @@ pub(crate) struct Toc {
     pub(crate) import: Rc<Cell<Bounds<Pixels>>>,
     /// 狭い画面の、上の帯の「目次」
     pub(crate) opener: Rc<Cell<Bounds<Pixels>>>,
+    /// 下の「＋話」「＋場面」「＋章」
+    pub(crate) adders: [Rc<Cell<Bounds<Pixels>>>; 3],
 }
 
 impl Toc {
@@ -69,6 +71,7 @@ impl Toc {
             export: Rc::default(),
             import: Rc::default(),
             opener: Rc::default(),
+            adders: Default::default(),
         }
     }
 
@@ -217,6 +220,11 @@ impl Screen {
 
     /// `scene` の執筆に移る。
     pub(crate) fn go(&mut self, scene: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        self.go_with(scene, true, window, cx);
+    }
+
+    /// `scene` の執筆に移る。`close` が偽なら、狭い画面でも面を開けたままにする。
+    fn go_with(&mut self, scene: NodeId, close: bool, window: &mut Window, cx: &mut Context<Self>) {
         let narrow = ui::is_narrow(window);
         if self.book.scene_node() != Some(scene) {
             // 変換の途中の文字は、今の場面に入れる
@@ -230,14 +238,62 @@ impl Screen {
                 editor.open_at_viewpoint(seat.as_ref(), window, cx)
             });
         }
-        if narrow {
+        if narrow && close {
             // 面が閉じたあとの、連打の続きの押しは本文に届けない（#319）
             self.carry.moved();
             self.side = None;
-        } else {
+        } else if !narrow {
             self.focus_editor(window, cx);
         }
         cx.notify();
+    }
+
+    /// 「＋話」「＋場面」「＋章」。今の場面の近くに足して、足した場面を開く。
+    pub(crate) fn add_place(&mut self, add: Add, window: &mut Window, cx: &mut Context<Self>) {
+        // 変換の途中の文字は、今の場面に入れる
+        self.editor
+            .update(cx, |editor, cx| editor.take_in(window, cx));
+        let Some(scene) = self.book.add(add) else {
+            return self.toast("足せませんでした。もう一度お試しください。", cx);
+        };
+        self.refresh_toc();
+        // スマホでは面を開いたままにする。続けて足す・題名を変えるため
+        self.go_with(scene, false, window, cx);
+        self.toast(
+            match add {
+                Add::Episode => "話を足しました",
+                Add::Scene => "場面を足しました",
+                Add::Chapter => "章を足しました",
+            },
+            cx,
+        );
+    }
+
+    fn render_adders(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let ids = ["toc-add-episode", "toc-add-scene", "toc-add-chapter"];
+        let all = [
+            (Add::Episode, "話"),
+            (Add::Scene, "場面"),
+            (Add::Chapter, "章"),
+        ];
+        let buttons = all.into_iter().enumerate().map(|(at, (add, name))| {
+            ui::button(ids[at], window, cx)
+                .relative()
+                .px(px(8.))
+                .on_click(
+                    cx.listener(move |screen, _, window, cx| screen.add_place(add, window, cx)),
+                )
+                .child(measured(self.toc.adders[at].clone()))
+                .child(Icon::Plus.shown(ui::ink(false, cx), 16., cx))
+                .child(name)
+        });
+        div()
+            .flex_none()
+            .flex()
+            .gap(px(4.))
+            .p(px(8.))
+            .children(buttons)
+            .into_any_element()
     }
 
     // --- 描く ---
@@ -317,6 +373,7 @@ impl Screen {
             .px(px(6.))
             .child(forget)
             .child(list);
+        let adders = self.render_adders(window, cx);
         let panel = div()
             .id("toc-panel")
             .flex()
@@ -356,6 +413,7 @@ impl Screen {
                 .child(top)
                 .child(heading)
                 .child(body)
+                .child(adders)
                 .into_any_element()
         } else {
             panel
@@ -367,6 +425,7 @@ impl Screen {
                 .border_color(colors.line)
                 .child(heading)
                 .child(body)
+                .child(adders)
                 .into_any_element()
         })
     }
@@ -506,6 +565,9 @@ impl Screen {
             ("side:export", &self.toc.export),
             ("side:import", &self.toc.import),
             ("bar:toc", &self.toc.opener),
+            ("toc:add-episode", &self.toc.adders[0]),
+            ("toc:add-scene", &self.toc.adders[1]),
+            ("toc:add-chapter", &self.toc.adders[2]),
         ] {
             let bounds = cell.get();
             // 面の中のボタンは、面を閉じたら出さない（前の場所が残らないように）
