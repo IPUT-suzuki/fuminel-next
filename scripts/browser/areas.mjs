@@ -14,7 +14,7 @@ import { readdirSync, readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 
 /** 領域。試験は、いくつかの領域に入ってよい。 */
-export const AREAS = ['入力', '送り', '組版', '保存', '本棚', '見た目', '配信', 'フォント', '記録']
+export const AREAS = ['入力', '送り', '組版', '保存', '本棚', '見た目', '配信', 'フォント', '記録', '設定']
 
 /** Safari・iPhone・iPad のシミュレーター・Android のエミュレーターが、dev への PR で回す領域（#239 のオーナーの決定）。 */
 export const PR_OTHER_ENVS = ['入力', '保存', '組版']
@@ -47,6 +47,7 @@ export const TESTS = [
   // ---- crates/web/check/ のファイル単位
   { file: `${WEB}shelf.mjs`, areas: ['本棚'] },
   { file: `${WEB}shelf-trash.mjs`, areas: ['本棚'] },
+  { file: `${WEB}settings.mjs`, areas: ['設定'] },
   { file: `${WEB}places.mjs`, name: /保存|読むだけ|タブ/, areas: ['本棚', '保存'] },
   { file: `${WEB}places.mjs`, areas: ['本棚'] },
   { file: `${WEB}looks.mjs`, areas: ['見た目'] },
@@ -92,7 +93,7 @@ export const TESTS = [
  * その試験ファイルの試験が入る領域（`TESTS` から数える）。どれにも合わないファイルは、全部の領域を回す。
  */
 export const SOURCES = [
-  { path: /^crates\/web\/check\/(finger-tools|fling|fonts|looks|misuse|places|record|rescue|shelf|version)\.mjs$/, areas: 'tests' },
+  { path: /^crates\/web\/check\/(finger-tools|fling|fonts|looks|misuse|places|record|rescue|settings|shelf|version)\.mjs$/, areas: 'tests' },
   // 試験の道具・組み立て・でたらめな操作・check.mjs（領域が混ざる）は、決められない
   { path: /^crates\/web\/check\//, areas: null },
   { path: /^crates\/platform-web\/check\//, areas: ['保存'] },
@@ -102,7 +103,9 @@ export const SOURCES = [
   { path: /^assets\/fonts\//, areas: ['フォント', '組版'] },
   { path: /^deploy\//, areas: ['配信', 'フォント'] },
   { path: /^crates\/web\/src\/(shelf_view|shelf_ops|address)\.rs$/, areas: ['本棚'] },
-  { path: /^crates\/web\/src\/(looks|settings)\.rs$/, areas: ['見た目'] },
+  { path: /^crates\/web\/src\/(settings|settings_window)\.rs$/, areas: ['設定', '見た目'] },
+  { path: /^crates\/web\/src\/looks\.rs$/, areas: ['見た目'] },
+  { path: /^crates\/ui\/src\/settings\.rs$/, areas: ['設定'] },
   { path: /^crates\/web\/src\/rescue\.rs$/, areas: ['保存'] },
   { path: /^crates\/web\/www\/(record|times|viewport)\.js$/, areas: ['記録'] },
   { path: /^crates\/web\/www\/rescue\.js$/, areas: ['保存'] },

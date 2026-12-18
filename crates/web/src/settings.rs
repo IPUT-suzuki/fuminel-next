@@ -1,6 +1,7 @@
 //! 端末に残す設定。読めない・書けないブラウザでは、毎回はじめの値で始める。
 
 use editor_view::Style;
+use gpui::App;
 use ui::{Kind, Tuning};
 use web_sys::{HtmlElement, Storage};
 
@@ -110,4 +111,28 @@ impl Settings {
             font_size: self.size.into(),
         }
     }
+}
+
+impl gpui::Global for Settings {}
+
+/// 今の設定。`Desk::new` が置く。
+pub fn get(cx: &App) -> Settings {
+    *cx.global::<Settings>()
+}
+
+/// 設定を変える。変えるのは、窓も「表示」のメニューも、ここだけ。端末に残し、見た目・明るさ・調整が替わったら、
+/// 部品の見た目と、使う書体も替える。
+pub fn change(cx: &mut App, change: impl FnOnce(&mut Settings)) {
+    let mut settings = get(cx);
+    change(&mut settings);
+    settings.save();
+    let now = ui::look(cx);
+    if ui::palette(cx).dark != settings.dark
+        || now.kind != settings.look
+        || now.tuning != settings.tuning
+    {
+        ui::set_look(settings.look, settings.tuning, settings.dark, cx);
+        crate::looks::load_used(cx);
+    }
+    cx.set_global(settings);
 }
