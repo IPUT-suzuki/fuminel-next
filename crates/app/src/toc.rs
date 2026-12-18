@@ -50,6 +50,16 @@ impl TocLine {
         }
     }
 
+    /// 題名を変える相手の節と、今の題名（空なら空）。「章に入っていない話」の見出しは変えられない。
+    pub fn rename_target(&self) -> Option<(NodeId, &str)> {
+        match self {
+            Self::Chapter { node, title, .. }
+            | Self::Episode { node, title, .. }
+            | Self::Scene { node, title, .. } => Some((*node, title)),
+            Self::Outside => None,
+        }
+    }
+
     /// 行に出す名前。名前が空のときは「無題の章」「無題の話」、話の中の番号のある場面は「場面 2」、
     /// 番号の無い場面は「無題の場面」。
     pub fn label(&self) -> String {

@@ -66,6 +66,8 @@ pub enum ScreenEvent {
     OpenSettings,
     /// 目次の上の「書き出す」が押された
     OpenExport,
+    /// 目次の上の「読み込む」が押された
+    OpenImport,
     /// 閉じる流れ（[`Screen::leave`]）が済んだ。書いたものは、全部端末に残っている
     Left,
     /// 閉じる流れをやめて、作品に残る。保存できなかったときなど
@@ -132,7 +134,7 @@ pub struct Screen {
     saved: bool,
     settling: Option<Task<()>>,
     returning: Option<Task<()>>,
-    toast: Option<(SharedString, Task<()>)>,
+    pub(crate) toast: Option<(SharedString, Task<()>)>,
     rescue: Rescue,
     /// 保存できていない文を捨ててよいと決めた
     leaving: bool,
@@ -1002,7 +1004,7 @@ impl Screen {
                                     cx.notify();
                                 });
                             })
-                            .child(crate::shelf_ops::measured(more_spot.clone()))
+                            .child(crate::sheet::measured(more_spot.clone()))
                             .child("ほかの設定 ›")
                     })
             })
@@ -1346,6 +1348,7 @@ impl Render for Screen {
                         .child(ui::toast(text, cx)),
                 )
             })
+            .children(self.render_row_sheets(window, cx))
             .children(self.render_dialog(window, cx));
         div().size_full().bg(colors.background).child(screen)
     }

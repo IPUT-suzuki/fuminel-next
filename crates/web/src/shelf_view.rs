@@ -21,7 +21,8 @@ use crate::{
     book::Library,
     messages,
     settings::{self, ShelfForm},
-    shelf_ops::{Ops, Spots, more_button},
+    sheet::Spots,
+    shelf_ops::{Ops, more_button},
 };
 
 /// 根元（`Desk`）への知らせ。
@@ -31,6 +32,8 @@ pub enum ShelfEvent {
     Open(String),
     /// 新しい作品を書き始める
     New,
+    /// テキストを読み込んで、新しい作品にする
+    Import,
     /// 設定の窓を開く
     OpenSettings,
     /// この名前の作品の、書き出しの窓を開く
@@ -608,6 +611,11 @@ impl ShelfView {
                 .child(Icon::Plus.shown(ink, 16., cx))
                 .child("新しい作品")
         };
+        let import = ui::button("import-open", window, cx)
+            .relative()
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(ShelfEvent::Import)))
+            .child(self.ops.spot("import-open"))
+            .child("読み込む");
         let tools = (many && !narrow).then(|| self.render_tools(window, cx));
         let display =
             (usable && has_works && !narrow).then(|| self.render_display_button(window, cx));
@@ -660,7 +668,7 @@ impl ShelfView {
             .children(display)
             .children(trash)
             .children(settings)
-            .when(usable && has_works, |this| this.child(new))
+            .when(usable && has_works, |this| this.child(import).child(new))
             .into_any_element()
     }
 
@@ -990,6 +998,11 @@ impl ShelfView {
             .on_click(cx.listener(|_, _, _, cx| cx.emit(ShelfEvent::New)))
             .child(measured(self.new_button.clone()))
             .child("書き始める");
+        let import = ui::outlined("import-open", window, cx)
+            .relative()
+            .on_click(cx.listener(|_, _, _, cx| cx.emit(ShelfEvent::Import)))
+            .child(self.ops.spot("import-open"))
+            .child("テキストを読み込む");
         div()
             .size_full()
             .flex()
@@ -1012,7 +1025,15 @@ impl ShelfView {
                     .text_size(px(15.))
                     .child("題名はあとで決められます。すぐに1行目から書けます。"),
             )
-            .child(start)
+            .child(
+                div()
+                    .flex()
+                    .flex_wrap()
+                    .justify_center()
+                    .gap(px(8.))
+                    .child(start)
+                    .child(import),
+            )
             .into_any_element()
     }
 

@@ -264,6 +264,19 @@ impl Book {
         made.scene
     }
 
+    /// 章・話・場面の題名を変える。書けなければ偽。
+    #[must_use]
+    pub fn set_node_title(&self, node: NodeId, title: &str) -> bool {
+        let Ok(session) = &self.0.session else {
+            return false;
+        };
+        let set = session
+            .update(|work, now| work.set_title(node, title, now))
+            .is_ok();
+        self.0.written.set(self.0.written.get() || set);
+        set
+    }
+
     /// 作品の今の状態を読む。開けていなければ `None`。
     pub fn with_state<R>(&self, read: impl FnOnce(&State) -> R) -> Option<R> {
         let session = self.0.session.as_ref().ok()?;
@@ -288,6 +301,24 @@ impl Book {
         let set = session.update(|work, now| work.push(op, now)).is_ok();
         self.0.written.set(self.0.written.get() || set);
         set
+    }
+
+    /// 読み込みのために、作品の最後に話と空の場面を作る。話の節と、場面の本文を返す。書けなければ `None`。
+    pub fn begin_episode(&self, title: &str, scenes: usize) -> Option<(NodeId, Vec<Home>)> {
+        let session = self.0.session.as_ref().ok()?;
+        let made = session.update(|work, now| work.begin_episode(None, title, scenes, now));
+        self.0.written.set(self.0.written.get() || made.is_ok());
+        made.ok()
+    }
+
+    /// 読み込みのために、場面の終わりに段落をまとめて足す。書けなければ偽。
+    pub fn append_paragraphs(&self, home: Home, paragraphs: Vec<model::Content>) -> bool {
+        let Ok(session) = &self.0.session else {
+            return false;
+        };
+        session
+            .update(|work, now| work.append_paragraphs(home, paragraphs, now))
+            .is_ok()
     }
 
     /// 利用者が書いたことがあるか。はじめの場面を作っただけなら偽。
