@@ -43,7 +43,7 @@ pub use fontset::{
     Role, is_loaded, number_font, register as register_font, set_body_font, title_bytes, title_font,
 };
 pub use glide::{Glide, Mark};
-pub use grid::{GRID_MIN, Grid, grid, lead_height, visible_covers};
+pub use grid::{Density, GRID_MIN, Grid, ShelfInfo, grid, lead_height, visible_covers};
 pub use icon::Icon;
 pub use look::{Corner, Kind, Look, Motion, Part, Size, Skin, Tuning, apply, look, skin};
 pub use motion::{Pace, Tween, ease_out, eased, lerp, reduced_motion, starts};
