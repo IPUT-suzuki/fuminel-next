@@ -21,7 +21,8 @@ use crate::{
     book::Library,
     messages,
     settings::{self, ShelfForm},
-    shelf_ops::{Ops, Spots, more_button},
+    sheet::Spots,
+    shelf_ops::{Ops, more_button},
 };
 
 /// 根元（`Desk`）への知らせ。

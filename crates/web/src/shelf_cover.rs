@@ -13,7 +13,8 @@ use gpui::{
 use ui::Marks;
 
 use crate::{
-    shelf_ops::{Spots, more_button},
+    sheet::Spots,
+    shelf_ops::more_button,
     shelf_view::{Plan, ShelfEvent, ShelfView, day_label},
 };
 

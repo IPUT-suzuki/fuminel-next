@@ -134,7 +134,7 @@ pub struct Screen {
     saved: bool,
     settling: Option<Task<()>>,
     returning: Option<Task<()>>,
-    toast: Option<(SharedString, Task<()>)>,
+    pub(crate) toast: Option<(SharedString, Task<()>)>,
     rescue: Rescue,
     /// 保存できていない文を捨ててよいと決めた
     leaving: bool,
@@ -1004,7 +1004,7 @@ impl Screen {
                                     cx.notify();
                                 });
                             })
-                            .child(crate::shelf_ops::measured(more_spot.clone()))
+                            .child(crate::sheet::measured(more_spot.clone()))
                             .child("ほかの設定 ›")
                     })
             })
@@ -1348,6 +1348,7 @@ impl Render for Screen {
                         .child(ui::toast(text, cx)),
                 )
             })
+            .children(self.render_row_sheets(window, cx))
             .children(self.render_dialog(window, cx));
         div().size_full().bg(colors.background).child(screen)
     }

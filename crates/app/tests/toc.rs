@@ -553,3 +553,18 @@ fn a_scene_added_after_a_trashed_neighbour_stays_before_it_when_restored() {
     let index = |node| order.iter().position(|n| *n == node).unwrap();
     assert!(index(first) < index(made.node) && index(made.node) < index(second));
 }
+
+#[test]
+fn rename_target_is_the_node_and_its_own_title() {
+    let mut work = fresh();
+    let chapter = make(&mut work, Kind::Chapter, None, None, "序章");
+    let episode = make(&mut work, Kind::Episode, Some(chapter.node), None, "");
+    make(&mut work, Kind::Scene, Some(episode.node), None, "朝");
+    make(&mut work, Kind::Scene, Some(episode.node), None, "夕");
+    let found = lines(&work);
+    let targets: Vec<_> = found.iter().map(TocLine::rename_target).collect();
+    assert!(targets.iter().all(Option::is_some));
+    assert_eq!(targets[0], Some((chapter.node, "序章")));
+    assert!(targets.iter().flatten().any(|(_, title)| *title == "夕"));
+    assert_eq!(TocLine::Outside.rename_target(), None);
+}
