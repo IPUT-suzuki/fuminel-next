@@ -312,6 +312,46 @@ export const checkToc = async ({ check, checkSpeed, fast, server }) => {
       }, options)
     }
 
+    await check(`目次：${env.name}：ロックした場面は${env.phone ? '、キーボードから' : ''}打っても変わらず、外すと打てる`, async ({ context }) => {
+      const screen = await open(context)
+      await first(screen, 'ひとつめ')
+      await show(screen)
+      await openRowMenu(screen, '無題の話')
+      await tapSpot(screen, 'menu:lock')
+      let now = await screen.until((now) => now.mode === 'ReadOnly' && rowOf(now, '無題の話')?.locked === true)
+      assert.match(now.notice, /ロックしています/, '知らせが出ていない')
+      assert.equal(now.status, '読むだけ')
+      // 打っても本文は変わらない
+      await write(screen, 'ふたつめ')
+      await screen.quiet(300)
+      assert.equal(await screen.text(), 'ひとつめ', 'ロックした場面が書き換わった')
+      // 外すと、元のモードに戻って打てる
+      await openRowMenu(screen, '無題の話')
+      await tapSpot(screen, 'menu:lock')
+      now = await screen.until((now) => now.mode === 'Writable' && rowOf(now, '無題の話')?.locked === false)
+      assert.ok(!now.notice, '知らせが残っている')
+      if (!env.phone) await screen.press('Control+End')
+      await write(screen, 'ふたつめ')
+      await screen.until(async () => (await screen.text()).includes('ふたつめ'))
+      assert.deepEqual(screen.errors, [])
+    }, options)
+
+    if (!env.phone) {
+      await check(`目次：${env.name}：章のロックで、下の場面の全部に鍵が付く`, async ({ context }) => {
+        const screen = await open(context)
+        await inWork(screen)
+        await seed(screen)
+        await show(screen)
+        await openRowMenu(screen, '序章')
+        await tapSpot(screen, 'menu:lock')
+        const now = await screen.until((now) => rowOf(now, '序章')?.locked === true)
+        const locked = now.toc.filter((row) => row.locked).map((row) => row.label)
+        assert.deepEqual(locked, ['序章', '朝の話', '場面 1', '夕'], '章の下の全部に鍵が付いていない')
+        assert.equal(now.mode, 'Writable', '今の場面はロックしていないのに書けない')
+        assert.deepEqual(screen.errors, [])
+      }, options)
+    }
+
     await check(`目次：${env.name}：開き直すと、最後に書いた場面と位置から始まる`, async ({ context }) => {
       const screen = await open(context)
       await first(screen, 'ひとつめ')

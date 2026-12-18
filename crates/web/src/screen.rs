@@ -339,6 +339,7 @@ impl Screen {
         if self.book.is_opened() {
             let mode = self.editor.read(cx).mode();
             let next = match access {
+                Access::Writing if self.book.scene_locked() => Mode::ReadOnly,
                 Access::Writing => Mode::Writable,
                 Access::HandingOver => Mode::Waiting,
                 Access::ReadOnly if mode != Mode::ReadOnly => Mode::Waiting,
@@ -346,7 +347,8 @@ impl Screen {
             };
             let gained = mode != Mode::Writable && next == Mode::Writable;
             // 別のタブが保存したものを、読み直しているかもしれない
-            let reading = next == Mode::ReadOnly && access != Access::Stopped;
+            let reading =
+                next == Mode::ReadOnly && !matches!(access, Access::Stopped | Access::Writing);
             if !self.opened || gained || reading {
                 self.book.find_scene();
             }
@@ -394,6 +396,27 @@ impl Screen {
         self.renew(window, cx);
         self.depart(window, cx);
         self.settle(cx);
+        cx.notify();
+    }
+
+    /// 別のタブが書いているので読むだけ（ロックで読むだけのときは偽）。
+    fn reading_other(&self, cx: &App) -> bool {
+        self.editor.read(cx).mode() == Mode::ReadOnly && self.book.access() != Access::Writing
+    }
+
+    /// 今の場面のロックに合わせて、本文を読むだけにする・戻す。
+    pub(crate) fn sync_lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.opened || self.book.access() != Access::Writing {
+            return;
+        }
+        let next = if self.book.scene_locked() {
+            Mode::ReadOnly
+        } else {
+            Mode::Writable
+        };
+        self.editor
+            .update(cx, |editor, cx| editor.set_mode(next, window, cx));
+        self.sort_title(window, cx);
         cx.notify();
     }
 
@@ -530,7 +553,10 @@ impl Screen {
     }
 
     fn edit_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editor.read(cx).mode() != Mode::Writable || self.title.is_some() {
+        if self.book.access() != Access::Writing
+            || self.editor.read(cx).mode() == Mode::Waiting
+            || self.title.is_some()
+        {
             return;
         }
         let before = self.book.title();
@@ -606,6 +632,7 @@ impl Screen {
         let done = match self.editor.read(cx).mode() {
             Mode::Writable => field.confirmed,
             Mode::Waiting => false,
+            Mode::ReadOnly if self.book.access() == Access::Writing => field.confirmed,
             Mode::ReadOnly => self.unsaved_title(cx).is_none(),
         };
         let focus = gpui::Focusable::focus_handle(field.input.read(cx), cx);
@@ -695,7 +722,7 @@ impl Screen {
         }
         let stopped = self.book.access() == Access::Stopped;
         let failed = matches!(self.book.problem(), Some(Problem::Save(_)));
-        let reading = self.editor.read(cx).mode() == Mode::ReadOnly && !stopped;
+        let reading = self.reading_other(cx) && !stopped;
         // 書けない題名を抱えたまま手放さない。止まって文を失いかけているときも、窓で知らせる
         let held = reading && self.unsaved_title(cx).is_some();
         if (stopped && self.opened && self.is_at_risk()) || failed || held {
@@ -1017,13 +1044,16 @@ impl Screen {
         }
         let problem = self.book.problem();
         let message = problem.as_ref().and_then(messages::notice);
-        let reading = self.editor.read(cx).mode() == Mode::ReadOnly;
-        message.or(reading.then(|| match self.unsaved_title(cx) {
-            Some(_) => {
-                "別のタブで開いているので、題名を保存できていません。「このタブで書く」を押すと保存します。"
-            }
-            None => "別のタブで開いているので、ここでは読むだけです。",
-        }))
+        let reading = self.reading_other(cx);
+        let locked = self.editor.read(cx).mode() == Mode::ReadOnly && !reading;
+        message
+            .or(reading.then(|| match self.unsaved_title(cx) {
+                Some(_) => {
+                    "別のタブで開いているので、題名を保存できていません。「このタブで書く」を押すと保存します。"
+                }
+                None => "別のタブで開いているので、ここでは読むだけです。",
+            }))
+            .or(locked.then_some(messages::LOCKED))
     }
 
     fn notice(&self, cx: &App) -> Option<&'static str> {
@@ -1049,7 +1079,7 @@ impl Screen {
                 }))
                 .child("開き直す")
         });
-        let reading = self.editor.read(cx).mode() == Mode::ReadOnly;
+        let reading = self.reading_other(cx);
         let moving = self.book.access() == Access::TakingOver;
         let take = reading.then(|| {
             ui::outlined("take-over", window, cx)

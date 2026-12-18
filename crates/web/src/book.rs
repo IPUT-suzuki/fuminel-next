@@ -277,6 +277,27 @@ impl Book {
         set
     }
 
+    /// 節をロックする・外す。話・章は下の場面の全部。今は書けなければ偽。
+    pub fn set_node_locked(&self, node: NodeId, locked: bool) -> bool {
+        let Ok(session) = &self.0.session else {
+            return false;
+        };
+        let set = session
+            .update(|work, now| work.set_locked(node, locked, now))
+            .is_ok();
+        self.0.written.set(self.0.written.get() || set);
+        set
+    }
+
+    /// 今の場面がロックされているか。
+    pub fn scene_locked(&self) -> bool {
+        let Some(home) = self.0.home.get() else {
+            return false;
+        };
+        self.with_state(|state| state.is_locked(home))
+            .unwrap_or(false)
+    }
+
     /// 作品の今の状態を読む。開けていなければ `None`。
     pub fn with_state<R>(&self, read: impl FnOnce(&State) -> R) -> Option<R> {
         let session = self.0.session.as_ref().ok()?;

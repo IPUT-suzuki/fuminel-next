@@ -9,6 +9,7 @@ use gpui_base::Button;
 use crate::{
     button::{ring, weight},
     glide::{Glide, Mark},
+    icon::Icon,
     kit::{self, black, height, inner},
     look::{Kind, Part, skin},
     motion::{Pace, eased, lerp},
@@ -48,6 +49,8 @@ pub struct Entry {
     pub fill: Option<f32>,
     /// 薄く出す（中身の無い話など）
     pub dim: bool,
+    /// ロックしている行。字数の左に鍵を出す
+    pub locked: bool,
     /// 字数の右に置く部品（行の操作の「…」など）。押しを行に渡さないのは、部品の側で決める
     pub trailing: Option<AnyElement>,
 }
@@ -93,6 +96,7 @@ impl Rows {
     pub fn heading(
         &self,
         label: SharedString,
+        locked: bool,
         trailing: Option<AnyElement>,
         window: &Window,
         cx: &App,
@@ -113,7 +117,9 @@ impl Rows {
                 div()
                     .min_w_0()
                     .truncate()
-                    .when(trailing.is_some(), |this| this.pr(px(40.)))
+                    .when(trailing.is_some(), |this| {
+                        this.pr(px(if locked { 62. } else { 40. }))
+                    })
                     .child(label),
             )
             .children(trailing.map(|trailing| {
@@ -123,7 +129,10 @@ impl Rows {
                     .bottom_0()
                     .right(px(2.))
                     .flex()
-                    .items_end()
+                    .items_center()
+                    .when(locked, |this| {
+                        this.child(Icon::Lock.shown(skin.c.muted, 14. * skin.zm, cx))
+                    })
                     .child(trailing)
             }))
             .into_any_element()
@@ -164,9 +173,20 @@ impl Rows {
             };
         }
         let has_count = entry.count.is_some();
+        let muted = if (kind == Kind::Cursor && on) || (kind == Kind::Morph && on) {
+            text
+        } else {
+            c.muted
+        };
+        let lock = entry.locked.then(|| {
+            div()
+                .flex_none()
+                .ml_auto()
+                .child(Icon::Lock.shown(muted, 14. * skin.zm, cx))
+        });
         let count = entry.count.map(|count| {
             div()
-                .ml_auto()
+                .when(!entry.locked, |this| this.ml_auto())
                 .flex_none()
                 .font_family(crate::fontset::number_font(kind))
                 .text_size(kit::small_size(&skin))
@@ -183,7 +203,7 @@ impl Rows {
         let trailing = entry.trailing.map(|trailing| {
             div()
                 .flex_none()
-                .when(!has_count, |this| this.ml_auto())
+                .when(!has_count && !entry.locked, |this| this.ml_auto())
                 .child(trailing)
         });
         let label_font = crate::fontset::title_font(kind, &entry.label);
@@ -212,6 +232,7 @@ impl Rows {
                     .font_family(label_font)
                     .child(entry.label),
             )
+            .children(lock)
             .children(count)
             .children(trailing)
             .children(self.glide.as_ref().map(|glide| glide.slot(index)));

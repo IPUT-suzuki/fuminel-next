@@ -89,6 +89,16 @@ impl TocLine {
         }
     }
 
+    /// ロックしているか。話・章は、下の場面の全部がロックしているとき（ゴミ箱の場面も数える）。
+    pub fn locked(&self) -> bool {
+        match self {
+            Self::Chapter { locked, .. }
+            | Self::Episode { locked, .. }
+            | Self::Scene { locked, .. } => *locked,
+            Self::Outside => false,
+        }
+    }
+
     /// 場面の行の字数。ほかは `None`。
     pub fn characters(&self) -> Option<usize> {
         match self {
