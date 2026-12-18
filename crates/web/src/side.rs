@@ -141,7 +141,7 @@ impl Screen {
             return;
         }
         self.side_auto = false;
-        if !ui::is_narrow(window) {
+        if !ui::is_narrow(window) && !crate::settings::side_closed() {
             self.side = Some(Side::Toc);
             self.toc.invalidate();
             self.refresh_toc();
@@ -160,8 +160,15 @@ impl Screen {
     /// 左の帯・上の帯の「目次」。開いていれば閉じ、閉じていれば開く。
     pub fn toggle_toc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.side_auto = false;
+        let wide = !ui::is_narrow(window);
         if self.side.take().is_some() {
+            if wide {
+                crate::settings::set_side_closed(true);
+            }
             return cx.notify();
+        }
+        if wide {
+            crate::settings::set_side_closed(false);
         }
         if ui::is_narrow(window) {
             // キーボードを出したままでは、全面の面が隠れる。変換の途中の文字は、入力先が外れるときに入る
@@ -328,9 +335,25 @@ impl Screen {
         cx: &mut App,
     ) -> AnyElement {
         let label: SharedString = line.label().into();
+        let spot = {
+            let seen = seen.clone();
+            canvas(
+                move |bounds, _, _| {
+                    seen.borrow_mut().insert(at, bounds);
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .inset_0()
+        };
         let (count, indent, dim, tick) = match line {
             TocLine::Chapter { .. } | TocLine::Outside => {
-                return rows.heading(label, window, cx);
+                let heading = rows.heading(label, window, cx);
+                return div()
+                    .relative()
+                    .child(heading)
+                    .child(spot)
+                    .into_any_element();
             }
             TocLine::Episode { first, .. } => (None, false, first.is_none(), None),
             TocLine::Scene {
@@ -355,17 +378,6 @@ impl Screen {
         };
         let row = rows.row(at, entry, window, cx);
         let target = line.target();
-        let spot = {
-            let seen = seen.clone();
-            canvas(
-                move |bounds, _, _| {
-                    seen.borrow_mut().insert(at, bounds);
-                },
-                |_, (), _, _| {},
-            )
-            .absolute()
-            .inset_0()
-        };
         div()
             .id(("toc-item", at))
             .relative()
@@ -390,8 +402,24 @@ impl Screen {
                 .map(|_| "toc")
                 .map_or(JsValue::NULL, JsValue::from),
         );
-        let current = self.toc.current(self.book.scene_node());
-        let name = current.map(|at| self.toc.lines[at].label());
+        let scene = self.book.scene_node();
+        let current = self.toc.current(scene);
+        // 面を閉じている間は行を作っていないので、試験のために、その場で作って名前を調べる
+        let name = match current {
+            Some(at) if self.side.is_some() => Some(self.toc.lines[at].label()),
+            _ => self
+                .book
+                .with_state(|state| {
+                    let mut counts = Counts::default();
+                    counts.update(state);
+                    let lines = toc_lines(&tree_rows(state), &counts);
+                    let found = lines.iter().find(
+                        |line| matches!(line, TocLine::Scene { scene: s, .. } if Some(*s) == scene),
+                    );
+                    found.map(TocLine::label)
+                })
+                .flatten(),
+        };
         set("scene", name.map_or(JsValue::NULL, JsValue::from));
         let rows = Array::new();
         if self.side.is_some() {

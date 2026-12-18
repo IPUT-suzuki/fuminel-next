@@ -211,7 +211,10 @@ export class Screen {
     })
     await env.attach(screen, context)
     await releasedLocks(page, context, url)
-    await page.goto(`${url}/${init ? `${query}&init=${register(init)}` : query}`)
+    // 広い画面では、作品を開くと目次が開く。既存の試験は、目次が閉じた画面（本文が左の帯のすぐ右から始まる）を前提にしているので、
+    // 試験が決めていなければ閉じておく。目次の試験は、`fuminel-side` を `open` にして始める
+    const closed = `localStorage.getItem('fuminel-side') ?? localStorage.setItem('fuminel-side', 'closed')`
+    await page.goto(`${url}/${query}&init=${register(`${closed};${init ?? ''}`)}`)
     await screen.ready()
     return screen
   }

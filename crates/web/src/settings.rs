@@ -28,6 +28,22 @@ pub struct Settings {
     pub tuning: Tuning,
 }
 
+/// 広い画面で、左の面を閉じておく選び方。値が無ければ開く。
+const SIDE: &str = "fuminel-side";
+
+/// 広い画面で、作品を開いたときに左の面を閉じておくか。
+pub fn side_closed() -> bool {
+    let value = storage().and_then(|storage| storage.get_item(SIDE).ok().flatten());
+    value.as_deref() == Some("closed")
+}
+
+/// 広い画面で、左の面を開け閉めした選び方を残す。
+pub fn set_side_closed(closed: bool) {
+    if let Some(storage) = storage() {
+        let _ = storage.set_item(SIDE, if closed { "closed" } else { "open" });
+    }
+}
+
 fn storage() -> Option<Storage> {
     web_sys::window()?.local_storage().ok()?
 }

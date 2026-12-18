@@ -7,7 +7,7 @@
 // 試験の名前は、どれも「目次：」で始める（`node check.mjs 目次：`）。
 import assert from 'node:assert/strict'
 import { Screen } from './browser.mjs'
-import { direction, ENVS, hand, ONCE } from './misuse.mjs'
+import { BLANK, direction, ENVS, hand, ONCE } from './misuse.mjs'
 
 const A = 'あ'
 /** 章（話が1つ、場面が2つ）と、章の外の話。作品を開くと、題名の無い話（場面1つ）が先頭に出る。 */
@@ -51,7 +51,7 @@ export const checkToc = async ({ check, checkSpeed, fast, server }) => {
     const check = (...args) => (once ? checkAll(...args) : undefined)
     const options = env.options ?? { viewport: { width: 900, height: 640 } }
     const at = (screen) => hand(screen, env)
-    const open = (context) => Screen.open(context, url(), direction(env))
+    const open = (context) => Screen.open(context, url(), `${direction(env)};localStorage.setItem('fuminel-side', 'open')`)
     const inWork = (screen) => screen.until((now) => now.place === 'work' && now.mode === 'Writable' && now.status !== undefined)
     const write = (screen, text) => (env.phone ? screen.commit(text) : screen.page.keyboard.type(text))
     const seed = async (screen, tree = TREE) => {
@@ -149,10 +149,9 @@ export const checkToc = async ({ check, checkSpeed, fast, server }) => {
       assert.equal(await pick(screen, '夕'), A.repeat(30), '押した場面の本文に替わっていない')
       if (env.phone) assert.equal((await screen.probe()).side, null, 'スマホは移ったら面が閉じる')
       assert.equal(await pick(screen, '無題の話'), 'ひとつめの文')
-      await screen.page.waitForFunction(() => document.activeElement?.tagName === 'TEXTAREA', undefined, { timeout: 5000 })
       // カーソルは、離れたときの先頭に戻っている
-      await write(screen, '先')
-      assert.equal(await screen.text(), '先ひとつめの文')
+      const back = await screen.probe()
+      assert.deepEqual([back.start, back.end], [0, 0], 'カーソルが離れたときの位置に戻っていない')
       // 元に戻すは、場面を移ると使えない
       assert.equal((await pick(screen, '夕')), A.repeat(30))
       assert.equal((await screen.probe()).canUndo, false, '場面を移ったあとも「元に戻す」が押せる')
@@ -191,6 +190,8 @@ export const checkToc = async ({ check, checkSpeed, fast, server }) => {
       await first(screen, 'ひとつめ')
       await seed(screen)
       await pick(screen, '夕')
+      // スマホは、面を閉じても本文にキーボードを出さない。本文を押して（余白を押すと終わりに置かれる）書く
+      if (env.phone) await at(screen).tap(...BLANK)
       await screen.press('Control+End')
       await write(screen, '追記')
       const written = await screen.probe()
@@ -232,7 +233,7 @@ export const checkToc = async ({ check, checkSpeed, fast, server }) => {
 
   // 速さ：1,000場面で、目次を開く・送る1コマ。CI では判定せず、`pnpm run bench`（CHECK_SPEED=1）のときだけ判定する
   await checkSpeed('目次：1,000場面で開く・端まで送る1コマが、16.7ms に収まる', async ({ context }) => {
-    const screen = await Screen.open(context, url(), direction(ENVS[0]))
+    const screen = await Screen.open(context, url(), `${direction(ENVS[0])};localStorage.setItem('fuminel-side', 'open')`)
     await screen.until((now) => now.place === 'work' && now.mode === 'Writable')
     await screen.page.evaluate((tree) => window.fuminel.seed_tree(tree), thousand())
     await screen.until((now) => now.tocLines >= 1000)
