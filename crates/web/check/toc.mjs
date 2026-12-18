@@ -6,8 +6,9 @@
 // 押す所は、画面が `probe` の `toc`（見えている行）と `spots`（`bar:toc`・`side:close`・`side:shelf`）で教える。
 // 試験の名前は、どれも「目次：」で始める（`node check.mjs 目次：`）。
 import assert from 'node:assert/strict'
+import { setTimeout as wait } from 'node:timers/promises'
 import { Screen } from './browser.mjs'
-import { BLANK, direction, ENVS, hand, ONCE } from './misuse.mjs'
+import { BLANK, direction, ENVS, hand, ONCE, tapShelf, touching } from './misuse.mjs'
 
 const A = 'あ'
 /** 章（話が1つ、場面が2つ）と、章の外の話。作品を開くと、題名の無い話（場面1つ）が先頭に出る。 */
@@ -28,6 +29,46 @@ export const TREE = [
   },
   { kind: 'episode', title: '章の外の話', chars: 5 },
 ]
+/** つかんで動かす試験の木。章 2つ、話 3つ、場面 6つ。作品を開くと、題名の無い話が先頭に出る。 */
+const SPLIT = [
+  {
+    kind: 'chapter',
+    title: '序章',
+    children: [
+      {
+        kind: 'episode',
+        title: '朝の話',
+        children: [
+          { kind: 'scene', title: '朝1', chars: 12 },
+          { kind: 'scene', title: '朝2', chars: 30 },
+        ],
+      },
+      {
+        kind: 'episode',
+        title: '昼の話',
+        children: [
+          { kind: 'scene', title: '昼1', chars: 8 },
+          { kind: 'scene', title: '昼2', chars: 9 },
+        ],
+      },
+    ],
+  },
+  {
+    kind: 'chapter',
+    title: '終章',
+    children: [
+      {
+        kind: 'episode',
+        title: '夜の話',
+        children: [
+          { kind: 'scene', title: '夜1', chars: 5 },
+          { kind: 'scene', title: '夜2', chars: 6 },
+        ],
+      },
+    ],
+  },
+]
+const SPLIT_LABELS = ['無題の話', '序章', '朝の話', '朝1', '朝2', '昼の話', '昼1', '昼2', '終章', '夜の話', '夜1', '夜2']
 const LABELS = ['無題の話', '序章', '朝の話', '場面 1', '夕', '章に入っていない話', '章の外の話']
 
 /** 10章 × 10話 × 10場面 = 1,000場面。 */
@@ -470,6 +511,365 @@ export const checkToc = async ({ check, checkSpeed, fast, server }) => {
       assert.ok(end.toc.length < 60)
       assert.deepEqual(screen.errors, [])
     }, options)
+
+    // --- つかんで動かす（#468、設計は #220 の子の案 D）。目次は書き方で変わらないので、マウスと指の2通り ---
+
+    /** `label` の行を、右端の「…」を避けた所でつかむ。つかんだら、`move`・`drop`・`cancel`（パソコンの Esc）で続ける。 */
+    const grab = async (screen, label) => {
+      const now = await show(screen)
+      const found = await screen.until((now) => rowOf(now, label)?.x !== undefined)
+      const row = rowOf(found ?? now, label)
+      let [x, y] = [row.x - 40, row.y]
+      const touch = touching(screen)
+      if (env.phone) {
+        await touch('touchStart', [x, y])
+        await wait(650) // 残す：長押し（gpui は 0.5秒）を超えるまで、動かさずに押している長さが入力
+      } else {
+        await screen.page.mouse.move(x, y)
+        await screen.page.mouse.down()
+        // 6px 以上動かすと、つかんだことになる
+        await screen.page.mouse.move(x, y + 10, { steps: 3 })
+        y += 10
+      }
+      const held = {
+        move: async (tx, ty) => {
+          const steps = 6
+          for (let i = 1; i <= steps; i++) {
+            const point = [x + ((tx - x) * i) / steps, y + ((ty - y) * i) / steps]
+            if (env.phone) await touch('touchMove', point)
+            else await screen.page.mouse.move(...point)
+          }
+          ;[x, y] = [tx, ty]
+        },
+        drop: async () => {
+          if (env.phone) await touch('touchEnd')
+          else await screen.page.mouse.up()
+        },
+      }
+      return held
+    }
+    /** 上の行と下の行の間の高さ。 */
+    const between = (now, upper, lower) => (rowOf(now, upper).y + rowOf(now, lower).y) / 2
+    const kinds = (now) => now.toc.map((row) => row.kind)
+
+    await check(`目次：${env.name}：場面を${env.phone ? '長押し' : 'マウス'}でつかんで、別の話の場面の間に置くと、並びが替わり、今の場面と本文は替わらない`, async ({ context }) => {
+      const screen = await open(context)
+      await first(screen, 'ひとつめ')
+      await seed(screen, SPLIT)
+      await show(screen)
+      const held = await grab(screen, '朝1')
+      const now = await screen.until((now) => rowOf(now, '昼1')?.y !== undefined && rowOf(now, '昼2')?.y !== undefined)
+      await held.move(rowOf(now, '昼1').x - 40, between(now, '昼1', '昼2'))
+      // 置ける所に線が出る。線は 昼2 の手前、場面の字下げ
+      const hovering = await screen.until((now) => now.drag?.label === '朝1' && now.drag.line === rowOf(now, '昼2').index)
+      assert.equal(hovering.drag.depth, 1, '場面の字下げで線を出す')
+      assert.equal(hovering.scene, '無題の話', 'つかんでいる間に場面が移った')
+      await held.drop()
+      const dropped = await screen.until((now) => now.drag === null && now.toc.map((row) => row.label).join() === ['無題の話', '序章', '朝の話', '朝2', '昼の話', '昼1', '朝1', '昼2', '終章', '夜の話', '夜1', '夜2'].join())
+      assert.equal(dropped.scene, '無題の話', '動かしたら今の場面が替わった')
+      assert.equal(await screen.text(), 'ひとつめ', '本文が替わった')
+      assert.equal(rowOf(dropped, '朝1').count, 12, '字数が動いていない')
+      assert.deepEqual(screen.errors, [])
+    }, options)
+
+    await check(`目次：${env.name}：話を${env.phone ? '長押し' : ''}つかんで、別の章の先頭に置く`, async ({ context }) => {
+      const screen = await open(context)
+      await inWork(screen)
+      await seed(screen, SPLIT)
+      await show(screen)
+      const held = await grab(screen, '朝の話')
+      const now = await screen.until((now) => rowOf(now, '終章')?.y !== undefined && rowOf(now, '夜の話')?.y !== undefined)
+      await held.move(rowOf(now, '終章').x - 40, between(now, '終章', '夜の話'))
+      const hovering = await screen.until((now) => now.drag?.label === '朝の話' && now.drag.line === rowOf(now, '夜の話').index)
+      assert.equal(hovering.drag.depth, 0)
+      await held.drop()
+      const dropped = await screen.until((now) => now.drag === null && rowOf(now, '終章')?.index < rowOf(now, '朝の話')?.index)
+      assert.deepEqual(dropped.toc.map((row) => row.label), ['無題の話', '序章', '昼の話', '昼1', '昼2', '終章', '朝の話', '朝1', '朝2', '夜の話', '夜1', '夜2'])
+      assert.deepEqual(screen.errors, [])
+    }, options)
+
+    if (!env.phone) {
+      await check(`目次：${env.name}：章をつかんで、別の章の下に置く`, async ({ context }) => {
+        const screen = await open(context)
+        await inWork(screen)
+        await seed(screen, SPLIT)
+        await show(screen)
+        const held = await grab(screen, '序章')
+        const now = await screen.until((now) => rowOf(now, '夜1')?.y !== undefined && rowOf(now, '夜2')?.y !== undefined)
+        // 終章の中（夜1 と 夜2 の間）に落としても、終章の塊の下に置き、線もそこに出る
+        await held.move(rowOf(now, '夜1').x - 40, between(now, '夜1', '夜2'))
+        const hovering = await screen.until((now) => now.drag?.label === '序章' && now.drag.line !== null)
+        assert.equal(hovering.drag.line, hovering.tocLines, '章の塊の下（いちばん下）に線が出ていない')
+        assert.equal(hovering.drag.depth, 0)
+        await held.drop()
+        const dropped = await screen.until((now) => now.drag === null && rowOf(now, '終章')?.index < rowOf(now, '序章')?.index)
+        assert.deepEqual(dropped.toc.map((row) => row.label), ['無題の話', '終章', '夜の話', '夜1', '夜2', '序章', '朝の話', '朝1', '朝2', '昼の話', '昼1', '昼2'])
+        assert.deepEqual(screen.errors, [])
+      }, options)
+
+      await check(`目次：${env.name}：置けない所で離すと、並びは変わらない`, async ({ context }) => {
+        const screen = await open(context)
+        await inWork(screen)
+        await seed(screen, SPLIT)
+        await show(screen)
+        const held = await grab(screen, '朝1')
+        const now = await screen.until((now) => rowOf(now, '序章')?.y !== undefined && rowOf(now, '朝の話')?.y !== undefined)
+        // 場面を、章の見出しのすぐ下には置けない。線を出さず、離しても動かない
+        await held.move(rowOf(now, '序章').x - 40, between(now, '序章', '朝の話'))
+        const hovering = await screen.until((now) => now.drag?.label === '朝1')
+        assert.equal(hovering.drag.line, null, '置けない所に線が出ている')
+        await held.drop()
+        const dropped = await screen.until((now) => now.drag === null)
+        assert.deepEqual(dropped.toc.map((row) => row.label), SPLIT_LABELS)
+        assert.equal(dropped.scene, '無題の話')
+        assert.deepEqual(screen.errors, [])
+      }, options)
+
+      await check(`目次：${env.name}：つかんだまま Esc で、元のまま`, async ({ context }) => {
+        const screen = await open(context)
+        await inWork(screen)
+        await seed(screen, SPLIT)
+        await show(screen)
+        const held = await grab(screen, '朝1')
+        const now = await screen.until((now) => rowOf(now, '昼1')?.y !== undefined && rowOf(now, '昼2')?.y !== undefined)
+        await held.move(rowOf(now, '昼1').x - 40, between(now, '昼1', '昼2'))
+        await screen.until((now) => now.drag?.line !== null && now.drag?.line !== undefined)
+        await screen.page.keyboard.press('Escape')
+        await screen.until((now) => now.drag === null)
+        // Esc のあとにマウスを離しても、動かさず、場面も移らない
+        await held.drop()
+        await screen.quiet(300)
+        const after = await screen.probe()
+        assert.deepEqual(after.toc.map((row) => row.label), SPLIT_LABELS)
+        assert.equal(after.scene, '無題の話', 'Esc のあとの離しで場面が移った')
+        assert.deepEqual(screen.errors, [])
+      }, options)
+
+      await check(`目次：${env.name}：押して動かさずに離すと場面を移り、少し（6px 未満）動いても、並びは変わらない`, async ({ context }) => {
+        const screen = await open(context)
+        await inWork(screen)
+        await seed(screen, SPLIT)
+        const now = await show(screen)
+        const row = rowOf(now, '朝2')
+        await screen.page.mouse.move(row.x - 40, row.y)
+        await screen.page.mouse.down()
+        await screen.page.mouse.move(row.x - 40, row.y + 4)
+        await screen.page.mouse.up()
+        const moved = await screen.until((now) => now.scene === '朝2')
+        assert.equal(moved.drag, null)
+        assert.deepEqual(moved.toc.map((row) => row.label), SPLIT_LABELS)
+        assert.deepEqual(screen.errors, [])
+      }, options)
+    }
+
+    if (env.phone) {
+      await check(`目次：${env.name}：すぐになぞると目次が送られ、つかまない`, async ({ context }) => {
+        const screen = await open(context)
+        await inWork(screen)
+        await seed(screen, thousand())
+        const before = await show(screen)
+        const labels = new Map(before.toc.map((row) => [row.index, row.label]))
+        const middle = before.toc[Math.floor(before.toc.length / 2)]
+        // 長押しの前に動く指は、つかまずに送る
+        for (let i = 0; i < 3; i++) await at(screen).slide([middle.x - 40, middle.y + 160], [middle.x - 40, middle.y - 160])
+        const after = await screen.until((now) => Math.min(...now.toc.map((row) => row.index)) > Math.min(...before.toc.map((row) => row.index)))
+        assert.equal(after.drag, null, 'なぞっただけでつかんだ')
+        assert.equal(after.scene, '無題の話', 'なぞっただけで場面が移った')
+        for (const row of after.toc) {
+          if (labels.has(row.index)) assert.equal(labels.get(row.index), row.label, `行 ${row.index} の名前が替わった（並びが変わった）`)
+        }
+        assert.equal(after.tocLines, before.tocLines)
+        assert.deepEqual(screen.errors, [])
+      }, options)
+    }
+
+    await check(`目次：${env.name}：つかんだまま下端に寄せると送られ、見えていなかった所に置ける`, async ({ context }) => {
+      const screen = await open(context)
+      await inWork(screen)
+      await seed(screen, thousand())
+      await show(screen)
+      const held = await grab(screen, '場面0-0-0')
+      const list = (await screen.until((now) => now.spots?.['toc:list'])).spots['toc:list']
+      const bottom = list.y + list.h / 2
+      const x = list.x - 40
+      await held.move(x, bottom - 6)
+      // 端に着いている間、目次が自動で送られ、見えていなかった行が出る
+      const far = await screen.until((now) => now.drag?.label === '場面0-0-0' && now.toc.some((row) => row.index >= 40))
+      assert.equal(far.scene, '無題の話')
+      // 見える場面の間に動かして置く
+      const pair = far.toc
+        .map((row, i) => [row, far.toc[i + 1]])
+        .find(([a, b]) => b && a.kind === 'scene' && b.kind === 'scene' && b.index === a.index + 1 && a.label.slice(0, -1) === b.label.slice(0, -1) && a.index >= 40)
+      assert.ok(pair, `置く先の隣り合う場面が見えない ${JSON.stringify(far.toc.map((row) => row.label))}`)
+      const [upper, lower] = pair
+      await held.move(x, (upper.y + lower.y) / 2)
+      await screen.until((now) => now.drag?.line === lower.index)
+      await held.drop()
+      const dropped = await screen.until((now) => now.drag === null && rowOf(now, '場面0-0-0') !== undefined && rowOf(now, upper.label) !== undefined)
+      const order = dropped.toc.map((row) => row.label)
+      const at0 = order.indexOf('場面0-0-0')
+      assert.deepEqual(order.slice(at0 - 1, at0 + 2), [upper.label, '場面0-0-0', lower.label], '見えていなかった所に置けていない')
+      assert.equal(dropped.tocLines, far.tocLines, '行の数が替わった')
+      assert.deepEqual(screen.errors, [])
+    }, options)
+
+    // --- 上の帯の名前（設計は #220 の子の案 F） ---
+
+    await check(`目次：${env.name}：場面を移ると、帯の名前が替わる${env.phone ? '' : '。場面2つ以上の話は、話の名前が添わる'}`, async ({ context }) => {
+      const screen = await open(context)
+      await first(screen, 'ひとつめ')
+      await seed(screen, SPLIT)
+      let now = await screen.probe()
+      assert.deepEqual([now.barName, now.barLead], ['無題の話', null])
+      await pick(screen, '朝2')
+      now = await screen.until((now) => now.barName === '朝2')
+      assert.equal(now.barLead, env.phone ? null : '朝の話')
+      await pick(screen, '無題の話')
+      now = await screen.until((now) => now.barName === '無題の話')
+      assert.equal(now.barLead, null, '場面が1つで題名の無い話は、話の名前だけ')
+      assert.equal(now.title, '', '帯の名前を替えても作品の題名は替わらない')
+      assert.deepEqual(screen.errors, [])
+    }, options)
+
+    await check(`目次：${env.name}：帯で場面の名前を直すと、目次も替わり、作品の題名は残る`, async ({ context }) => {
+      const screen = await open(context)
+      await first(screen, 'ひとつめ')
+      await seed(screen, SPLIT)
+      await pick(screen, '朝2')
+      await screen.until((now) => now.barName === '朝2')
+      await at(screen).tap(...env.title)
+      const editing = await screen.until((now) => now.titleField !== undefined && now.titleField !== null)
+      assert.equal(editing.titleField, '朝2', '欄に、今の場面の名前が入っていない')
+      await retitle(screen, '朝の二')
+      await at(screen).tap(...BLANK)
+      await screen.until((now) => now.titleField === null || now.titleField === undefined)
+      const now = await show(screen)
+      assert.ok(rowOf(now, '朝の二'), '目次の行の名前が替わっていない')
+      assert.equal(rowOf(now, '朝2'), undefined, '前の名前が残っている')
+      assert.equal(now.barName, '朝の二')
+      assert.equal(now.title, '', '作品の題名が替わった')
+      assert.deepEqual(screen.errors, [])
+    }, options)
+
+    await check(`目次：${env.name}：帯の欄を開いたまま${env.phone ? '「目次」から' : ''}場面を移ると、名前は前の場面に入る`, async ({ context }) => {
+      const screen = await open(context)
+      await first(screen, 'ひとつめ')
+      await seed(screen, SPLIT)
+      await pick(screen, '朝2')
+      await at(screen).tap(...env.title)
+      await screen.until((now) => now.titleField === '朝2')
+      await retitle(screen, '朝の二')
+      // 欄を開いたまま、目次の行を押す。スマホは、上の帯の「目次」から面を開く
+      await pick(screen, '昼1')
+      const now = await screen.until((now) => now.barName === '昼1')
+      assert.equal(now.titleField ?? null, null, '欄が開いたまま')
+      const shown = await show(screen)
+      assert.ok(rowOf(shown, '朝の二'), '直した名前が前の場面に入っていない')
+      assert.equal(rowOf(shown, '昼1').current, true)
+      assert.deepEqual(screen.errors, [])
+    }, options)
+
+    await check(`目次：${env.name}：作品の操作で題名を変えると、見出しと本棚が替わる`, async ({ context }) => {
+      const screen = await open(context)
+      await first(screen, 'ひとつめ')
+      await show(screen)
+      await tapSpot(screen, 'side:more')
+      await screen.until((now) => now.workMenu && now.spots['menu:work-rename'])
+      await tapSpot(screen, 'menu:work-rename')
+      await screen.until((now) => now.workRename && now.spots['rename:ok'])
+      await retitle(screen, '灯台守の娘')
+      await tapSpot(screen, 'rename:ok')
+      const now = await screen.until((now) => now.title === '灯台守の娘' && now.sideTitle === '灯台守の娘' && !now.workRename)
+      assert.equal(now.barName, '無題の話', '作品の題名を変えても、帯の名前は場面の名前のまま')
+      await tapShelf(screen, env)
+      const shelf = await screen.until((now) => now.place === 'shelf' && now.rows?.[0]?.title === '灯台守の娘')
+      assert.equal(shelf.rows.length, 1)
+      assert.deepEqual(screen.errors, [])
+    }, options)
+
+    if (!env.phone) {
+      await check(`目次：${env.name}：作品の題名を直している途中で隠れても、題名が残る`, async ({ context }) => {
+        const screen = await open(context)
+        await first(screen, 'ひとつめ')
+        await show(screen)
+        await tapSpot(screen, 'side:more')
+        await screen.until((now) => now.workMenu && now.spots['menu:work-rename'])
+        await tapSpot(screen, 'menu:work-rename')
+        await screen.until((now) => now.workRename && now.spots['rename:ok'])
+        await retitle(screen, '途中の題名')
+        await screen.page.evaluate(() => {
+          Object.defineProperty(document, 'visibilityState', { configurable: true, get: () => 'hidden' })
+          document.dispatchEvent(new Event('visibilitychange'))
+          delete document.visibilityState
+        })
+        await screen.saved()
+        assert.equal((await screen.probe()).title, '途中の題名', '直している途中の題名が入っていない')
+        assert.deepEqual(screen.errors, [])
+      }, options)
+
+      // --- 行の操作の一覧は、行のそばに出る（#468 の追記） ---
+
+      await check(`目次：${env.name}：行の「…」で出る操作の一覧は、その行のそばに出る`, async ({ context }) => {
+        const screen = await open(context)
+        await inWork(screen)
+        await seed(screen, SPLIT)
+        await show(screen)
+        const target = '昼2'
+        const found = await screen.until((now) => rowOf(now, target)?.index !== undefined)
+        const index = rowOf(found, target).index
+        const more = (await screen.until((now) => now.spots?.[`row:${index}:more`])).spots[`row:${index}:more`]
+        await at(screen).tap(more.x, more.y)
+        const menu = await screen.until((now) => now.rowMenu === target && now.spots['menu:card'])
+        const card = menu.spots['menu:card']
+        const box = { left: card.x - card.w / 2, right: card.x + card.w / 2, top: card.y - card.h / 2, bottom: card.y + card.h / 2 }
+        // 押した「…」から離れていない（画面の真ん中に出ない）。画面の中に収まる
+        const gapX = Math.max(box.left - (more.x + more.w / 2), more.x - more.w / 2 - box.right, 0)
+        const gapY = Math.max(box.top - (more.y + more.h / 2), more.y - more.h / 2 - box.bottom, 0)
+        assert.ok(gapX <= 24 && gapY <= 24, `一覧が「…」から離れている（横 ${gapX}、縦 ${gapY}）`)
+        assert.ok(box.left >= 0 && box.right <= 900 && box.top >= 0 && box.bottom <= 640, '一覧が画面からはみ出している')
+        // 一覧の中の項目は、そのまま押せる
+        await tapSpot(screen, 'menu:rename')
+        await screen.until((now) => now.rowRename && now.spots['rename:ok'])
+        assert.deepEqual(screen.errors, [])
+      }, options)
+
+      await check(`目次：${env.name}：行の右クリックの一覧は、押した所のそばに出て、画面の端でははみ出さない`, async ({ context }) => {
+        const screen = await open(context)
+        await inWork(screen)
+        await seed(screen, SPLIT)
+        await show(screen)
+        const now = await screen.until((now) => rowOf(now, '夜2')?.x !== undefined)
+        const row = rowOf(now, '夜2')
+        await screen.page.mouse.click(row.x, row.y, { button: 'right' })
+        const menu = await screen.until((now) => now.rowMenu === '夜2' && now.spots['menu:card'])
+        const card = menu.spots['menu:card']
+        assert.ok(Math.abs(card.y - row.y) <= card.h / 2 + 48, '一覧が押した行から離れている')
+        assert.ok(card.x + card.w / 2 <= 900 && card.y + card.h / 2 <= 640 && card.x - card.w / 2 >= 0 && card.y - card.h / 2 >= 0, '一覧が画面からはみ出している')
+        assert.deepEqual(screen.errors, [])
+      }, options)
+    }
+
+    // --- 場面を行き来しても、前の場面の「元に戻す」を使える（#379）。本文に触れるので4通り ---
+
+    await checkAll(`目次：${env.name}：場面1で打って場面2へ移り、場面1へ戻って「元に戻す」を押すと、打った字だけが戻る`, async ({ context }) => {
+      const screen = await open(context)
+      await first(screen, 'ひとつめ')
+      await write(screen, 'ふたつめ')
+      assert.equal(await screen.text(), 'ひとつめふたつめ')
+      await seed(screen)
+      assert.equal(await pick(screen, '夕'), A.repeat(30))
+      assert.equal((await screen.probe()).canUndo, false, '場面2に、場面1の控えが混ざった')
+      assert.equal(await pick(screen, '無題の話'), 'ひとつめふたつめ')
+      assert.equal((await screen.probe()).canUndo, true, '場面1の控えが残っていない')
+      if (env.phone) await at(screen).tap(...env.undo)
+      else await screen.press('Control+z')
+      await screen.until(async () => (await screen.text()) !== 'ひとつめふたつめ')
+      const text = await screen.text()
+      assert.ok(text === 'ひとつめ' || text === '', `戻した本文が想定外 ${JSON.stringify(text)}`)
+      // 戻したあと、場面2の本文は何も起きていない
+      assert.equal(await pick(screen, '夕'), A.repeat(30))
+      assert.deepEqual(screen.errors, [])
+    }, options)
   }
 
   // 速さ：1,000場面で、目次を開く・端まで送る1コマ。CI では判定せず、`pnpm run bench`（CHECK_SPEED=1）のときだけ判定する
@@ -512,6 +912,43 @@ export const checkToc = async ({ check, checkSpeed, fast, server }) => {
     const scroll = report('送る1コマ', await scrolling)
     fast(open.max <= 16.7, open.note)
     fast(scroll.high <= 16.7, scroll.note)
+    assert.deepEqual(screen.errors, [])
+  }, { viewport: { width: 900, height: 640 } })
+  await checkTocDrag({ checkSpeed, fast, server })
+}
+
+const checkTocDrag = async ({ checkSpeed, fast, server }) => {
+  // 速さ：1,000場面で、つかんで端まで自動で送る間の1コマ。CI では判定せず、`pnpm run bench`（CHECK_SPEED=1）のときだけ判定する
+  await checkSpeed('目次：1,000場面でつかんで端まで自動で送る1コマが、16.7ms に収まる', async ({ context }) => {
+    const screen = await Screen.open(context, server.url, `${direction(ENVS[0])};localStorage.setItem('fuminel-side', 'open')`)
+    await screen.until((now) => now.place === 'work' && now.mode === 'Writable')
+    await screen.page.evaluate((tree) => window.fuminel.seed_tree(tree), thousand())
+    const now = await screen.until((now) => now.side === 'toc' && now.toc.some((row) => row.label === '場面0-0-0') && now.spots?.['toc:list'])
+    const row = now.toc.find((row) => row.label === '場面0-0-0')
+    const list = now.spots['toc:list']
+    await screen.page.mouse.move(row.x - 40, row.y)
+    await screen.page.mouse.down()
+    await screen.page.mouse.move(row.x - 40, row.y + 10, { steps: 3 })
+    await screen.page.mouse.move(list.x - 40, list.y + list.h / 2 - 6, { steps: 6 })
+    await screen.until((now) => now.drag?.label === '場面0-0-0')
+    const works = await screen.page.evaluate(
+      () =>
+        new Promise((done) => {
+          const works = []
+          const tick = (now) => {
+            works.push(performance.now() - now)
+            if (works.length < 120) requestAnimationFrame(tick)
+            else done(works)
+          }
+          requestAnimationFrame(tick)
+        }),
+    )
+    works.sort((a, b) => a - b)
+    const high = works[Math.floor(works.length * 0.95)]
+    const note = `目次 つかんで送る1コマ 中央 ${works[Math.floor(works.length / 2)].toFixed(1)} / 95% ${high.toFixed(1)} / 最大 ${works.at(-1).toFixed(1)} ミリ秒`
+    console.log(note)
+    await screen.page.mouse.up()
+    fast(high <= 16.7, note)
     assert.deepEqual(screen.errors, [])
   }, { viewport: { width: 900, height: 640 } })
 }

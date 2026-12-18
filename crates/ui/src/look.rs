@@ -495,6 +495,40 @@ mod tests {
         }
     }
 
+    /// 題名の入力欄で字を全部選んだとき（#468）、選んだ字が、選びの色の上で読める。
+    /// 5つの見た目の全部と、部品ごとに見た目を替えた場合、明るい・暗い、飾りの色の全部で。
+    #[test]
+    fn selected_text_in_a_field_is_readable() {
+        for kind in Kind::ALL {
+            for field_kind in std::iter::once(None).chain(Kind::ALL.map(Some)) {
+                for dark in [false, true] {
+                    for accent in ACCENTS {
+                        let mut tuning = Tuning {
+                            accent,
+                            ..Tuning::default()
+                        };
+                        tuning.parts[Part::Field.index()] = field_kind;
+                        let look = apply(kind, &tuning, dark);
+                        let (text, selection) = look.field_selected();
+                        assert!(
+                            (selection.a - 1.).abs() < f32::EPSILON,
+                            "選びの色は、下の色と混ざらない色にする"
+                        );
+                        let ratio = contrast(text, selection);
+                        assert!(
+                            ratio >= 4.5,
+                            "{} 欄は{} {} {:?}：{ratio:.2}",
+                            kind.name(),
+                            field_kind.map_or("そのまま", Kind::name),
+                            if dark { "暗い" } else { "明るい" },
+                            accent.map(|color| format!("{color:06x}"))
+                        );
+                    }
+                }
+            }
+        }
+    }
+
     #[test]
     fn dark_screens_lift_a_dark_accent() {
         let tuning = Tuning {
