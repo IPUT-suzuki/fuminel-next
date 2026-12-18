@@ -335,8 +335,11 @@ impl Desk {
     }
 
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.settings
-            .update(cx, |settings, cx| settings.open(window, cx));
+        let in_work = matches!(self.place, Place::Work { .. });
+        self.settings.update(cx, |settings, cx| {
+            settings.set_in_work(in_work);
+            settings.open(window, cx)
+        });
     }
 
     /// 窓が閉じたら、作品の中なら本文に焦点を戻す。

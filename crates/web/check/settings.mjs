@@ -8,6 +8,7 @@ import assert from 'node:assert/strict'
 import { setTimeout as wait } from 'node:timers/promises'
 import { Screen } from './browser.mjs'
 import { direction, hand, ONCE, quiet } from './misuse.mjs'
+import { books } from './shelf-books.mjs'
 
 const WRITING = '書く画面'
 
@@ -354,6 +355,172 @@ export const checkSettings = async ({ check, server }) => {
         assert.equal(await screen.text(), 'あいうえおz')
       }, options)
     }
+
+
+    // --- 「画面で見る」（#387） ---
+    /** 「画面で見る」を押して、帯にたたむ。 */
+    const fold = async (screen) => {
+      await press(screen, 'settings:peek')
+      await screen.until((now) => now.settingsPeek && now.settingsSpots['settings:unpeek'])
+      // 帯が下から上がり終わるまで待つ（動いている間の場所は押せない）
+      let last = null
+      return screen.until((now) => {
+        const y = now.settingsSpots['settings:unpeek']?.y
+        const still = y !== undefined && y === last
+        last = y
+        return still && now
+      })
+    }
+    const unfold = async (screen) => {
+      await press(screen, 'settings:unpeek')
+      return screen.until((now) => now.settingsOpen && !now.settingsPeek)
+    }
+    const toCategory = async (screen, name) => {
+      await openWindow(screen)
+      await press(screen, `settings:cat:${name}`)
+      await screen.until((now) => now.settingsCategory === name && now.settingsSpots['settings:peek'])
+    }
+    const BOOKS = () => books().slice(0, 12)
+
+    if (!env.phone) {
+      await check(`設定：${kind}：「画面で見る」で窓が下の帯になり、「設定に戻る」で同じ分類の窓に戻る`, async ({ context }) => {
+        const screen = await shelfOf(context)
+        await shelfReady(screen)
+        await toCategory(screen, '見た目')
+        const folded = await fold(screen)
+        assert.equal(folded.settingsSpots['settings:close'], undefined, '帯に「閉じる」が出ている')
+        assert.ok(folded.settingsSpots['settings:unpeek'].y > 320, '帯が下に無い')
+        assert.ok(folded.settingsSpots['settings:look:machine'], '帯に見た目の札が無い')
+        assert.ok(folded.settingsSpots['settings:theme:1'], '帯に明るさが無い')
+        await press(screen, 'settings:look:machine')
+        await screen.until((now) => now.look === 'machine')
+        const back = await unfold(screen)
+        assert.equal(back.settingsCategory, '見た目')
+        assert.equal(back.look, 'machine')
+        assert.deepEqual(screen.errors, [])
+      }, options)
+
+      await check(`設定：${kind}：本棚で開いた「書く画面」と、探している間は「画面で見る」が出ない`, async ({ context }) => {
+        const screen = await shelfOf(context)
+        await shelfReady(screen)
+        const opened = await openWindow(screen)
+        assert.equal(opened.settingsCategory, WRITING)
+        assert.equal(opened.settingsSpots['settings:peek'], undefined, '本棚の後ろには本文が無いのに出ている')
+        await press(screen, 'settings:cat:見た目')
+        await screen.until((now) => now.settingsSpots['settings:peek'])
+        await closeWindow(screen)
+        const again = await openWindow(screen) // 選んだ分類は覚えている
+        assert.equal(again.settingsCategory, '見た目')
+        await screen.until((now) => now.settingsSpots['settings:peek'])
+        await type(screen, '明るさ')
+        const found = await screen.until((now) => now.settingsHits >= 1)
+        assert.equal(found.settingsSpots['settings:peek'], undefined, '探している間に出ている')
+        assert.deepEqual(screen.errors, [])
+      }, options)
+
+      await check(`設定：${kind}：作品の中で「書く画面」をたたみ、帯で文字の大きさを替えると本文がその場で替わる`, async ({ context }) => {
+        const screen = await workOf(context)
+        await screen.until((now) => now.place === 'work')
+        await openWindow(screen)
+        await screen.until((now) => now.settingsSpots['settings:peek'])
+        await fold(screen)
+        await press(screen, 'settings:size:21')
+        await screen.until((now) => now.size === 21)
+        const now = await screen.probe()
+        assert.equal(now.settingsPeek, true, '替えたら帯が閉じた')
+        await unfold(screen)
+        assert.deepEqual(screen.errors, [])
+      }, options)
+
+      await check(`設定：${kind}：たたんでいる間に後ろの本文を押しても字もカーソルも変わらず、窓に戻る。Esc でも窓に戻り、閉じない`, async ({ context }) => {
+        const screen = await workOf(context)
+        await screen.until((now) => now.place === 'work')
+        await type(screen, 'あいうえお')
+        await openWindow(screen)
+        await screen.until((now) => now.settingsSpots['settings:peek'])
+        await fold(screen)
+        await at(screen).tap(500, 200)
+        await screen.until((now) => now.settingsOpen && !now.settingsPeek)
+        await fold(screen)
+        await screen.press('Escape')
+        const back = await screen.until((now) => now.settingsOpen && !now.settingsPeek)
+        assert.equal(back.settingsOpen, true, 'Esc で閉じた')
+        await closeWindow(screen)
+        await type(screen, 'z')
+        assert.equal(await screen.text(), 'あいうえおz', '後ろの本文が押しで動いた')
+        assert.deepEqual(screen.errors, [])
+      }, options)
+    }
+
+    if (env.phone) {
+      await check(`設定：${kind}：本棚で「画面で見る」を押すと本棚が見え、帯の見た目の札を替えると本棚がその見た目になる`, async ({ context }) => {
+        const screen = await shelfOf(context)
+        await shelfReady(screen)
+        await screen.page.evaluate((rows) => window.fuminel.seed_shelf(rows), BOOKS())
+        await screen.until((now) => now.books.length === 12 && now.books[0]?.box)
+        await toLooks(screen)
+        await fold(screen)
+        // 札は1列に並べて横に送る。画面に見えている1つ目を押す
+        await press(screen, 'settings:look:machine')
+        await screen.until((now) => now.look === 'machine')
+        assert.equal(await screen.page.evaluate(() => document.documentElement.dataset.look), 'machine')
+        await unfold(screen)
+        assert.deepEqual(screen.errors, [])
+      }, options)
+
+      await check(`設定：${kind}：たたんでいる間に後ろの本棚の本を押しても作品は開かず、窓に戻る`, async ({ context }) => {
+        const screen = await shelfOf(context)
+        await shelfReady(screen)
+        await screen.page.evaluate((rows) => window.fuminel.seed_shelf(rows), BOOKS())
+        const now = await screen.until((now) => now.books.length === 12 && now.books[0]?.box)
+        await toLooks(screen)
+        await fold(screen)
+        await at(screen).tap(now.books[0].x, now.books[0].y)
+        await screen.until((now) => now.settingsOpen && !now.settingsPeek)
+        assert.equal((await screen.probe()).place, 'shelf', '作品が開いた')
+        assert.deepEqual(screen.errors, [])
+      }, options)
+
+      await check(`設定：${kind}：作品の中で「書く画面」をたたみ、帯で横書きにすると本文が横書きになり、帯は出たまま`, async ({ context }) => {
+        const screen = await workOf(context)
+        await screen.until((now) => now.place === 'work')
+        await toCategory(screen, WRITING)
+        await fold(screen)
+        await press(screen, 'settings:direction:0')
+        const now = await screen.until((now) => now.vertical === false)
+        assert.equal(now.settingsPeek, true, '替えたら帯が閉じた')
+        await unfold(screen)
+        assert.deepEqual(screen.errors, [])
+      }, options)
+    }
+
+    // 後ろの画面は、軽く押しても、0.7秒押しても、なぞっても動かない（帯の外を押すと窓に戻る）
+    await check(`設定：${kind}：たたんでいる間、後ろの画面を軽く押す・0.7秒押す・なぞるのどれも後ろに届かない`, async ({ context }) => {
+      const screen = await workOf(context)
+      await screen.until((now) => now.place === 'work')
+      await type(screen, 'あいうえお')
+      await toCategory(screen, WRITING)
+      const hand_ = at(screen)
+      const [x, y] = env.phone ? [200, 250] : [500, 200]
+      const acts = [
+        () => hand_.tap(x, y),
+        () => hand_.hold(x, y, 700),
+        () => hand_.slide([x, y], [x + 120, y + 60]),
+      ]
+      for (const act of acts) {
+        await fold(screen)
+        await act()
+        await screen.settle()
+        // 指のなぞり・長押しは「押した」出来事にならないので、帯が残ってよい。後ろに届かないことは、最後に本文で見る。
+        // 残っていたら、帯の外を軽く押して窓に戻る
+        if ((await screen.probe()).settingsPeek) await hand_.tap(x, y)
+        await screen.until((now) => now.settingsOpen && !now.settingsPeek)
+      }
+      await closeWindow(screen)
+      await type(screen, 'z')
+      assert.equal(await screen.text(), 'あいうえおz', '後ろの本文が押しで動いた')
+      assert.deepEqual(screen.errors, [])
+    }, options)
 
     await check(`設定：${kind}：仮の項目60・分類12で、分類を開けて、検索で最後の項目が見つかる`, async ({ context }) => {
       const screen = await shelfOf(context)

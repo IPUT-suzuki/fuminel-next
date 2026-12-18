@@ -37,6 +37,8 @@ pub struct Item {
     build: fn(&SettingsWindow, &Window, &App) -> AnyElement,
     /// 部品の幅を等分して押す所（`settings:<id>:<値>`）にする、選択肢の値。札のように自分で場所を測るものは空
     values: fn() -> Vec<String>,
+    /// 「画面で見る」の帯に残す。画面を見ながら替えたい項目に付ける
+    peek: bool,
 }
 
 /// 項目の表。1行足すと、分類と検索と部品の三つに出る。ほかを直さなくてよい。
@@ -52,6 +54,7 @@ pub const ITEMS: &[Item] = &[
         place: Place::Side,
         build: direction_control,
         values: || vec!["1".into(), "0".into()],
+        peek: true,
     },
     Item {
         setting: Setting {
@@ -64,6 +67,7 @@ pub const ITEMS: &[Item] = &[
         place: Place::Side,
         build: size_control,
         values: || SIZES.iter().map(|(size, _)| size.to_string()).collect(),
+        peek: true,
     },
     Item {
         setting: Setting {
@@ -84,6 +88,7 @@ pub const ITEMS: &[Item] = &[
         place: Place::Under,
         build: look_control,
         values: Vec::new,
+        peek: true,
     },
     Item {
         setting: Setting {
@@ -101,6 +106,7 @@ pub const ITEMS: &[Item] = &[
                 .map(|(value, _)| value.to_string())
                 .collect()
         },
+        peek: true,
     },
 ];
 
@@ -133,6 +139,7 @@ fn look_control(win: &SettingsWindow, window: &Window, cx: &App) -> AnyElement {
         settings::get(cx).look,
         |kind, _, cx| settings::change(cx, |settings| settings.look = kind),
         |kind| win.spot(format!("settings:look:{}", kind.id())),
+        !(win.peek && ui::is_narrow(window)),
         window,
         cx,
     )
@@ -186,6 +193,12 @@ pub struct SettingsWindow {
     /// 試験のために足した仮の項目
     extra: Vec<Setting>,
     spots: Spots,
+    /// 「画面で見る」で、窓を下の帯にたたんでいる
+    peek: bool,
+    /// たたんだ帯が着いた（下から上がる動きの始めを一度描くため）
+    peek_settled: bool,
+    /// 作品の中で開いている。「書く画面」の分類は、本文が後ろにあるときだけ画面で見られる
+    in_work: bool,
     /// 見本を最後に組んだ結果：縦書きか、大きさ、行の数
     preview: Cell<Option<(bool, u8, usize)>>,
     _events: Vec<Subscription>,
@@ -218,6 +231,9 @@ impl SettingsWindow {
             focus_input: false,
             extra: Vec::new(),
             spots: Rc::default(),
+            peek: false,
+            peek_settled: false,
+            in_work: false,
             preview: Cell::new(None),
             _events: vec![typed, observed],
         }
@@ -227,12 +243,59 @@ impl SettingsWindow {
         self.open
     }
 
+    /// 開く前に、作品の中かを知らせる。
+    pub fn set_in_work(&mut self, in_work: bool) {
+        self.in_work = in_work;
+    }
+
+    /// 今の分類に、「画面で見る」で帯に残す項目があるか。「書く画面」は作品の中だけ。探している間は無い。
+    fn can_peek(&self) -> bool {
+        if !self.open || !self.query.trim().is_empty() {
+            return false;
+        }
+        let items = self.items();
+        let categories = ui::categories(&items);
+        let Some(&category) = categories.get(self.category) else {
+            return false;
+        };
+        (category != WRITING || self.in_work) && !self.peek_items(category).is_empty()
+    }
+
+    fn peek_items(&self, category: &str) -> Vec<Setting> {
+        ITEMS
+            .iter()
+            .filter(|row| row.peek && row.setting.category == category)
+            .map(|row| row.setting)
+            .collect()
+    }
+
+    /// 窓を帯にたたむ。後ろの画面には焦点を移さない。
+    fn fold(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.can_peek() {
+            self.peek = true;
+            self.peek_settled = false;
+            self.focus_in(window, cx);
+            cx.notify();
+        }
+    }
+
+    /// 帯から元の窓に戻す。閉じはしない。
+    fn unfold(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.peek {
+            self.peek = false;
+            self.opened_at = Some(web_time::Instant::now());
+            self.focus_in(window, cx);
+            cx.notify();
+        }
+    }
+
     /// 開く。開いていれば、焦点を置き直すだけ。
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.open {
             self.open = true;
             self.opened_at = Some(web_time::Instant::now());
             self.level = Level::Categories;
+            self.peek = false;
         }
         self.focus_in(window, cx);
         cx.notify();
@@ -244,6 +307,7 @@ impl SettingsWindow {
             return;
         }
         self.open = false;
+        self.peek = false;
         self.query.clear();
         self.input
             .update(cx, |input, cx| input.set_value("", window, cx));
@@ -301,7 +365,12 @@ impl SettingsWindow {
     fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
         // 変換している間の Esc は、変換を取りやめるだけ
         if event.keystroke.key == "escape" && !self.input.read(cx).is_composing() {
-            self.close(window, cx);
+            // たたんでいる間の Esc は、元の窓に戻るだけ
+            if self.peek {
+                self.unfold(window, cx);
+            } else {
+                self.close(window, cx);
+            }
             cx.stop_propagation();
         }
     }
@@ -489,6 +558,95 @@ impl SettingsWindow {
             .into_any_element()
     }
 
+    /// 見出しの「閉じる」の左の「画面で見る」。出すのは、今の分類に帯に残す項目があるときだけ。
+    fn peek_button(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
+        self.can_peek().then(|| {
+            ui::button("settings-peek", window, cx)
+                .on_click(cx.listener(|this, _, window, cx| this.fold(window, cx)))
+                .child(self.spot("settings:peek"))
+                .child("画面で見る")
+                .into_any_element()
+        })
+    }
+
+    /// たたんだ帯。後ろの画面は見えたまま、押しは覆いが受けて元の窓に戻す。
+    fn render_strip(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let colors = ui::palette(cx).clone();
+        let narrow = ui::is_narrow(window);
+        let items = self.items();
+        let categories = ui::categories(&items);
+        let category = categories.get(self.category).copied().unwrap_or(WRITING);
+        let shown = self.peek_items(category);
+        let rows: Vec<AnyElement> = shown
+            .iter()
+            .map(|item| self.item_row(item, window, cx))
+            .collect();
+        if !self.peek_settled {
+            // 次の描きで「着いた」とし、下から上がる動きを始める
+            cx.defer_in(window, |this, _, cx| {
+                this.peek_settled = true;
+                cx.notify();
+            });
+        }
+        let skin = ui::skin(ui::Part::Dialog, cx);
+        let ms = skin.ms(200.);
+        let strip = ui::settings_strip(narrow, cx)
+            // 中を押しても、覆いの「外を押す」に届けない
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(16.))
+                    .pt(px(10.))
+                    .pb(px(4.))
+                    .child(self.heading(category, cx))
+                    .child(
+                        ui::button("settings-unpeek", window, cx)
+                            .on_click(cx.listener(|this, _, window, cx| this.unfold(window, cx)))
+                            .child(self.spot("settings:unpeek"))
+                            .child("設定に戻る"),
+                    ),
+            )
+            .child(
+                div()
+                    .id("settings-peek-items")
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(px(16.))
+                    .pb(px(10.))
+                    .children(rows),
+            );
+        let strip = ui::eased(
+            "settings-peek-slide",
+            strip,
+            if self.peek_settled { 1. } else { 0. },
+            ms,
+            ui::Pace::Out,
+            |strip, value| strip.mb(px(-(1. - value) * 360.)),
+        );
+        // 覆い：後ろの画面に押しも長押しも送りも届けず、押されたら元の窓に戻す
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .flex()
+            .flex_col()
+            .justify_end()
+            .items_center()
+            .when(!narrow, |this| this.pb(px(16.)))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| this.unfold(window, cx)),
+            )
+            .child(strip)
+            .into_any_element()
+    }
+
     fn field(&self, window: &Window, cx: &App) -> AnyElement {
         div()
             .relative()
@@ -578,6 +736,7 @@ impl SettingsWindow {
                     .pt(px(14.))
                     .pb(px(6.))
                     .child(self.heading(heading, cx))
+                    .children(self.peek_button(window, cx))
                     .child(self.close_button(window, cx)),
             )
             .child(
@@ -646,6 +805,7 @@ impl SettingsWindow {
                         .child(Icon::Back.shown(colors.text, 16., cx)),
                 )
                 .child(self.heading(category, cx))
+                .children(self.peek_button(window, cx))
                 .child(self.close_button(window, cx))
         } else {
             div()
@@ -707,6 +867,7 @@ impl SettingsWindow {
 
     pub fn probe(&self, _cx: &App, set: &dyn Fn(&str, JsValue)) {
         set("settingsOpen", self.open.into());
+        set("settingsPeek", (self.open && self.peek).into());
         let items = self.items();
         let categories = ui::categories(&items);
         set(
@@ -807,7 +968,9 @@ impl Render for SettingsWindow {
             .borrow()
             .values()
             .for_each(|at| at.set(Bounds::default()));
-        let body = if ui::is_narrow(window) {
+        let body = if self.peek {
+            self.render_strip(window, cx)
+        } else if ui::is_narrow(window) {
             self.render_narrow(window, cx)
         } else {
             self.render_wide(window, cx)

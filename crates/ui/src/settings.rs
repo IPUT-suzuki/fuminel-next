@@ -4,7 +4,8 @@ use std::rc::Rc;
 
 use gpui::{
     AnyElement, App, Div, FontWeight, InteractiveElement as _, ParentElement as _, SharedString,
-    Styled, Window, div, prelude::FluentBuilder as _, px, relative,
+    Stateful, StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _,
+    px, relative,
 };
 use gpui_base::Button;
 
@@ -130,6 +131,30 @@ pub fn settings_card(cx: &App) -> Div {
     card_style(card, &skin)
 }
 
+/// 「画面で見る」でたたんだ帯。カードと同じ地・角・影。スマホは幅いっぱいで下端に付き（下の角は丸めない）、
+/// パソコンは幅 `min(640px, 92%)`。高さは中身に合わせ、画面の 45% まで。
+pub fn settings_strip(narrow: bool, cx: &App) -> Div {
+    let skin = skin(Part::Dialog, cx);
+    let strip = div()
+        .relative()
+        .flex()
+        .flex_col()
+        .overflow_hidden()
+        .max_h(relative(0.45))
+        .bg(skin.c.lift)
+        .text_color(skin.c.text)
+        .font_family(skin.kind.family())
+        .font_weight(weight(&skin))
+        .text_size(kit::text_size(&skin))
+        .line_height(relative(1.5));
+    let strip = card_style(strip, &skin);
+    if narrow {
+        strip.w_full().rounded_b(px(0.))
+    } else {
+        strip.w(px(640.)).max_w(relative(0.92))
+    }
+}
+
 /// 分類の行。スマホでは、右に「›」を付ける。
 pub fn category_row(
     id: SharedString,
@@ -205,9 +230,10 @@ pub fn look_tiles(
     selected: Kind,
     on_pick: impl Fn(Kind, &mut Window, &mut App) + 'static,
     spot: impl Fn(Kind) -> AnyElement,
+    wrap: bool,
     window: &Window,
     cx: &App,
-) -> Div {
+) -> Stateful<Div> {
     let skin = skin(Part::Row, cx);
     let c = skin.c;
     let dark = c.dark;
@@ -281,11 +307,14 @@ pub fn look_tiles(
             .child(spot(kind))
     });
     let _ = (window, accent);
+    // 「画面で見る」の帯のスマホは、1列に並べて横に送る
     div()
+        .id("look-tiles")
         .w_full()
         .flex()
-        .flex_wrap()
         .gap(px(8.))
+        .when(wrap, |this| this.flex_wrap())
+        .when(!wrap, |this| this.overflow_x_scroll())
         .children(tiles)
 }
 
