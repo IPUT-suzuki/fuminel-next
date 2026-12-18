@@ -3,6 +3,7 @@
 //! 使う前に [`init`] を呼ぶ。文言に使う字を足したら `tools/fonts/ui.py` でフォントを作り直す。
 
 mod book;
+mod brightness;
 mod button;
 mod choice;
 mod color;
@@ -31,8 +32,9 @@ pub use book::{
     Marks, Open, Spine, book_kind, more_dots, open_book, open_excerpt, open_more_text, open_title,
     spine, spine_fit, spine_text,
 };
+pub use brightness::Theme;
 pub use button::{button, danger, filled, hint, hinted, ink, outlined, quiet};
-pub use choice::segments;
+pub use choice::{segments, segments_spotted};
 pub use color::{contrast, hex};
 pub use cover::{
     COVER_LINES, Cover, Lead, cover, cover_button, cover_height, lead, phrases, wrap as wrap_title,
@@ -54,8 +56,8 @@ pub use popup::{
 pub use rail::{Rail, rail, rail_width};
 pub use rows::{Entry, Rows, plain_rows, rows};
 pub use settings::{
-    Group, Setting, categories, category_row, fold, item_row, search, settings_backdrop,
-    settings_card,
+    Group, Setting, categories, category_row, fold, item_row, look_tiles, search,
+    settings_backdrop, settings_card,
 };
 pub use shelf::{
     Dims, Length, MANY, TITLE_LINES, TITLE_PITCH, Titling, UNTITLED, count_label, date_min, dims,

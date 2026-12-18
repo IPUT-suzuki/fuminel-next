@@ -27,6 +27,20 @@ pub fn segments<T: Copy + PartialEq + 'static>(
     window: &Window,
     cx: &App,
 ) -> impl IntoElement {
+    segments_spotted(id, choices, current, choose, |_| None, window, cx)
+}
+
+/// `segments` に、選択肢ごとの場所を測る見えない要素（`spot(番号)`）を足したもの。
+/// 選択肢の幅は字の数で変わるので、試験が押す場所は、等分でなく測る。
+pub fn segments_spotted<T: Copy + PartialEq + 'static>(
+    id: &'static str,
+    choices: &[(T, &'static str)],
+    current: T,
+    choose: impl Fn(T, &mut Window, &mut App) + 'static,
+    spot: impl Fn(usize) -> Option<gpui::AnyElement>,
+    window: &Window,
+    cx: &App,
+) -> impl IntoElement {
     let skin = skin(Part::Segments, cx);
     let c = skin.c;
     let kind = skin.kind;
@@ -168,7 +182,8 @@ pub fn segments<T: Copy + PartialEq + 'static>(
                 .when(glide.is_some(), |this| {
                     this.children(glide.as_ref().map(|glide| glide.slot(index)))
                 })
-                .child(div().relative().child(label));
+                .child(div().relative().child(label))
+                .children(spot(index));
             if kind == Kind::Morph {
                 // 選ぶと、丸が四角に変わる。角の値を動かす
                 let fill = if index % 2 == 0 { accent } else { yellow };

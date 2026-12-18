@@ -98,7 +98,7 @@ pub fn start_parts(font: Vec<u8>, look_font: Vec<u8>, ready: Function) {
         let _fonts = prepare(font, look_font, cx);
         // 端末に残した見た目と明暗で始める。調整は、いつも既定から
         let settings = settings::Settings::load();
-        ui::set_look(settings.look, ui::Tuning::default(), settings.dark, cx);
+        ui::set_look(settings.look, ui::Tuning::default(), settings.dark(), cx);
         let app = cx.to_async();
         let opening = cx.open_window(WindowOptions::default(), move |window, cx| {
             let page = cx.new(|cx| parts::PartsPage::new(window, cx));

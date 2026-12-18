@@ -786,11 +786,12 @@ await check('設定が、開き直しても残る', async ({ open }) => {
   const { mouse } = screen.page
   await mouse.click(860, 24)
   await screen.settle()
-  await mouse.click(820, 102) // 横書き
-  await mouse.click(830, 174) // 大
-  await mouse.click(820, 247) // 暗い
-  const chosen = await screen.probe()
-  assert.deepEqual([chosen.vertical, chosen.size, chosen.dark], [false, 21, true])
+  for (const key of ['view:direction:0', 'view:size:21', 'view:theme:1']) {
+    const now = await screen.until((now) => now.viewSpots?.[key])
+    await mouse.click(now.viewSpots[key].x, now.viewSpots[key].y)
+  }
+  const chosen = await screen.until((now) => now.dark && now.size === 21 && !now.vertical)
+  assert.deepEqual([chosen.vertical, chosen.size, chosen.dark, chosen.theme], [false, 21, true, 'dark'])
   await screen.press('Escape')
   await screen.press('Control+End')
   await screen.page.keyboard.type('z')
@@ -1988,8 +1989,9 @@ for (const vertical of [true, false]) {
 /** 「表示」→「書き方」の「縦書き」か「横書き」を選んで、メニューを閉じる。 */
 const chooseWriting = async (screen, vertical) => {
   await screen.page.mouse.click(350, 24)
-  await screen.settle()
-  await screen.page.mouse.click(vertical ? 199 : 307, 109)
+  const key = `view:direction:${vertical ? 1 : 0}`
+  const menu = await screen.until((now) => now.viewSpots?.[key])
+  await screen.page.mouse.click(menu.viewSpots[key].x, menu.viewSpots[key].y)
   await screen.page.mouse.click(350, 24)
   await screen.settle()
   return screen.until((now) => now.vertical === vertical)
