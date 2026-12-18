@@ -30,6 +30,8 @@ pub enum ShelfEvent {
     Open(String),
     /// 新しい作品を書き始める
     New,
+    /// 設定の窓を開く
+    OpenSettings,
     /// 新しい版を開く。保存が済んでから読み直す
     Renew,
 }
@@ -528,12 +530,20 @@ impl ShelfView {
                 .child("新しい作品")
         };
         let tools = (many && !narrow).then(|| self.render_tools(window, cx));
+        // スマホの上の帯では、ゴミ箱と設定は印だけにする
         let trash = narrow.then(|| {
             ui::button("trash-open", window, cx)
+                .w(px(44.))
                 .on_click(cx.listener(|view, _, _, cx| view.open_trash(cx)))
                 .child(self.ops.spot("trash-open"))
                 .child(Icon::Trash.shown(colors.text, 18., cx))
-                .child("ゴミ箱")
+        });
+        let settings = narrow.then(|| {
+            ui::button("settings-open", window, cx)
+                .w(px(44.))
+                .on_click(cx.listener(|_, _, _, cx| cx.emit(ShelfEvent::OpenSettings)))
+                .child(self.ops.spot("settings-open"))
+                .child(Icon::Settings.shown(colors.text, 18., cx))
         });
         // 帯の下の線はドットだけ（見本 #149）。見出しは見た目ごとの大きさと書体
         let kind = ui::look(cx).kind;
@@ -567,6 +577,7 @@ impl ShelfView {
             )
             .children(tools)
             .children(trash)
+            .children(settings)
             .when(usable && has_works, |this| this.child(new))
             .into_any_element()
     }

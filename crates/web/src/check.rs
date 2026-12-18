@@ -1,7 +1,8 @@
 //! 自動の試験と計測のための口。`www/main.js` は、アドレスに `?check` があるときだけ、これを外から呼べるようにする。
 
-use app::Seed;
+use app::{Seed, TreeSeed};
 use js_sys::{Array, JSON, Object, Reflect};
+use model::Kind;
 use tategaki::{Metrics, Typesetter, parse};
 use wasm_bindgen::prelude::*;
 use web_time::Instant;
@@ -81,8 +82,50 @@ pub fn seed_shelf(rows: JsValue) {
     });
 }
 
+/// 開いている作品の最後に、章・話・場面の木を足す。試験と写真のため。書けなければ偽。
+///
+/// `tree` は `{ kind, title, chars, children }` の配列。`kind` は `"chapter"`・`"episode"`・`"scene"`、`chars` は本文の字数。
+/// 話に場面が無ければ、一緒に作った場面に `chars` 字を書く。
+#[wasm_bindgen]
+pub fn seed_tree(tree: JsValue) -> bool {
+    fn parse(items: &JsValue) -> Vec<TreeSeed> {
+        let get =
+            |item: &JsValue, key: &str| Reflect::get(item, &key.into()).unwrap_or(JsValue::NULL);
+        if !Array::is_array(items) {
+            return Vec::new();
+        }
+        Array::from(items)
+            .iter()
+            .map(|item| TreeSeed {
+                kind: match get(&item, "kind").as_string().as_deref() {
+                    Some("chapter") => Kind::Chapter,
+                    Some("scene") => Kind::Scene,
+                    _ => Kind::Episode,
+                },
+                title: get(&item, "title").as_string().unwrap_or_default(),
+                chars: get(&item, "chars").as_f64().unwrap_or(0.) as usize,
+                children: parse(&get(&item, "children")),
+            })
+            .collect()
+    }
+    let seeds = parse(&tree);
+    with_screen(|screen, _| screen.book.seed_tree(&seeds)).unwrap_or(false)
+}
+
 /// わざと内部のエラーで止める。
 #[wasm_bindgen]
 pub fn crash() {
     panic!("試験のために止める");
+}
+
+/// 設定の窓に、試験のための仮の項目を足す。名前は「仮の項目 n」、分類は「仮の分類 k」で、部品は効かないスイッチ。
+/// 窓の外には何も変えない。
+#[wasm_bindgen]
+pub fn seed_settings(items: usize, categories: usize) {
+    let Some(window) = with_desk(|desk, _| desk.settings_window()) else {
+        return;
+    };
+    if let Some((app, _)) = crate::OPENED.with_borrow(Clone::clone) {
+        app.update(|cx| window.update(cx, |window, cx| window.seed(items, categories, cx)));
+    }
 }

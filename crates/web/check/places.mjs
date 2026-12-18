@@ -7,7 +7,7 @@
 import assert from 'node:assert/strict'
 import { setTimeout as wait } from 'node:timers/promises'
 import { channel, fakeKeyboard, faulty, keyboard, Screen, tell } from './browser.mjs'
-import { direction, ENVS, hand, ONCE } from './misuse.mjs'
+import { direction, ENVS, hand, ONCE, tapShelf } from './misuse.mjs'
 
 const LINE = 'ふつうの1行。'
 
@@ -45,12 +45,8 @@ export const checkPlaces = async ({ check, server }) => {
     const inShelf = (screen) => screen.until((now) => now.place === 'shelf' && now.usable && !now.pending)
     const inWork = (screen) =>
       screen.until((now) => now.place === 'work' && now.mode === 'Writable' && now.status !== undefined)
-    const shelfSpot = (now) => (env.phone ? [now.shelfX, now.shelfY] : [now.railX, now.railY])
-    /** 「本棚へ」を押す。押せる所が描かれるまで待つ。 */
-    const toShelf = async (screen) => {
-      const now = await screen.until((now) => now.place === 'work' && shelfSpot(now)[0] !== undefined)
-      await at(screen).tap(...shelfSpot(now))
-    }
+    /** 「本棚へ」を押す。押せる所が描かれるまで待つ（スマホは「目次」の面の上の「本棚へ」）。 */
+    const toShelf = (screen) => tapShelf(screen, env)
     const openRow = async (screen, index) => {
       const now = await screen.until((now) => now.place === 'shelf' && now.rows[index]?.x !== undefined)
       await at(screen).tap(now.rows[index].x, now.rows[index].y)

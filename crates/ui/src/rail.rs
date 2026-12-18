@@ -57,6 +57,17 @@ pub fn rail_width(kind: Kind) -> f32 {
 impl Rail {
     /// 帯の箱。項目（[`Rail::item`]）を、上から並べる。
     pub fn view(&self, items: Vec<AnyElement>, window: &Window, cx: &App) -> Div {
+        self.view_with_foot(items, Vec::new(), window, cx)
+    }
+
+    /// [`Rail::view`] に、下に寄せる項目 `foot` を足す。上の項目との間は空ける。
+    pub fn view_with_foot(
+        &self,
+        items: Vec<AnyElement>,
+        foot: Vec<AnyElement>,
+        window: &Window,
+        cx: &App,
+    ) -> Div {
         let skin = skin(Part::Rail, cx);
         let c = skin.c;
         let width = rail_width(skin.kind);
@@ -85,6 +96,8 @@ impl Rail {
             .bg(background)
             .children(self.glide.as_ref().map(Glide::mark))
             .children(items)
+            .children((!foot.is_empty()).then(|| div().flex_1()))
+            .children(foot)
     }
 
     /// 帯の項目。押したときの動きは、呼ぶ側が `on_click` で足す。

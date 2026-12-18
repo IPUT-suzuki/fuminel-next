@@ -15,7 +15,7 @@ mod layout;
 mod paragraph;
 
 pub use document::{Document, Paragraph};
-pub use editor::{Decorations, Editor, Movement, Outline};
+pub use editor::{Decorations, Editor, Movement, Outline, Viewpoint};
 pub use jlreq::Affinity;
 pub use layout::{Glyph, GlyphKind, Goal, Metrics, Span, Typesetter};
 pub use model::parse;

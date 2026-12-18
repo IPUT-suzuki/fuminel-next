@@ -6,14 +6,14 @@ use std::{
     time::Duration,
 };
 
-use app::{Access, Problem, StorageError};
+use app::{Access, Carry, Problem, StorageError};
 use editor_view::{EditorEvent, EditorView, Mode};
 use fonts::Fonts;
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, ClipboardItem, Context, Entity, EventEmitter,
     FontWeight, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, MouseButton,
-    ParentElement as _, Pixels, Render, SharedString, Styled as _, Subscription, Task, Window,
-    actions, canvas, div, prelude::FluentBuilder as _, px,
+    MouseDownEvent, ParentElement as _, Pixels, Render, SharedString, Styled as _, Subscription,
+    Task, Window, actions, canvas, div, prelude::FluentBuilder as _, px,
 };
 use js_sys::Function;
 use platform_web::Closing;
@@ -23,7 +23,8 @@ use wasm_bindgen::JsValue;
 use crate::{
     book::{Book, Library},
     messages,
-    settings::{SIZES, Settings},
+    settings::{self, SIZES, Settings},
+    side::{Side, Toc},
 };
 
 actions!(screen, [Save]);
@@ -61,6 +62,8 @@ enum Rescue {
 pub enum ScreenEvent {
     /// 利用者が「本棚へ」を押した
     ToShelf,
+    /// 「表示」の「ほかの設定」が押された
+    OpenSettings,
     /// 閉じる流れ（[`Screen::leave`]）が済んだ。書いたものは、全部端末に残っている
     Left,
     /// 閉じる流れをやめて、作品に残る。保存できなかったときなど
@@ -104,10 +107,20 @@ struct TitleField {
 }
 
 pub struct Screen {
-    book: Book,
+    /// 設定が替わったら、本文の組み方を合わせる
+    _settings: Subscription,
+    /// 「表示」のメニューの「ほかの設定」の場所（試験用）
+    more_spot: Rc<Cell<Bounds<Pixels>>>,
+    pub(crate) book: Book,
     fonts: Fonts,
-    editor: Entity<EditorView>,
-    settings: Settings,
+    pub(crate) editor: Entity<EditorView>,
+    /// 開いている左の面。パソコンは作品を開いたときに目次を開いておく
+    pub(crate) side: Option<Side>,
+    /// 画面の大きさが決まったら、広ければ目次を開く（まだ決めていない）
+    pub(crate) side_auto: bool,
+    pub(crate) toc: Toc,
+    /// 面を閉じた直後に、連打の続きの押しを本文に届けない（#319）
+    pub(crate) carry: Carry,
     /// 作品を開けるか、開けないと分かったら1度だけ呼ぶ
     ready: Option<Function>,
     opened: bool,
@@ -131,8 +144,6 @@ pub struct Screen {
     departing: bool,
     /// 本棚へ戻る流れが済んだと、根元に知らせた
     left: bool,
-    /// 「本棚へ」のボタンの場所（試験用）
-    shelf_button: Rc<Cell<Bounds<Pixels>>>,
     /// 窓のボタンの場所（試験用）
     dialog_buttons: Rc<RefCell<Vec<Bounds<Pixels>>>>,
     /// ブラウザに、データを消さないよう頼んだ
@@ -174,8 +185,7 @@ impl Screen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let settings = Settings::load();
-        ui::set_look(settings.look, settings.tuning, settings.dark, cx);
+        let settings = settings::get(cx);
         // 題名用・数字用の書体は、画面が出たあとに読む
         crate::looks::load_used(cx);
         let changed = Self::from_outside(window, cx, |screen, (), window, cx| {
@@ -198,11 +208,20 @@ impl Screen {
         editor.update(cx, |editor, cx| editor.focus(window, cx));
         // 保存の機能が無いブラウザでは、開く前に分かる
         cx.on_next_frame(window, Self::on_work_changed);
+        let observed = cx.observe_global_in::<Settings>(window, |screen, window, cx| {
+            screen.sync_layout(window, cx);
+            cx.notify();
+        });
         Self {
+            _settings: observed,
+            more_spot: Rc::default(),
             book,
             fonts,
             editor,
-            settings,
+            side: None,
+            side_auto: true,
+            toc: Toc::new(),
+            carry: Carry::new(),
             ready,
             opened: false,
             menu_open: false,
@@ -218,7 +237,6 @@ impl Screen {
             renewing: false,
             departing: false,
             left: false,
-            shelf_button: Rc::default(),
             dialog_buttons: Rc::default(),
             kept: false,
             _edited: edited,
@@ -293,6 +311,11 @@ impl Screen {
             self.editor
                 .update(cx, |editor, cx| editor.take_in(window, cx));
         }
+        // ページを離れるか隠すので、場面ごとの位置を端末に残す
+        if reason == Closing::Leaving {
+            self.keep_place(cx);
+            self.book.save_spots();
+        }
         // 移せずに戻ることも、隠れただけのこともあるので、欄は閉じない
         if let Some(title) = self.unsaved_title(cx)
             && self.book.set_title(title)
@@ -363,6 +386,7 @@ impl Screen {
             self.kept = true;
             platform_web::keep_data();
         }
+        self.refresh_toc();
         self.renew(window, cx);
         self.depart(window, cx);
         self.settle(cx);
@@ -471,7 +495,7 @@ impl Screen {
         }));
     }
 
-    fn focus_editor(&self, window: &mut Window, cx: &mut App) {
+    pub(crate) fn focus_editor(&self, window: &mut Window, cx: &mut App) {
         let focus = gpui::Focusable::focus_handle(self.editor.read(cx), cx);
         window.focus(&focus, cx);
     }
@@ -479,34 +503,20 @@ impl Screen {
     fn change_settings(
         &mut self,
         change: impl FnOnce(&mut Settings),
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        change(&mut self.settings);
-        self.settings.save();
-        let now = ui::look(cx);
-        if ui::palette(cx).dark != self.settings.dark
-            || now.kind != self.settings.look
-            || now.tuning != self.settings.tuning
-        {
-            ui::set_look(
-                self.settings.look,
-                self.settings.tuning,
-                self.settings.dark,
-                cx,
-            );
-            crate::looks::load_used(cx);
-        }
-        self.sync_layout(window, cx);
-        cx.notify();
+        // 本文と見た目への反映は、`observe_global_in` が受ける
+        settings::change(cx, change);
     }
 
     /// 向きと、キーボードに隠れた高さを、本文の部品に伝える。画面が横長になったときも、ここで替わる。
     fn sync_layout(&self, window: &Window, cx: &mut Context<Self>) {
         let whole = window.viewport_size();
-        let style = self.settings.style(whole.width > whole.height);
+        let settings = settings::get(cx);
+        let style = settings.style(whole.width > whole.height);
         // スマホで縦書きのときだけ、キーボードに隠れたぶんを、左の引きと右の拡大に分ける
-        let split = self.settings.phone && self.settings.vertical;
+        let split = settings.phone && settings.vertical;
         let hidden = self.room.map(|room| room.hidden).filter(|_| split);
         self.editor.update(cx, |editor, cx| {
             editor.set_style(style, cx);
@@ -835,8 +845,11 @@ impl Screen {
         }))
         .child(Icon::Redo.shown(ui::ink(false, cx), 16., cx))
         .when(wide, |this| this.child("やり直す"));
-        // 狭い画面には左の帯が無いので、題名の左に置く（広い画面は、根元が帯に置く）
-        let shelf = (!wide).then(|| self.render_shelf_button(window, cx));
+        // 狭い画面には左の帯が無いので、題名の左に「目次」を置く（広い画面は、根元が帯に置く）
+        let shelf = (!wide).then(|| self.render_toc_button(window, cx));
+        if wide {
+            self.toc.opener.set(Bounds::default());
+        }
         div()
             .flex_none()
             .h(px(48.))
@@ -880,23 +893,23 @@ impl Screen {
             .child(self.render_view_menu(window, cx))
     }
 
-    /// 狭い画面の、本棚へ戻るボタン。
-    fn render_shelf_button(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let bounds = self.shelf_button.clone();
-        ui::button("to-shelf", window, cx)
+    /// 狭い画面の、目次を開くボタン。
+    fn render_toc_button(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let bounds = self.toc.opener.clone();
+        ui::button("to-toc", window, cx)
             // 題名の左に、決まった幅で置く（試験が、題名の押す所をここから数える）
             .w(px(56.))
             .justify_center()
             .px(px(8.))
             // 押しても、本文から焦点を取らない。保存を待つ間も、打った字を受けられる
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(ScreenEvent::ToShelf)))
+            .on_click(cx.listener(|screen, _, window, cx| screen.toggle_toc(window, cx)))
             .child(
                 canvas(move |at, _, _| bounds.set(at), |_, (), _, _| {})
                     .absolute()
                     .size_full(),
             )
-            .child("本棚へ")
+            .child("目次")
             .into_any_element()
     }
 
@@ -909,7 +922,11 @@ impl Screen {
             .child("表示");
         let screen = cx.weak_entity();
         let opened = screen.clone();
-        let settings = self.settings;
+        let settings = settings::get(cx);
+        let more_spot = self.more_spot.clone();
+        if !self.menu_open {
+            more_spot.set(Bounds::default());
+        }
         ui::Popover::new("view-menu")
             .anchor(gpui::Anchor::TopRight)
             .offset(px(4.))
@@ -973,6 +990,19 @@ impl Screen {
                     .child(group("書き方", direction.into_any_element()))
                     .child(group("文字の大きさ", size.into_any_element()))
                     .child(group("明るさ", theme.into_any_element()))
+                    .child({
+                        let screen = screen.clone();
+                        ui::button("view-more", window, cx)
+                            .on_click(move |_, _, cx| {
+                                let _ = screen.update(cx, |screen, cx| {
+                                    screen.menu_open = false;
+                                    cx.emit(ScreenEvent::OpenSettings);
+                                    cx.notify();
+                                });
+                            })
+                            .child(crate::shelf_ops::measured(more_spot.clone()))
+                            .child("ほかの設定 ›")
+                    })
             })
     }
 
@@ -1161,6 +1191,7 @@ impl Screen {
         set("access", format!("{:?}", self.book.access()).into());
         set("mode", format!("{:?}", editor.mode()).into());
         set("saved", self.book.is_saved().into());
+        set("canUndo", editor.can_undo().into());
         set("status", self.status(cx).map(|(text, _)| text).into());
         set("title", self.book.title().into());
         let field = self.title.as_ref();
@@ -1173,21 +1204,21 @@ impl Screen {
         set("titleH", f64::from(height).into());
         set("count", (editor.character_count() as f64).into());
         set("vertical", editor.style().vertical.into());
-        set("phone", self.settings.phone.into());
-        set("size", self.settings.size.into());
+        set("phone", settings::get(cx).phone.into());
+        let more = self.more_spot.get();
+        if more.size.width > px(0.) {
+            set("viewMoreX", f32::from(more.center().x).into());
+            set("viewMoreY", f32::from(more.center().y).into());
+        }
+        set("size", settings::get(cx).size.into());
         if let Some(room) = self.room {
             set("roomTop", f32::from(room.top).into());
             set("roomHeight", f32::from(room.height).into());
         }
-        set("dark", self.settings.dark.into());
+        set("dark", settings::get(cx).dark.into());
         set("departing", self.departing.into());
         set("name", self.book.name().into());
-        let button = self.shelf_button.get();
-        if button.size.width > px(0.) {
-            let center = button.center();
-            set("shelfX", f32::from(center.x).into());
-            set("shelfY", f32::from(center.y).into());
-        }
+        self.probe_side(set);
         let spots = js_sys::Array::new();
         if self.dialog().is_some() {
             for at in self.dialog_buttons.borrow().iter() {
@@ -1249,6 +1280,29 @@ impl Render for Screen {
         let toast = self.toast.as_ref().map(|(text, _)| text.clone());
         self.follow_keyboard(window, cx);
         self.sync_layout(window, cx);
+        self.open_side_when_wide(window);
+        let side = self.render_side(window, cx);
+        let (wide_side, narrow_side) = if ui::is_narrow(window) {
+            (None, side)
+        } else {
+            (side, None)
+        };
+        let main = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(self.render_bar(window, cx))
+            .children(self.render_notice(window, cx))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.editor.clone()),
+            );
         let screen = div()
             .absolute()
             .top(self.room.map_or(px(0.), |room| room.top))
@@ -1258,21 +1312,20 @@ impl Render for Screen {
                 None => this.h_full(),
             })
             .flex()
-            .flex_col()
             .text_color(colors.text)
             .font_family(ui::font(cx))
             .font_weight(FontWeight::NORMAL)
             .text_size(ui::TEXT)
             .on_action(cx.listener(|screen, _: &Save, _, _| screen.book.save_now()))
-            .child(self.render_bar(window, cx))
-            .children(self.render_notice(window, cx))
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .child(self.editor.clone()),
-            )
+            // 面を閉じる前から続く連打の押しは、本文に届けない
+            .capture_any_mouse_down(cx.listener(|screen, event: &MouseDownEvent, _, cx| {
+                if !screen.carry.accepts(event.click_count) {
+                    cx.stop_propagation();
+                }
+            }))
+            .children(wide_side)
+            .child(main)
+            .children(narrow_side)
             .when_some(toast, |this, text| {
                 this.child(
                     div()

@@ -457,7 +457,8 @@ impl PartsPage {
                 let row = table.row(
                     index,
                     Entry {
-                        id,
+                        id: id.into(),
+                        dim: false,
                         label: SharedString::from(label),
                         count: count.map(SharedString::from),
                         indent,
