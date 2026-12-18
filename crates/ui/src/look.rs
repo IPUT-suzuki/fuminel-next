@@ -5,7 +5,11 @@
 
 use gpui::{App, Global, Hsla, Pixels, px};
 
-use crate::{color::on, shelf::spine_color, theme::Palette};
+use crate::{
+    color::{WHITE, hex, luminance, on, readable},
+    shelf::spine_color,
+    theme::Palette,
+};
 
 /// 5つの見た目。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -418,6 +422,20 @@ impl Look {
         self.skin_of(kind, palette)
     }
 
+    /// 入力欄で字を選んだときの、（欄の字の色, 選びの色）。選びの色は透けない色で、字がその上で読める
+    /// （比が4.5以上）。選びの色は、飾りの色の色合いを残し、字の色と反対のほうへ寄せて決める（#468）。
+    pub fn field_selected(&self) -> (Hsla, Hsla) {
+        let skin = self.skin(Part::Field);
+        let c = skin.c;
+        let text = crate::field::ink(skin.kind, c);
+        let toward = if luminance(text) < 0.18 {
+            hex(WHITE)
+        } else {
+            hex(0x000000)
+        };
+        (text, readable(c.accent, text, toward, 4.5))
+    }
+
     /// 探す欄などの、何も打っていないときの薄い字の色。
     pub fn field_hint(&self) -> Hsla {
         let skin = self.skin(Part::Field);
@@ -492,6 +510,41 @@ mod tests {
                             ratio >= 4.5,
                             "{} {} {:?} {name}：{ratio:.2}",
                             kind.name(),
+                            if dark { "暗い" } else { "明るい" },
+                            accent.map(|color| format!("{color:06x}"))
+                        );
+                    }
+                }
+            }
+        }
+    }
+
+    /// 題名の入力欄で字を全部選んだとき（#468）、選んだ字が、選びの色の上で読める。
+    /// 5つの見た目の全部と、部品ごとに見た目を替えた場合、明るい・暗い、飾りの色の全部で。
+    #[test]
+    fn selected_text_in_a_field_is_readable() {
+        for kind in Kind::ALL {
+            for field_kind in std::iter::once(None).chain(Kind::ALL.map(Some)) {
+                for dark in [false, true] {
+                    for accent in std::iter::once(None).chain(ACCENTS.map(|(color, _)| Some(color)))
+                    {
+                        let mut tuning = Tuning {
+                            accent,
+                            ..Tuning::default()
+                        };
+                        tuning.parts[Part::Field.index()] = field_kind;
+                        let look = apply(kind, &tuning, dark);
+                        let (text, selection) = look.field_selected();
+                        assert!(
+                            (selection.a - 1.).abs() < f32::EPSILON,
+                            "選びの色は、下の色と混ざらない色にする"
+                        );
+                        let ratio = contrast(text, selection);
+                        assert!(
+                            ratio >= 4.5,
+                            "{} 欄は{} {} {:?}：{ratio:.2}",
+                            kind.name(),
+                            field_kind.map_or("そのまま", Kind::name),
                             if dark { "暗い" } else { "明るい" },
                             accent.map(|color| format!("{color:06x}"))
                         );

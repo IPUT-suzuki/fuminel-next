@@ -205,10 +205,11 @@ export const checkLooks = async ({ check, server }) => {
         assert.ok(busy.titleW >= needed, `保存中の題名の幅が足りない（${busy.titleW}、${busy.status}）`)
         await screen.page.touchscreen.tap(busy.titleX + busy.titleW / 2, busy.titleY + busy.titleH / 2)
         await screen.until((now) => now.titleField !== undefined)
-        assert.equal(await screen.text(), '本文のはじまり', '題名を押したのに、本文が変わった')
+        assert.equal(await screen.text(), '本文のはじまり', '帯の名前を押したのに、本文が変わった')
+        // 帯の名前は、今の場面（題名の無い話は話）の名前。押して直すと、その名前が替わる（作品の題名は目次から直す。#468）
         await screen.commit(TITLE)
         await screen.press('Enter')
-        await screen.until((now) => now.title === TITLE && now.status === '保存済み')
+        await screen.until((now) => now.barName === TITLE && now.status === '保存済み')
         const saved = await screen.probe()
         assert.ok(saved.titleW >= needed, `題名を付けたあとの幅が足りない（${saved.titleW}）`)
         assert.equal(await screen.text(), '本文のはじまり')

@@ -154,14 +154,14 @@ export const checkPlaces = async ({ check, server }) => {
 
     if (env.vertical || env.phone) {
       // 題名の欄は書く向きに関わらないので、縦書きのほか、スマホで1つ（横書きは縦書きと同じ欄）
-      await check(`行き来：${env.name}：題名を直している途中で「本棚へ」を押すと、題名が入って残る`, async ({ context }) => {
+      await check(`行き来：${env.name}：題名を直している途中で本棚へ戻ると、題名が入って残る`, async ({ context }) => {
         const screen = await shelf(context)
         await fresh(screen, '本文')
-        await at(screen).tap(...env.title)
-        await screen.until((now) => now.titleField !== undefined)
+        // 作品の題名は、目次の「題名を変える」の窓で直す。窓は覆いかぶさるので、本棚へはブラウザの「戻る」で行く
+        await screen.openWorkTitle(env.phone)
         await screen.commit('灯台守の')
         await screen.compose('娘')
-        await toShelf(screen)
+        await screen.page.goBack()
         const shown = await screen.until((now) => now.place === 'shelf' && now.rows[0]?.title === '灯台守の娘')
         assert.equal(shown.rows.length, 1)
         await openRow(screen, 0)

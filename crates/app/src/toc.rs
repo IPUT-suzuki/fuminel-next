@@ -422,6 +422,273 @@ pub fn moves(state: &State, node: NodeId) -> Moves {
     found
 }
 
+// --- つかんで動かす（#468） ---
+
+/// 置く所。[`drop_place`] の結果。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Landing {
+    /// 動かしたあとの親
+    pub parent: Option<NodeId>,
+    /// 同じ親の下で、すぐ前に置く節。無ければ先頭
+    pub after: Option<NodeId>,
+    /// 線を出す行の間。0 はいちばん上、行の数はいちばん下
+    pub line: usize,
+    /// 線の字下げ。場面の下は 1、そのほかは 0
+    pub depth: usize,
+    /// 今と同じ所。離しても何もしない（線も出さない）
+    pub stays: bool,
+}
+
+/// 目次の行を、動かせる節ごとに見た形。
+struct Item {
+    /// 先頭の行
+    start: usize,
+    /// 塊の終わりの次の行
+    end: usize,
+    node: NodeId,
+    parent: Option<NodeId>,
+    kind: Held,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Held {
+    Chapter,
+    Episode,
+    Scene,
+}
+
+/// 塊の読み取り。章の見出し・話の見出し・場面の行・場面が1つの話の1行を、1つずつ節にする。
+fn items(lines: &[TocLine]) -> Vec<Item> {
+    let mut found: Vec<Item> = Vec::new();
+    let mut chapter: Option<NodeId> = None;
+    let mut episode: Option<NodeId> = None;
+    for (at, line) in lines.iter().enumerate() {
+        let (node, parent, kind) = match line {
+            TocLine::Chapter { node, .. } => {
+                chapter = Some(*node);
+                episode = None;
+                (*node, None, Held::Chapter)
+            }
+            TocLine::Outside => {
+                chapter = None;
+                episode = None;
+                continue;
+            }
+            TocLine::Episode { node, .. } => {
+                episode = Some(*node);
+                (*node, chapter, Held::Episode)
+            }
+            TocLine::Scene {
+                node,
+                scene,
+                indent,
+                ..
+            } => {
+                if *indent {
+                    (*node, episode, Held::Scene)
+                } else {
+                    episode = None;
+                    // 話の1行は、話として動かす
+                    let kind = if node == scene {
+                        Held::Scene
+                    } else {
+                        Held::Episode
+                    };
+                    (*node, chapter, kind)
+                }
+            }
+        };
+        found.push(Item {
+            start: at,
+            end: at + 1,
+            node,
+            parent,
+            kind,
+        });
+    }
+    // 塊の終わり：章は次の章か区切りまで、話の見出しは字下げした場面の続くところまで
+    for item in &mut found {
+        item.end = match item.kind {
+            Held::Chapter => lines[item.start + 1..]
+                .iter()
+                .position(|line| matches!(line, TocLine::Chapter { .. } | TocLine::Outside))
+                .map_or(lines.len(), |at| item.start + 1 + at),
+            Held::Episode if matches!(lines[item.start], TocLine::Episode { .. }) => lines
+                [item.start + 1..]
+                .iter()
+                .position(|line| !matches!(line, TocLine::Scene { indent: true, .. }))
+                .map_or(lines.len(), |at| item.start + 1 + at),
+            _ => item.start + 1,
+        };
+    }
+    found
+}
+
+/// 行の間 `gap`（0 はいちばん上、行の数はいちばん下）に、`dragged` を置く所を決める。
+///
+/// 動かす節とその下の行は自分の塊とし、`gap` が塊の中か、塊のすぐ上・すぐ下なら今と同じ所
+/// （[`Landing::stays`]）。それ以外は、`gap` のすぐ上の行から、親とすぐ前の節を決める。置けない所と、
+/// 一覧に無い節（ゴミ箱の中）は `None`。結果が今の親と今のすぐ前の兄弟と同じときも `stays`。
+pub fn drop_place(lines: &[TocLine], dragged: NodeId, gap: usize) -> Option<Landing> {
+    if gap > lines.len() {
+        return None;
+    }
+    let all = items(lines);
+    let held = all.iter().find(|item| item.node == dragged)?;
+    let depth_of = |kind: Held, indent: bool| usize::from(kind == Held::Scene && indent);
+    let indented = matches!(lines[held.start], TocLine::Scene { indent: true, .. });
+    let current = {
+        let before = all
+            .iter()
+            .rfind(|item| item.start < held.start && item.parent == held.parent);
+        (held.parent, before.map(|item| item.node))
+    };
+    let land = |parent, after, line, depth| Landing {
+        parent,
+        after,
+        line,
+        depth,
+        stays: (parent, after) == current,
+    };
+    if (held.start..=held.end).contains(&gap) {
+        return Some(Landing {
+            parent: current.0,
+            after: current.1,
+            line: gap,
+            depth: depth_of(held.kind, indented),
+            stays: true,
+        });
+    }
+    // すぐ上の行
+    let Some(above) = gap.checked_sub(1).map(|at| &lines[at]) else {
+        return match held.kind {
+            Held::Scene => None,
+            Held::Episode | Held::Chapter => Some(land(None, None, 0, 0)),
+        };
+    };
+    let above_at = gap - 1;
+    // すぐ上の行を含む節（話の見出し・話の1行・場面・章）
+    let containing = |kind: Held| {
+        all.iter()
+            .rev()
+            .find(|item| item.kind == kind && (item.start..item.end).contains(&above_at))
+    };
+    let top_of = || {
+        all.iter()
+            .find(|item| item.parent.is_none() && (item.start..item.end).contains(&above_at))
+    };
+    match held.kind {
+        Held::Scene => match above {
+            TocLine::Scene {
+                node, indent: true, ..
+            } => {
+                let episode = containing(Held::Scene)?.parent;
+                Some(land(episode, Some(*node), gap, 1))
+            }
+            TocLine::Episode { node, .. } => Some(land(Some(*node), None, gap, 1)),
+            TocLine::Scene { node, scene, .. } if node != scene => {
+                Some(land(Some(*node), Some(*scene), gap, 1))
+            }
+            _ => None,
+        },
+        Held::Episode => match above {
+            TocLine::Chapter { node, .. } => Some(land(Some(*node), None, gap, 0)),
+            TocLine::Outside => {
+                let chapter = lines[..above_at].iter().rev().find_map(|line| match line {
+                    TocLine::Chapter { node, .. } => Some(*node),
+                    _ => None,
+                })?;
+                Some(land(None, Some(chapter), gap, 0))
+            }
+            TocLine::Scene {
+                node,
+                scene,
+                indent: false,
+                ..
+            } if node == scene => {
+                let loose = all.iter().find(|item| item.node == *node)?;
+                Some(land(loose.parent, Some(loose.node), gap, 0))
+            }
+            TocLine::Scene { .. } | TocLine::Episode { .. } => {
+                // 話の見出し・話の中の場面・話の1行：その話の塊の下に置く
+                let episode = all.iter().rev().find(|item| {
+                    item.kind == Held::Episode && (item.start..item.end).contains(&above_at)
+                })?;
+                Some(land(episode.parent, Some(episode.node), episode.end, 0))
+            }
+        },
+        Held::Chapter => {
+            let top = match above {
+                TocLine::Outside => all
+                    .iter()
+                    .rev()
+                    .find(|item| item.kind == Held::Chapter && item.end <= above_at)?,
+                _ => top_of()?,
+            };
+            Some(land(None, Some(top.node), top.end, 0))
+        }
+    }
+}
+
+/// つかんだまま、目次の端へ寄せたときの自動の送り（1コマの px）。`pos` は一覧の上端からの距離、
+/// `height` は一覧の高さ。上の端は負（上へ）、下の端は正（下へ）。端から 32px 以内で、端に近いほど速く
+/// 2〜12px。一覧の外に出たら 0。
+pub fn edge_scroll(pos: f32, height: f32) -> f32 {
+    const EDGE: f32 = 32.;
+    const SLOWEST: f32 = 2.;
+    const FASTEST: f32 = 12.;
+    if !pos.is_finite() || !height.is_finite() || pos < 0. || pos > height {
+        return 0.;
+    }
+    let speed = |closeness: f32| SLOWEST + (FASTEST - SLOWEST) * closeness.clamp(0., 1.);
+    if pos <= EDGE {
+        -speed((EDGE - pos) / EDGE)
+    } else if pos >= height - EDGE {
+        speed((pos - (height - EDGE)) / EDGE)
+    } else {
+        0.
+    }
+}
+
+/// 上の帯に出す、今の場面の名前（#468）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Banner {
+    /// 帯の名前。目次の行の名前と同じ決まり
+    pub name: String,
+    /// 名前の前に薄く添える話の名前。パソコンで、場面が2つ以上の話の中にいるときだけ
+    pub lead: Option<String>,
+    /// 帯で名前を直す相手の節。場面が1つで題名の無い話は、話
+    pub target: NodeId,
+}
+
+/// 今の場面 `scene` の帯の名前を、目次の行から決める。`wide` はパソコン。一覧に無ければ `None`。
+pub fn banner(lines: &[TocLine], scene: NodeId, wide: bool) -> Option<Banner> {
+    let at = lines
+        .iter()
+        .position(|line| matches!(line, TocLine::Scene { scene: s, .. } if *s == scene))?;
+    let line = &lines[at];
+    let TocLine::Scene { node, ordinal, .. } = line else {
+        return None;
+    };
+    let lead = (wide && ordinal.is_some())
+        .then(|| {
+            let head = lines[..at]
+                .iter()
+                .rposition(|line| matches!(line, TocLine::Episode { .. }))?;
+            let scenes = lines[head + 1..]
+                .iter()
+                .take_while(|line| matches!(line, TocLine::Scene { indent: true, .. }))
+                .count();
+            (scenes >= 2).then(|| lines[head].label())
+        })
+        .flatten();
+    Some(Banner {
+        name: line.label(),
+        lead,
+        target: *node,
+    })
+}
+
 /// 試験と写真のために作る木の1節。`kind` は章・話・場面。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TreeSeed {

@@ -1310,3 +1310,90 @@ fn ぶら下がった字は選択の帯と押した位置が合う() {
         );
     }
 }
+
+// --- 場面を行き来しても、元に戻す控えを使える（#468、#379） ---
+
+#[test]
+fn 場面を離れて戻っても_元に戻す控えを使える() {
+    let mut page = page("前後");
+    page.put_caret(0, 3);
+    page.write("あ");
+    page.write("い");
+    assert_eq!(page.body(), "前あい後");
+    // 別の場面を開くと、エディタの控えは捨てられる。離れる前に取り出しておく
+    let shelved = page.shelve();
+    let at = page.viewpoint().unwrap();
+    let body = page.replica.view().body(HOME).to_vec();
+    page.editor.open_at_viewpoint(&body, &at);
+    assert!(!page.can_undo(), "開き直すと、控えは空から始まる");
+    // 戻ったとき、離れる前と同じ本文なら、控えを戻せる
+    assert!(page.editor.resume(shelved, &body));
+    assert!(page.can_undo());
+    assert!(page.undo_once());
+    assert_eq!(page.body(), "前後");
+    assert!(!page.undo_once());
+    assert!(page.redo_once());
+    assert_eq!(page.body(), "前あい後");
+}
+
+#[test]
+fn 場面を戻ってから続けて打った字は_離れる前の字とまとめて戻さない() {
+    let mut page = page("前後");
+    page.put_caret(0, 3);
+    page.write("あ");
+    let shelved = page.shelve();
+    let at = page.viewpoint().unwrap();
+    let body = page.replica.view().body(HOME).to_vec();
+    page.editor.open_at_viewpoint(&body, &at);
+    assert!(page.editor.resume(shelved, &body));
+    page.write("い");
+    assert_eq!(page.body(), "前あい後");
+    assert!(page.undo_once());
+    assert_eq!(page.body(), "前あ後", "戻ったあとに打った字だけが消える");
+    assert!(page.undo_once());
+    assert_eq!(page.body(), "前後");
+}
+
+#[test]
+fn 離れている間に本文が変わったら_控えは捨てる() {
+    let mut pair = Pair::new("あいう");
+    pair.pages[0].put_caret(0, 0);
+    pair.pages[0].write("X");
+    pair.send(0);
+    pair.settle();
+    let shelved = pair.pages[0].shelve();
+    // 離れている間に、ほかの端末が同じ段落に書く
+    pair.pages[1].put_caret(0, 0);
+    pair.pages[1].write("Y");
+    pair.send(1);
+    pair.settle();
+    let at = pair.pages[0].viewpoint().unwrap();
+    let body = pair.pages[0].replica.view().body(HOME).to_vec();
+    pair.pages[0].editor.open_at_viewpoint(&body, &at);
+    assert!(
+        !pair.pages[0].editor.resume(shelved, &body),
+        "変わった本文には、古い控えを当てない"
+    );
+    assert!(!pair.pages[0].can_undo());
+    let before = pair.pages[0].body();
+    assert!(!pair.pages[0].undo_once());
+    assert_eq!(pair.pages[0].body(), before, "戻せない控えで本文が変わった");
+}
+
+#[test]
+fn 控えを持ち出すと_やり直しの控えも一緒に戻る() {
+    let mut page = page("前後");
+    page.put_caret(0, 3);
+    page.write("あ");
+    assert!(page.undo_once());
+    assert!(page.can_redo());
+    let shelved = page.shelve();
+    let at = page.viewpoint().unwrap();
+    let body = page.replica.view().body(HOME).to_vec();
+    page.editor.open_at_viewpoint(&body, &at);
+    assert!(page.editor.resume(shelved, &body));
+    // やり直しも一緒に戻る（同じ本文だから、そのまま使える）
+    assert!(page.can_redo());
+    assert!(page.redo_once());
+    assert_eq!(page.body(), "前あ後");
+}

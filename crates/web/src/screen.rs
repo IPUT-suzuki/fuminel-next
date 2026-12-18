@@ -7,7 +7,7 @@ use std::{
 };
 
 use app::{Access, Carry, Problem, StorageError};
-use editor_view::{EditorEvent, EditorView, Mode};
+use editor_view::{EditorEvent, EditorView, Mode, Shelved};
 use fonts::Fonts;
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, ClipboardItem, Context, Entity, EventEmitter,
@@ -37,7 +37,7 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     ]
 }
 
-const UNTITLED: &str = "無題の作品";
+pub(crate) const UNTITLED: &str = "無題の作品";
 
 /// 打ち続けている間は「保存しています」のままにして、ちらつかせない。
 const SETTLED: Duration = Duration::from_millis(400);
@@ -100,9 +100,11 @@ thread_local! {
     static TITLE_BOUNDS: std::cell::Cell<[f32; 4]> = const { std::cell::Cell::new([0.; 4]) };
 }
 
-/// 直している途中の題名。
+/// 直している途中の、上の帯の名前。
 struct TitleField {
     input: Entity<InputState>,
+    /// 名前を直している節。欄を開いたときの帯の節で、途中で場面を移っても変わらない
+    target: model::NodeId,
     /// 直し始める前の題名。取りやめたら、ここに戻す
     before: String,
     /// 確定したが、まだ書けていない
@@ -125,6 +127,10 @@ pub struct Screen {
     /// 画面の大きさが決まったら、広ければ目次を開く（まだ決めていない）
     pub(crate) side_auto: bool,
     pub(crate) toc: Toc,
+    /// 離れた場面ごとの、元に戻す控え。作品を閉じるまで覚える（#379）。古いものから捨てる
+    pub(crate) shelved: std::collections::VecDeque<(model::NodeId, Shelved)>,
+    /// 上の帯に出している名前（試験用。描くたびに替える）
+    bar: std::cell::RefCell<Option<app::Banner>>,
     /// 面を閉じた直後に、連打の続きの押しを本文に届けない（#319）
     pub(crate) carry: Carry,
     /// 作品を開けるか、開けないと分かったら1度だけ呼ぶ
@@ -228,6 +234,8 @@ impl Screen {
             side: None,
             side_auto: true,
             toc: Toc::new(),
+            shelved: std::collections::VecDeque::new(),
+            bar: std::cell::RefCell::new(None),
             carry: Carry::new(),
             ready,
             opened: false,
@@ -286,15 +294,13 @@ impl Screen {
     /// 閉じると失う文があるか。
     pub fn has_unsaved(&self, cx: &App) -> bool {
         let text = self.is_at_risk() && self.rescue != Rescue::Copied;
-        self.opened && !self.leaving && (text || self.unsaved_title(cx).is_some())
+        self.opened && !self.leaving && (text || self.unsaved_any_title(cx))
     }
 
     /// 描けなくなったので、保存の間隔を待たずに、今ある本文と打ちかけの題名を保存へ回す（#357）。
     /// 閉じるとき（`Closing::Leaving`）と同じく、題名の欄に打ちかけの字を入れてから呼ぶ。
     pub fn save_now(&mut self, cx: &mut Context<Self>) {
-        if let Some(title) = self.unsaved_title(cx)
-            && self.book.set_title(title)
-        {
+        if self.flush_titles(cx) {
             self.settle(cx);
             cx.notify();
         }
@@ -324,9 +330,7 @@ impl Screen {
             self.book.save_spots();
         }
         // 移せずに戻ることも、隠れただけのこともあるので、欄は閉じない
-        if let Some(title) = self.unsaved_title(cx)
-            && self.book.set_title(title)
-        {
+        if self.flush_titles(cx) {
             self.settle(cx);
             cx.notify();
         }
@@ -445,7 +449,7 @@ impl Screen {
         })
     }
 
-    fn settle(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn settle(&mut self, cx: &mut Context<Self>) {
         if !self.book.is_saved() {
             self.saved = false;
             self.settling = None;
@@ -555,6 +559,7 @@ impl Screen {
         });
     }
 
+    /// 上の帯に出している名前を直す欄を開く。直す相手は、開いたときの帯の節（場面か、場面1つの話）。
     fn edit_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if self.book.access() != Access::Writing
             || self.editor.read(cx).mode() == Mode::Waiting
@@ -562,9 +567,14 @@ impl Screen {
         {
             return;
         }
-        let before = self.book.title();
+        let Some(banner) = self.bar_banner(window) else {
+            return;
+        };
+        let target = banner.target;
+        let before = self.book.node_title(target).unwrap_or_default();
+        let placeholder = SharedString::from(banner.name);
         let input = cx.new(|cx| {
-            let mut input = InputState::new(window, cx).placeholder(UNTITLED);
+            let mut input = InputState::new(window, cx).placeholder(placeholder);
             input.set_value(before.clone(), window, cx);
             input
         });
@@ -588,6 +598,7 @@ impl Screen {
         );
         self.title = Some(TitleField {
             input,
+            target,
             before,
             confirmed: false,
             _events: events,
@@ -595,17 +606,51 @@ impl Screen {
         cx.notify();
     }
 
-    /// 題名の欄にある、まだ作品に入れていない題名。
+    /// 帯の名前の欄にある、まだ節に入れていない名前。
     fn unsaved_title(&self, cx: &App) -> Option<String> {
-        let value = self.title.as_ref()?.input.read(cx).value();
+        let field = self.title.as_ref()?;
+        let value = field.input.read(cx).value();
         let title = value.trim();
-        (title != self.book.title()).then(|| title.to_owned())
+        let now = self.book.node_title(field.target)?;
+        (title != now).then(|| title.to_owned())
     }
 
-    /// 題名を確定して、欄を閉じる。今は書けなければ、欄を残して偽を返す。
+    /// 帯の名前と、目次の上の作品の題名の窓の、まだ入れていない字があるか。
+    pub(crate) fn unsaved_any_title(&self, cx: &App) -> bool {
+        self.unsaved_title(cx).is_some() || self.unsaved_work_title(cx).is_some()
+    }
+
+    /// 帯の名前を、欄の節に入れる。
+    fn write_title(&mut self, title: &str) -> bool {
+        let Some(target) = self.title.as_ref().map(|field| field.target) else {
+            return true;
+        };
+        let written = self.book.set_node_title(target, title);
+        if written {
+            self.refresh_toc();
+        }
+        written
+    }
+
+    /// 欄は閉じずに、打ちかけの名前と作品の題名を入れる。何か入れたら真。
+    fn flush_titles(&mut self, cx: &App) -> bool {
+        let mut wrote = false;
+        if let Some(title) = self.unsaved_title(cx) {
+            wrote |= self.write_title(&title);
+        }
+        wrote | self.flush_work_title(cx)
+    }
+
+    /// 欄を閉じて確定する（帯の名前と、作品の題名の窓）。今は書けなければ、残して偽を返す。
+    pub(crate) fn finish_titles(&mut self, cx: &mut Context<Self>) -> bool {
+        let named = self.finish_title(cx);
+        self.finish_work_title(cx) && named
+    }
+
+    /// 帯の名前を確定して、欄を閉じる。今は書けなければ、欄を残して偽を返す。
     fn finish_title(&mut self, cx: &mut Context<Self>) -> bool {
         let title = self.unsaved_title(cx);
-        let written = title.is_none_or(|title| self.book.set_title(title));
+        let written = title.is_none_or(|title| self.write_title(&title));
         if written {
             self.title = None;
             self.settle(cx);
@@ -617,11 +662,15 @@ impl Screen {
     }
 
     fn cancel_title(&mut self, cx: &mut Context<Self>) {
-        // 途中で入れた題名があれば戻す。書けない間なら、入れた題名のまま残る
+        // 途中で入れた名前があれば戻す。書けない間なら、入れた名前のまま残る
         if let Some(field) = self.title.take()
-            && field.before != self.book.title()
-            && self.book.set_title(field.before)
+            && self
+                .book
+                .node_title(field.target)
+                .is_some_and(|now| now != field.before)
+            && self.book.set_node_title(field.target, &field.before)
         {
+            self.refresh_toc();
             self.settle(cx);
         }
         cx.notify();
@@ -629,6 +678,7 @@ impl Screen {
 
     /// 書けるかどうかが変わったので、開いたままの題名の欄を片付ける。
     fn sort_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.sort_work_title(cx);
         let Some(field) = &self.title else {
             return;
         };
@@ -681,7 +731,7 @@ impl Screen {
         }
         self.editor
             .update(cx, |editor, cx| editor.take_in(window, cx));
-        if self.finish_title(cx) && self.book.is_saved() {
+        if self.finish_titles(cx) && self.book.is_saved() {
             self.renewing = false;
             Self::reload(cx);
         } else {
@@ -715,7 +765,7 @@ impl Screen {
             return true;
         }
         let composing = self.editor.read(cx).is_composing();
-        !composing && self.book.is_saved() && self.unsaved_title(cx).is_none()
+        !composing && self.book.is_saved() && !self.unsaved_any_title(cx)
     }
 
     /// 閉じる流れを進める。`renew` と同じ順で、変換の途中の字を入れ、題名を確定し、保存し、済むのを待つ。
@@ -727,7 +777,7 @@ impl Screen {
         let failed = matches!(self.book.problem(), Some(Problem::Save(_)));
         let reading = self.reading_other(cx) && !stopped;
         // 書けない題名を抱えたまま手放さない。止まって文を失いかけているときも、窓で知らせる
-        let held = reading && self.unsaved_title(cx).is_some();
+        let held = reading && self.unsaved_any_title(cx);
         if (stopped && self.opened && self.is_at_risk()) || failed || held {
             self.departing = false;
             cx.emit(ScreenEvent::Stayed);
@@ -740,7 +790,7 @@ impl Screen {
             }
             self.editor
                 .update(cx, |editor, cx| editor.take_in(window, cx));
-            if !self.finish_title(cx) {
+            if !self.finish_titles(cx) {
                 return;
             }
             if !self.book.is_saved() {
@@ -786,12 +836,10 @@ impl Screen {
                 .child(ui::field(input, window, cx).text_size(ui::TITLE))
                 .into_any_element();
         }
-        let title = self.book.title();
-        let text = if title.is_empty() {
-            UNTITLED.to_owned()
-        } else {
-            title
-        };
+        let banner = self.bar_banner(window);
+        *self.bar.borrow_mut() = banner.clone();
+        let (text, lead) =
+            banner.map_or((String::new(), None), |banner| (banner.name, banner.lead));
         let button = ui::button("title", window, cx)
             .flex_shrink(1.)
             // 題名が短くても、7字ぶんの幅は空ける。帯のほかの部品に押されて、押せない細さにならない
@@ -820,12 +868,30 @@ impl Screen {
             .child(
                 div()
                     .min_w_0()
-                    .truncate()
+                    .flex()
+                    .items_baseline()
                     .font_family(ui::title_font(ui::look(cx).kind, &text))
                     .text_size(ui::TITLE)
-                    .child(text),
+                    // 狭くなったら、話の名前から先に切る
+                    .when_some(lead, |this, lead| {
+                        this.child(
+                            div()
+                                .min_w_0()
+                                .flex_shrink(3.)
+                                .truncate()
+                                .text_color(ui::palette(cx).muted)
+                                .child(format!("{lead}　")),
+                        )
+                    })
+                    .child(div().min_w_0().flex_shrink(1.).truncate().child(text)),
             )
             .into_any_element()
+    }
+
+    /// 上の帯に出す名前。今の場面の目次の行から決める。
+    fn bar_banner(&self, window: &Window) -> Option<app::Banner> {
+        let scene = self.book.scene_node()?;
+        app::banner(&self.toc.lines, scene, !ui::is_narrow(window))
     }
 
     fn status(&self, cx: &App) -> Option<(&'static str, bool)> {
@@ -1069,11 +1135,12 @@ impl Screen {
         let reading = self.reading_other(cx);
         let locked = self.editor.read(cx).mode() == Mode::ReadOnly && !reading;
         message
-            .or(reading.then(|| match self.unsaved_title(cx) {
-                Some(_) => {
+            .or(reading.then(|| {
+                if self.unsaved_any_title(cx) {
                     "別のタブで開いているので、題名を保存できていません。「このタブで書く」を押すと保存します。"
+                } else {
+                    "別のタブで開いているので、ここでは読むだけです。"
                 }
-                None => "別のタブで開いているので、ここでは読むだけです。",
             }))
             .or(locked.then_some(messages::LOCKED))
     }
@@ -1108,7 +1175,7 @@ impl Screen {
                 .disabled(moving)
                 .on_click(cx.listener(|screen, _, window, cx| {
                     screen.book.take_over();
-                    screen.finish_title(cx);
+                    screen.finish_titles(cx);
                     screen.focus_editor(window, cx);
                     cx.notify();
                 }))
@@ -1250,9 +1317,22 @@ impl Screen {
         set("canUndo", editor.can_undo().into());
         set("status", self.status(cx).map(|(text, _)| text).into());
         set("title", self.book.title().into());
+        let bar = self.bar.borrow();
+        set("barName", bar.as_ref().map(|bar| bar.name.as_str()).into());
+        set(
+            "barLead",
+            bar.as_ref()
+                .and_then(|bar| bar.lead.as_deref())
+                .map_or(JsValue::NULL, JsValue::from),
+        );
         let field = self.title.as_ref();
         let field = field.map(|field| field.input.read(cx).value().to_string());
         set("titleField", field.into());
+        // 目次の「題名を変える」の窓に、打ってある題名
+        let work = (self.toc.work.as_ref())
+            .map(|work| work.rename.value(cx))
+            .or_else(|| self.toc.pending_work());
+        set("workField", work.into());
         let [x, y, width, height] = TITLE_BOUNDS.get();
         set("titleX", f64::from(x).into());
         set("titleY", f64::from(y).into());
@@ -1385,6 +1465,12 @@ impl Render for Screen {
             .font_weight(FontWeight::NORMAL)
             .text_size(ui::TEXT)
             .on_action(cx.listener(|screen, _: &Save, _, _| screen.book.save_now()))
+            // 目次の行をつかんでいる間の Esc は、フォーカスのある本文より先に取る
+            .capture_key_down(cx.listener(|screen, event: &KeyDownEvent, _, cx| {
+                if screen.grab_key(event, cx) {
+                    cx.stop_propagation();
+                }
+            }))
             // 面を閉じる前から続く連打の押しは、本文に届けない
             .capture_any_mouse_down(cx.listener(|screen, event: &MouseDownEvent, _, cx| {
                 if !screen.carry.accepts(event.click_count) {

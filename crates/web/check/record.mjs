@@ -11,7 +11,7 @@
 import assert from 'node:assert/strict'
 import { readFile } from 'node:fs/promises'
 import { setTimeout as wait } from 'node:timers/promises'
-import { eventually, fakeKeyboard, keyboard, Screen, TITLE_AT } from './browser.mjs'
+import { eventually, fakeKeyboard, keyboard, Screen } from './browser.mjs'
 import { asked, lastView, parse, replay } from './replay.mjs'
 
 const KEYBOARD = 300
@@ -261,14 +261,13 @@ export const checkRecord = async ({ check, server, PHONE, SAMPLE, asksKeyboard }
       const first = await screen.probe()
       // 題名（横書きだけ。縦書きは題名の場所が違う）
       if (!vertical) {
-        await screen.page.mouse.click(...TITLE_AT)
-        await screen.settle()
-        await screen.press('Control+a')
-        assert.notEqual((await screen.probe()).titleField, undefined, '題名の欄が開かない')
+        await screen.openWorkTitle(true)
+        assert.equal((await screen.probe()).workRename, true, '題名の窓が開かない')
         await screen.commit(MARKS.title)
         await screen.compose('へんかん')
         await screen.press('Enter')
-        await screen.settle()
+        await screen.until((now) => !now.workRename)
+        await screen.closeSide(true)
       }
       await tap(screen, after(first, pitch, 8))
       await keyboard(screen, KEYBOARD)

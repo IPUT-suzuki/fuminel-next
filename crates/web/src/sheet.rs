@@ -125,6 +125,81 @@ pub fn menu_card(head: Div, items: Vec<AnyElement>, cx: &App) -> Div {
         .children(items)
 }
 
+/// 押した所のそばに出す、項目だけの小さな面（パソコン）。`id` の一覧ごとに、面の場所を `card_key(id)` に控える
+/// （一覧によって項目の数が違うので、高さを共有しない）。`menu:card` は試験が見る、今出ている面の場所。
+pub fn menu_list(id: &'static str, items: Vec<AnyElement>, spots: &Spots, cx: &App) -> Div {
+    ui::menu(cx)
+        .relative()
+        .w(px(POPOVER))
+        .flex()
+        .flex_col()
+        .gap(px(2.))
+        .children(items)
+        .child(spot(spots, "menu:card"))
+        .child(spot(spots, card_key(id)))
+}
+
+/// 一覧 `id` の面の場所の名前。
+pub fn card_key(id: &str) -> String {
+    format!("menu:card:{id}")
+}
+
+/// 小さな面の幅。
+pub const POPOVER: f32 = 224.;
+
+/// 押した所 `at`（「…」の場所。右クリックなら幅の無い点）のそばに `card` を出す。幕は暗くせず、外を押すと
+/// `close` を呼ぶ。「…」の下に右端をそろえ、画面に入らなければ上に出す。`known` は前に描いた面の高さ
+/// （分からなければ 0）で、無いときは項目の数 `count` から見積もる。
+#[allow(clippy::too_many_arguments)]
+pub fn popover(
+    id: &'static str,
+    card: Div,
+    at: Bounds<Pixels>,
+    known: Pixels,
+    count: usize,
+    close: impl Fn(&mut App) + 'static,
+    window: &Window,
+) -> AnyElement {
+    let view = window.viewport_size();
+    let margin = px(8.);
+    let width = px(POPOVER);
+    let height = if known > px(0.) {
+        known
+    } else {
+        // 余白 12×2 と、項目の高さ 32 とすき間 2（`menu_item`・`menu_list`）
+        px(24. + 34. * count as f32 - 2.)
+    };
+    let left = if at.size.width > px(0.) {
+        at.right() - width
+    } else {
+        at.origin.x
+    };
+    let left = left.min(view.width - width - margin).max(margin);
+    let below = at.bottom() + px(4.);
+    let top = if below + height + margin <= view.height {
+        below
+    } else {
+        (at.top() - px(4.) - height).max(margin)
+    };
+    div()
+        .id(id)
+        .absolute()
+        .top_0()
+        .left_0()
+        .size_full()
+        .block_mouse_except_scroll()
+        .on_mouse_down(MouseButton::Left, move |_, _, cx| close(cx))
+        .child(
+            div()
+                .absolute()
+                .left(left)
+                .top(top)
+                .w(width)
+                .child(catch(card)),
+        )
+        .into_any_element()
+}
+
 /// 題名を変える窓の状態。`key` は、題名を変える相手（作品の名前、節の番号など）。
 pub struct Rename<K> {
     pub key: K,
@@ -176,12 +251,25 @@ impl<K> Rename<K> {
 }
 
 /// 題名を変える窓の面。`cancel` は「閉じる」「やめる」、`ok` は「変える」。
-#[allow(clippy::too_many_arguments)]
 pub fn rename_card(
     input: &Entity<InputState>,
     cancel: Rc<dyn Fn(&mut App)>,
     ok: impl Fn(&mut App) + 'static,
     spots: &Spots,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    rename_card_note(input, cancel, ok, spots, None, window, cx)
+}
+
+/// [`rename_card`] に、欄の下の知らせを足す。
+#[allow(clippy::too_many_arguments)]
+pub fn rename_card_note(
+    input: &Entity<InputState>,
+    cancel: Rc<dyn Fn(&mut App)>,
+    ok: impl Fn(&mut App) + 'static,
+    spots: &Spots,
+    note: Option<&'static str>,
     window: &Window,
     cx: &App,
 ) -> Div {
@@ -218,6 +306,12 @@ pub fn rename_card(
                 .child(field)
                 .child(spot(spots, "rename:field")),
         )
+        .children(note.map(|note| {
+            div()
+                .text_size(px(13.))
+                .text_color(ui::palette(cx).muted)
+                .child(note)
+        }))
         .child(
             div()
                 .flex()

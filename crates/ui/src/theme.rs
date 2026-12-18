@@ -389,7 +389,11 @@ pub fn set_look(kind: Kind, tuning: Tuning, dark: bool, cx: &mut App) {
     } else {
         gpui_base::ThemeAppearance::Light
     };
-    crate::sync_tokens(&applied.palette, &mut theme.tokens.colors);
+    crate::sync_tokens(
+        &applied.palette,
+        applied.field_selected().1,
+        &mut theme.tokens.colors,
+    );
     // 入力欄の薄い字（何も打っていないとき）は、欄の地の上で読める色にする
     theme.tokens.colors.muted_foreground = applied.field_hint();
     cx.set_global(applied);

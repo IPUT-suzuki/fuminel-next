@@ -3,8 +3,8 @@
 use std::time::Duration;
 
 use app::{
-    Add, Counts, Event, Insert, Storage, TocLine, Work, fill, insert_place, longest, opening_scene,
-    toc_lines, tree_rows,
+    Add, Banner, Counts, Event, Insert, Landing, Storage, TocLine, Work, banner, drop_place,
+    edge_scroll, fill, insert_place, longest, opening_scene, toc_lines, tree_rows,
 };
 use model::{Kind, NodeId};
 use sync::Save;
@@ -691,4 +691,448 @@ fn applying_a_place_reorders_the_rows() {
     work.move_node(c, up.parent, up.after, NOW).unwrap();
     assert_eq!(order(&work), ["い", "う", "あ"]);
     let _ = b;
+}
+
+// --- つかんで動かす（#468、設計は #220 の子の案 D） ---
+
+/// 並べ替えの試験用の木。行の番号は次のとおり。
+///
+/// ```text
+///  0 章 一
+///  1 話 甲（場面2つ）      2 場面 甲1   3 場面 甲2
+///  4 話 乙（場面1つで題名なし。1行だけ）
+///  5 章 二
+///  6 話 丙（場面2つ）      7 場面 丙1   8 場面 丙2
+///  9 章に入っていない話の見出し
+/// 10 話 丁（1行だけ）
+/// 11 場面 戊（話に入っていない、いちばん上の場面）
+/// ```
+struct Tree {
+    work: Work<Fake>,
+    chapter_one: NodeId,
+    kou: NodeId,
+    otsu: NodeId,
+    chapter_two: NodeId,
+    hei: NodeId,
+    hei_one: NodeId,
+    hei_two: NodeId,
+    tei: NodeId,
+    bo: NodeId,
+}
+
+fn tree() -> Tree {
+    let mut work = fresh();
+    let chapter_one = make(&mut work, Kind::Chapter, None, None, "一").node;
+    let kou = make(&mut work, Kind::Episode, Some(chapter_one), None, "甲");
+    let kou_one = kou.scene.unwrap();
+    work.set_title(kou_one, "甲1", NOW).unwrap();
+    make(&mut work, Kind::Scene, Some(kou.node), Some(kou_one), "甲2");
+    let otsu = make(
+        &mut work,
+        Kind::Episode,
+        Some(chapter_one),
+        Some(kou.node),
+        "乙",
+    )
+    .node;
+    let chapter_two = make(&mut work, Kind::Chapter, None, Some(chapter_one), "二").node;
+    let hei = make(&mut work, Kind::Episode, Some(chapter_two), None, "丙");
+    let hei_one = hei.scene.unwrap();
+    work.set_title(hei_one, "丙1", NOW).unwrap();
+    let hei_two = make(&mut work, Kind::Scene, Some(hei.node), Some(hei_one), "丙2").node;
+    let tei = make(&mut work, Kind::Episode, None, Some(chapter_two), "丁").node;
+    let bo = make(&mut work, Kind::Scene, None, Some(tei), "戊").node;
+    Tree {
+        work,
+        chapter_one,
+        kou: kou.node,
+        otsu,
+        chapter_two,
+        hei: hei.node,
+        hei_one,
+        hei_two,
+        tei,
+        bo,
+    }
+}
+
+#[test]
+fn the_dragging_tree_has_the_lines_the_tests_assume() {
+    let tree = tree();
+    assert_eq!(
+        shape(&lines(&tree.work)),
+        [
+            "章:一",
+            "話:甲",
+            "場面:甲1:1:下",
+            "場面:甲2:2:下",
+            "場面:乙:0:上",
+            "章:二",
+            "話:丙",
+            "場面:丙1:1:下",
+            "場面:丙2:2:下",
+            "外",
+            "場面:丁:0:上",
+            "場面:戊:0:上",
+        ]
+    );
+}
+
+/// 動かす節を、その行の `node` で決めて、`gap`（行と行の間。0 はいちばん上、行の数はいちばん下）に置く所を決める。
+fn drop_at(tree: &Tree, dragged: NodeId, gap: usize) -> Option<Landing> {
+    drop_place(&lines(&tree.work), dragged, gap)
+}
+
+/// 置く所を、親・すぐ前・線を出す行の間・字下げで見る。
+fn put(found: Option<Landing>) -> (Option<NodeId>, Option<NodeId>, usize, usize, bool) {
+    let found = found.expect("置ける所");
+    (
+        found.parent,
+        found.after,
+        found.line,
+        found.depth,
+        found.stays,
+    )
+}
+
+#[test]
+fn a_scene_goes_between_the_scenes_of_an_episode() {
+    let tree = tree();
+    // 丙1 を、甲1 と 甲2 の間へ。親は話の甲、すぐ前は甲1（行 2 の場面）
+    let TocLine::Scene { scene: kou_one, .. } = lines(&tree.work)[2].clone() else {
+        panic!("場面の行");
+    };
+    assert_eq!(
+        put(drop_at(&tree, tree.hei_one, 3)),
+        (Some(tree.kou), Some(kou_one), 3, 1, false)
+    );
+}
+
+#[test]
+fn a_scene_goes_first_under_an_episode_heading() {
+    let tree = tree();
+    assert_eq!(
+        put(drop_at(&tree, tree.hei_one, 2)),
+        (Some(tree.kou), None, 2, 1, false)
+    );
+}
+
+#[test]
+fn a_scene_dropped_below_a_one_line_episode_joins_that_episode() {
+    let tree = tree();
+    // 乙は場面1つで題名なしの話（1行）。その下に置くと、乙の2つ目の場面になる
+    let otsu_scene = tree
+        .work
+        .view()
+        .unwrap()
+        .nodes
+        .iter()
+        .find_map(|(id, node)| (node.parent == Some(tree.otsu)).then_some(*id));
+    assert_eq!(
+        put(drop_at(&tree, tree.hei_one, 5)),
+        (Some(tree.otsu), otsu_scene, 5, 1, false)
+    );
+}
+
+#[test]
+fn a_scene_cannot_go_where_no_episode_is_above() {
+    let tree = tree();
+    // 章の見出しのすぐ下、いちばん上、章に入っていない話の見出しのすぐ下、いちばん上の場面のすぐ下
+    for gap in [1, 0, 6, 10, 12] {
+        assert_eq!(
+            drop_at(&tree, tree.hei_one, gap),
+            None,
+            "行の間 {gap} は置けない所"
+        );
+    }
+}
+
+#[test]
+fn dropping_a_scene_in_its_own_place_changes_nothing() {
+    let tree = tree();
+    // 丙1 の直前・直後。話の先頭に置き直すだけも、今と同じ所
+    for gap in [7, 8] {
+        let found = drop_at(&tree, tree.hei_one, gap).expect("今と同じ所は線を出さない形で返す");
+        assert!(found.stays, "行の間 {gap} は今と同じ所");
+    }
+    let found = drop_at(&tree, tree.hei_two, 8).expect("丙2 の直前");
+    assert!(found.stays);
+}
+
+#[test]
+fn an_episode_goes_first_under_a_chapter_heading() {
+    let tree = tree();
+    assert_eq!(
+        put(drop_at(&tree, tree.kou, 6)),
+        (Some(tree.chapter_two), None, 6, 0, false)
+    );
+}
+
+#[test]
+fn an_episode_dropped_among_scenes_goes_below_that_episode() {
+    let tree = tree();
+    // 丙1 と 丙2 の間に落としても、丙の塊の下（章二の最後）に置き、線もそこに出す
+    assert_eq!(
+        put(drop_at(&tree, tree.kou, 8)),
+        (Some(tree.chapter_two), Some(tree.hei), 9, 0, false)
+    );
+}
+
+#[test]
+fn an_episode_goes_among_the_top_level_items() {
+    let tree = tree();
+    // 章に入っていない話の見出しの下（章二のあとのいちばん上）。丁の下、戊の下
+    assert_eq!(
+        put(drop_at(&tree, tree.kou, 10)),
+        (None, Some(tree.chapter_two), 10, 0, false)
+    );
+    assert_eq!(
+        put(drop_at(&tree, tree.kou, 11)),
+        (None, Some(tree.tei), 11, 0, false)
+    );
+    assert_eq!(
+        put(drop_at(&tree, tree.kou, 12)),
+        (None, Some(tree.bo), 12, 0, false)
+    );
+    assert_eq!(put(drop_at(&tree, tree.kou, 0)), (None, None, 0, 0, false));
+}
+
+#[test]
+fn a_one_line_episode_is_dragged_as_the_episode() {
+    let tree = tree();
+    // 乙（1行）を、別の章の先頭へ
+    assert_eq!(
+        put(drop_at(&tree, tree.otsu, 6)),
+        (Some(tree.chapter_two), None, 6, 0, false)
+    );
+}
+
+#[test]
+fn a_chapter_lands_below_the_whole_chapter_it_is_dropped_into() {
+    let tree = tree();
+    // 章二の途中（丙1 と 丙2 の間）に落としても、章二の塊の下に置く
+    assert_eq!(
+        put(drop_at(&tree, tree.chapter_one, 8)),
+        (None, Some(tree.chapter_two), 9, 0, false)
+    );
+    // 章に入っていない話の見出しの上に落とすと、章二の下（見出しの上）
+    assert_eq!(
+        put(drop_at(&tree, tree.chapter_one, 10)),
+        (None, Some(tree.chapter_two), 9, 0, false)
+    );
+    // いちばん下は、いちばん上の最後の節（戊）の下
+    assert_eq!(
+        put(drop_at(&tree, tree.chapter_one, 12)),
+        (None, Some(tree.bo), 12, 0, false)
+    );
+}
+
+#[test]
+fn dropping_inside_or_next_to_ones_own_block_changes_nothing() {
+    let tree = tree();
+    // 話の甲（行 1〜3）：自分の中と、すぐ上・すぐ下
+    for gap in [1, 2, 3, 4] {
+        let found = drop_at(&tree, tree.kou, gap).expect("自分の塊のそば");
+        assert!(found.stays, "甲を行の間 {gap} は今と同じ所");
+    }
+    // 章の一（行 0〜4）：自分の中と、すぐ上・すぐ下
+    for gap in [0, 1, 2, 3, 4, 5] {
+        let found = drop_at(&tree, tree.chapter_one, gap).expect("自分の塊のそば");
+        assert!(found.stays, "章一を行の間 {gap} は今と同じ所");
+    }
+}
+
+#[test]
+fn a_trashed_node_cannot_be_dragged() {
+    let mut tree = tree();
+    tree.work.trash(tree.tei, NOW).unwrap();
+    assert_eq!(drop_at(&tree, tree.tei, 3), None);
+}
+
+/// 置く所を `move_node` に当てると、`tree_rows` の並びが、線を出した位置と合う。
+fn applied(tree: &mut Tree, dragged: NodeId, gap: usize, block: usize) {
+    let before = lines(&tree.work);
+    let start = before
+        .iter()
+        .position(|line| match line {
+            TocLine::Chapter { node, .. }
+            | TocLine::Episode { node, .. }
+            | TocLine::Scene { node, .. } => *node == dragged,
+            TocLine::Outside => false,
+        })
+        .expect("動かす行");
+    let found = drop_place(&before, dragged, gap).expect("置ける所");
+    assert!(!found.stays);
+    tree.work
+        .move_node(dragged, found.parent, found.after, NOW)
+        .expect("動かせる");
+    let after = lines(&tree.work);
+    let at = after
+        .iter()
+        .position(|line| match line {
+            TocLine::Chapter { node, .. }
+            | TocLine::Episode { node, .. }
+            | TocLine::Scene { node, .. } => *node == dragged,
+            TocLine::Outside => false,
+        })
+        .expect("動かした行");
+    // 線の行の間は動かす前の数え方。動かす塊が線より上にあれば、塊の行数だけ手前にずれる。
+    // この木では、動かしても「章に入っていない話」の見出しは増減しない
+    let expected = if found.line > start {
+        found.line - block
+    } else {
+        found.line
+    };
+    assert_eq!(at, expected, "線の位置と、動かしたあとの並びが違う");
+}
+
+#[test]
+fn a_scene_lands_where_the_line_was_drawn() {
+    let mut tree = tree();
+    let dragged = tree.hei_one;
+    applied(&mut tree, dragged, 3, 1);
+}
+
+#[test]
+fn an_episode_lands_where_the_line_was_drawn() {
+    let mut tree = tree();
+    let dragged = tree.kou;
+    applied(&mut tree, dragged, 6, 3);
+}
+
+#[test]
+fn a_chapter_lands_where_the_line_was_drawn() {
+    let mut tree = tree();
+    let dragged = tree.chapter_one;
+    applied(&mut tree, dragged, 12, 5);
+}
+
+#[test]
+fn a_dropped_scene_moves_into_the_chosen_episode() {
+    let mut tree = tree();
+    let before = lines(&tree.work);
+    let found = drop_place(&before, tree.hei_two, 3).expect("置ける所");
+    tree.work
+        .move_node(tree.hei_two, found.parent, found.after, NOW)
+        .unwrap();
+    let after = shape(&lines(&tree.work));
+    assert_eq!(
+        after[2..5],
+        ["場面:甲1:1:下", "場面:丙2:2:下", "場面:甲2:3:下"]
+    );
+}
+
+// 端の近くで、つかんだまま送る速さ
+
+#[test]
+fn the_list_scrolls_faster_the_closer_the_pointer_is_to_an_edge() {
+    let height = 400.;
+    // 真ん中は送らない。端から 32px の外も送らない
+    assert_eq!(edge_scroll(200., height), 0.);
+    assert_eq!(edge_scroll(32.5, height), 0.);
+    assert_eq!(edge_scroll(height - 32.5, height), 0.);
+    // 上の端は上へ（負）、下の端は下へ（正）。1コマ 2〜12px で、端に近いほど速い
+    let mut last = 0.;
+    for y in (0..=32).rev() {
+        let speed = edge_scroll(y as f32, height);
+        assert!(speed < 0., "上の端 {y}px は上へ送る");
+        assert!((2. ..=12.).contains(&speed.abs()), "{y}px で {speed}");
+        assert!(speed.abs() >= last, "端に近づくほど速い");
+        last = speed.abs();
+    }
+    assert_eq!(edge_scroll(0., height), -12.);
+    assert_eq!(edge_scroll(height, height), 12.);
+    assert!(edge_scroll(height - 1., height) > 0.);
+}
+
+#[test]
+fn the_list_stops_scrolling_when_the_pointer_leaves_it() {
+    assert_eq!(edge_scroll(-1., 400.), 0.);
+    assert_eq!(edge_scroll(401., 400.), 0.);
+    assert_eq!(edge_scroll(f32::NAN, 400.), 0.);
+}
+
+// --- 上の帯の名前（設計は #220 の子の案 F） ---
+
+fn banner_of(work: &Work<Fake>, scene: NodeId, wide: bool) -> Option<Banner> {
+    banner(&lines(work), scene, wide)
+}
+
+#[test]
+fn the_bar_names_a_one_line_episode_after_the_episode() {
+    let tree = tree();
+    let otsu_scene = tree
+        .work
+        .view()
+        .unwrap()
+        .nodes
+        .iter()
+        .find_map(|(id, node)| (node.parent == Some(tree.otsu)).then_some(*id))
+        .unwrap();
+    for wide in [true, false] {
+        let found = banner_of(&tree.work, otsu_scene, wide).expect("今の場面の行がある");
+        assert_eq!(found.name, "乙");
+        assert_eq!(found.lead, None);
+        // 帯で直すのは、場面ではなく話の名前
+        assert_eq!(found.target, tree.otsu);
+    }
+}
+
+#[test]
+fn the_bar_names_a_scene_and_adds_the_episode_on_wide_screens_only() {
+    let tree = tree();
+    let wide = banner_of(&tree.work, tree.hei_two, true).unwrap();
+    assert_eq!(wide.name, "丙2");
+    assert_eq!(wide.lead.as_deref(), Some("丙"));
+    assert_eq!(wide.target, tree.hei_two);
+    let narrow = banner_of(&tree.work, tree.hei_two, false).unwrap();
+    assert_eq!(narrow.name, "丙2");
+    assert_eq!(narrow.lead, None);
+}
+
+#[test]
+fn the_bar_numbers_untitled_scenes_and_names_loose_scenes() {
+    let mut work = fresh();
+    let episode = make(&mut work, Kind::Episode, None, None, "話");
+    let first = episode.scene.unwrap();
+    let second = make(&mut work, Kind::Scene, Some(episode.node), Some(first), "").node;
+    let found = banner_of(&work, second, true).unwrap();
+    assert_eq!(
+        (found.name.as_str(), found.lead.as_deref()),
+        ("場面 2", Some("話"))
+    );
+    // 話に入っていない場面には、添える話が無い
+    let loose = make(&mut work, Kind::Scene, None, Some(episode.node), "").node;
+    let found = banner_of(&work, loose, true).unwrap();
+    assert_eq!((found.name.as_str(), found.lead), ("無題の場面", None));
+    // 話の名前が空なら、添える名前は「無題の話」
+    let nameless = make(&mut work, Kind::Episode, None, None, "");
+    let more = make(
+        &mut work,
+        Kind::Scene,
+        Some(nameless.node),
+        nameless.scene,
+        "",
+    )
+    .node;
+    let found = banner_of(&work, more, true).unwrap();
+    assert_eq!(found.lead.as_deref(), Some("無題の話"));
+}
+
+#[test]
+fn the_bar_adds_nothing_for_an_episode_with_one_titled_scene() {
+    let mut work = fresh();
+    let episode = make(&mut work, Kind::Episode, None, None, "話");
+    let scene = episode.scene.unwrap();
+    work.set_title(scene, "ただ一つの場面", NOW).unwrap();
+    let found = banner_of(&work, scene, true).unwrap();
+    assert_eq!(found.name, "ただ一つの場面");
+    assert_eq!(found.lead, None, "場面が2つ以上の話だけ、話の名前を添える");
+}
+
+#[test]
+fn the_bar_has_no_name_for_a_scene_that_is_not_listed() {
+    let mut tree = tree();
+    tree.work.trash(tree.hei, NOW).unwrap();
+    assert_eq!(banner_of(&tree.work, tree.hei_one, true), None);
 }

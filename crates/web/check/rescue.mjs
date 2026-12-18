@@ -8,8 +8,8 @@ import { readFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { setTimeout as wait } from 'node:timers/promises'
 import { slack } from '../../../scripts/browser/suite.mjs'
-import { eventually, steady, TITLE_AT } from './browser.mjs'
-import { choose, direction, ENVS, hand, toolSpot } from './misuse.mjs'
+import { eventually, steady } from './browser.mjs'
+import { BLANK, choose, direction, ENVS, hand, toolSpot } from './misuse.mjs'
 
 const WORD = 'ここで止まる'
 /** 本文に WORD があり、保存も済んでいれば止まる。`no-crash` を立てると止まらない（「作品を開く」を確かめるとき）。 */
@@ -122,11 +122,13 @@ export const checkRescue = async ({ check, server }) => {
     const screen = await open(`${direction(env)};${init};${CRASHING}`)
     await screen.paste(body)
     if (title) {
-      await screen.page.mouse.click(...TITLE_AT)
-      await screen.settle()
-      await screen.press('Control+a')
+      await screen.openWorkTitle(env.phone)
       await screen.commit(title)
       await screen.press('Enter')
+      await screen.until((now) => !now.workRename)
+      await screen.closeSide(env.phone)
+      // スマホは、面を閉じても本文にフォーカスは戻らない。本文を押して書ける状態にする
+      if (env.phone) await hand(screen, env).tap(...BLANK)
     }
     if (marked) await markup(screen, env)
     await screen.saved()

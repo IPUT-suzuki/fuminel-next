@@ -30,8 +30,8 @@ pub use spots::{SEATS, Seat, Spots};
 pub use storage::{Event, Machine, Storage, StorageError};
 pub use text::{ExportOptions, Exported, SceneBreak, episode_of, export, file_name};
 pub use toc::{
-    Add, Dest, Insert, Moves, Target, TocLine, TreeSeed, fill, insert_place, longest, moves,
-    opening_scene, toc_lines,
+    Add, Banner, Dest, Insert, Landing, Moves, Target, TocLine, TreeSeed, banner, drop_place,
+    edge_scroll, fill, insert_place, longest, moves, opening_scene, toc_lines,
 };
 pub use travel::{Carry, Here, History, Step, Travel};
 pub use tree::{Counts, Created, Restored, TrashRow, TreeRow, trash_rows, tree_rows};

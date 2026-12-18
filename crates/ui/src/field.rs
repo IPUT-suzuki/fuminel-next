@@ -6,7 +6,6 @@ use gpui_base::{Input, input::InputState};
 
 use crate::{
     BODY,
-    button::ring,
     color::{WHITE, hex, legible, mix},
     kit::{black, frame, height, inner, shadow, white},
     look::{Kind, Part, skin},
@@ -25,16 +24,20 @@ fn grounds(kind: Kind, c: &Palette) -> Vec<Hsla> {
     }
 }
 
-/// 欄に何も打っていないときの薄い字の色。欄の地の上で、明るさの比が4.5以上になる。
-pub(crate) fn hint(kind: Kind, c: &Palette) -> Hsla {
-    let grounds = grounds(kind, c);
-    let ink = match kind {
+/// 欄に打った字の色。
+pub(crate) fn ink(kind: Kind, c: &Palette) -> Hsla {
+    match kind {
         Kind::Machine => c.lcd,
         Kind::Morph => c.on_pop,
         Kind::Cursor | Kind::Margin => c.text,
         Kind::Dot => hex(WHITE),
-    };
-    let mut color = mix(ink, grounds[0], 0.4);
+    }
+}
+
+/// 欄に何も打っていないときの薄い字の色。欄の地の上で、明るさの比が4.5以上になる。
+pub(crate) fn hint(kind: Kind, c: &Palette) -> Hsla {
+    let grounds = grounds(kind, c);
+    let mut color = mix(ink(kind, c), grounds[0], 0.4);
     for ground in grounds {
         color = legible(color, ground, 4.6);
     }
@@ -84,7 +87,13 @@ pub fn field(input: &Entity<InputState>, window: &Window, cx: &App) -> impl Styl
             .px(skin.s(10.))
             .rounded(skin.r(9.))
             .bg(c.hover)
-            .when(focused, |this| this.shadow(ring(c.accent)))
+            // 地は透けた色なので、枠を影（下に敷く）で描くと、欄の中が枠の色で塗れて字が読めない。枠は縁で描く（#468）
+            .border_2()
+            .border_color(if focused {
+                c.accent
+            } else {
+                gpui::transparent_black()
+            })
             .text_color(c.text),
         Kind::Dot => base
             .m(px(3.))

@@ -486,6 +486,24 @@ impl EditorView {
         cx.notify();
     }
 
+    /// 場面を離れるとき、元に戻す控えを持ち出す。別の場面を開く前に呼ぶ。
+    pub fn shelve(&mut self) -> tategaki::Shelved {
+        self.editor.shelve()
+    }
+
+    /// 持ち出した控えを戻す。開いている本文が、持ち出したときと同じときだけ戻り、真を返す。
+    pub fn resume(&mut self, shelved: tategaki::Shelved, cx: &mut Context<Self>) -> bool {
+        let editor = &mut self.editor;
+        let (mut back, mut shelved) = (false, Some(shelved));
+        self.manuscript.read(&mut |body| {
+            if let Some(shelved) = shelved.take() {
+                back = editor.resume(shelved, body);
+            }
+        });
+        cx.notify();
+        back
+    }
+
     /// 持ち主の側で変わった本文を取り込む。変換を受ける入力欄の写しも、取り込んだ本文にそろえる。
     pub fn refresh(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let editor = &mut self.editor;

@@ -3,7 +3,7 @@
 import assert from 'node:assert/strict'
 import { can } from '../../../scripts/browser/env/index.mjs'
 import * as suite from '../../../scripts/browser/suite.mjs'
-import { borrow, channel, eventually, fakeKeyboard, faulty, healthy, keyboard, killable, launchScaled, Screen, serve, tell, TITLE_AT, trackTimers } from './browser.mjs'
+import { borrow, channel, eventually, fakeKeyboard, faulty, healthy, keyboard, killable, launchScaled, Screen, serve, tell, trackTimers } from './browser.mjs'
 import { checkFingerTools } from './finger-tools.mjs'
 import { inked as inkOf } from './picture.mjs'
 import { checkFling } from './fling.mjs'
@@ -810,8 +810,8 @@ await check('はじめの明るさは OS に合わせる', async ({ open }) => {
 await check('題名を直せて、残る。元に戻す操作は本文と混ざらない', async ({ open }) => {
   const screen = await open()
   await sample(screen)
-  await screen.page.mouse.click(...TITLE_AT)
-  await screen.settle()
+  // 作品の題名は、目次の上の「…」の「題名を変える」の窓で直す（#468）
+  await screen.openWorkTitle()
   await screen.page.keyboard.type('abc')
   await screen.compose('とうだい')
   await screen.commit('灯台守の鱻')
@@ -820,25 +820,25 @@ await check('題名を直せて、残る。元に戻す操作は本文と混ざ�
   await screen.press('Control+a')
   await screen.commit('灯台守の鱻')
   await screen.press('Enter')
+  await screen.until((now) => !now.workRename)
   assert.equal((await screen.probe()).title, '灯台守の鱻')
   assert.equal(await screen.text(), SAMPLE, '題名の確定で、本文が変わった')
   await screen.commit('続き')
   assert.equal(await screen.text(), `続き${SAMPLE}`)
   await screen.press('Control+z', 'Control+z')
   assert.equal((await screen.probe()).title, '灯台守の鱻')
-  // Esc で取りやめ、欄の外を押すと確定
-  await screen.page.mouse.click(...TITLE_AT)
-  await screen.settle()
+  // Esc で取りやめると、前の題名のまま
+  await screen.openWorkTitle()
   await screen.page.keyboard.type('x')
   await screen.press('Escape')
+  await screen.until((now) => !now.workRename)
   assert.equal((await screen.probe()).title, '灯台守の鱻')
-  await screen.page.mouse.click(...TITLE_AT)
-  await screen.settle()
-  await screen.press('Control+a', 'Backspace')
-  await screen.page.mouse.click(400, 400)
-  assert.equal((await screen.probe()).title, '')
-  await screen.page.mouse.click(...TITLE_AT)
-  await screen.settle()
+  // 空にして確かめると、題名が空になる
+  await screen.openWorkTitle()
+  await screen.press('Backspace')
+  await screen.press('Enter')
+  await screen.until((now) => !now.workRename && now.title === '')
+  await screen.openWorkTitle()
   await screen.commit('霧笛')
   await screen.press('Enter')
   await screen.saved()
@@ -961,8 +961,7 @@ for (const [name, init] of [['縦書き']]) {
     const lines = Array.from({ length: 60 }, (_, i) => `${i}番の段落。${SAMPLE.split('\n')[1]}`)
     await first.paste(lines.join('\n'))
     assert.ok((await same()).count > 1000, '字数が変わらない')
-    await first.page.mouse.click(...TITLE_AT)
-    await first.press('Control+a')
+    await first.openWorkTitle()
     await first.commit('新しい題名')
     await first.press('Enter')
     await second.until((now) => now.title === '新しい題名')
@@ -1217,12 +1216,8 @@ await check('頼んだのに20秒答えが無ければ、移せなかったと�
   assert.deepEqual([...first.errors, ...second.errors], [])
 })
 
-/** 題名の欄を開き、全部を選ぶ。 */
-const editTitle = async (screen) => {
-  await screen.page.mouse.click(...TITLE_AT)
-  await screen.settle()
-  await screen.press('Control+a')
-}
+/** 目次の「題名を変える」の窓を開き、全部を選ぶ。 */
+const editTitle = (screen) => screen.openWorkTitle()
 
 await check('題名を直している途中で編集を移しても、題名が消えない', async ({ open }) => {
   const first = await open()
@@ -1235,7 +1230,7 @@ await check('題名を直している途中で編集を移しても、題名が�
   await second.until((now) => now.mode === 'Writable')
   assert.equal((await second.probe()).title, '灯台もり')
   const after = await first.until((now) => now.mode === 'ReadOnly')
-  assert.equal(after.titleField, undefined, '同じ題名なら、欄は閉じる')
+  assert.equal(after.workField, undefined, '同じ題名なら、欄は閉じる')
   assert.deepEqual([...first.errors, ...second.errors], [])
 })
 
@@ -1248,13 +1243,17 @@ await check('編集を渡す途中で打った題名は、欄に残して知ら�
   await first.press('Enter')
   const kept = await first.until((now) => now.mode === 'ReadOnly')
   await tell(first, { time: 0 })
-  assert.deepEqual([kept.title, kept.titleField], ['灯台', '灯台守'], JSON.stringify(kept))
+  assert.deepEqual([kept.title, kept.workField], ['灯台', '灯台守'], JSON.stringify(kept))
   assert.match(kept.notice, /題名を保存できていません/)
   assert.equal(await asks(first), true)
   await second.until((now) => now.mode === 'Writable')
+  // 窓は画面に覆いかぶさるので、閉じてから取り戻す。書けずに決めた題名は、窓を閉じても残る
+  await first.press('Escape')
+  await first.until((now) => !now.workRename)
+  assert.equal((await first.probe()).workField, '灯台守', '窓を閉じて、決めた題名が消えた')
   await first.page.mouse.click(...TAKE)
   const back = await first.until((now) => now.mode === 'Writable')
-  assert.deepEqual([back.title, back.titleField], ['灯台守', undefined])
+  assert.deepEqual([back.title, back.workField], ['灯台守', undefined])
   await first.commit('x')
   assert.match(await first.text(), /x/, '題名の欄を閉じたら、本文を書ける')
   assert.deepEqual([...first.errors, ...second.errors], [])
@@ -1268,11 +1267,11 @@ await check('編集を移せずに戻っても、題名の続きを打てる', a
   await first.commit('守')
   await back()
   const field = await first.probe()
-  assert.equal(field.titleField, '灯台守', JSON.stringify(field))
+  assert.equal(field.workField, '灯台守', JSON.stringify(field))
   await first.commit('の娘')
   await first.press('Enter')
   const now = await first.probe()
-  assert.deepEqual([now.title, now.titleField], ['灯台守の娘', undefined])
+  assert.deepEqual([now.title, now.workField], ['灯台守の娘', undefined])
   assert.equal(await first.text(), '前')
 })
 
@@ -1309,7 +1308,7 @@ await check('題名を直している途中で、隠しても閉じても題名�
   await again.commit('やめる')
   assert.equal(await asks(again), true)
   const stayed = await again.probe()
-  assert.deepEqual([stayed.title, stayed.titleField], ['やめる', 'やめる'])
+  assert.deepEqual([stayed.title, stayed.workField], ['やめる', 'やめる'])
   await again.press('Escape')
   assert.equal((await again.probe()).title, '途中のだい')
   await editTitle(again)
@@ -1472,8 +1471,7 @@ await check('開いた作品の名前と題名が、本棚に写る', async ({ c
   const screen = await Screen.open(context, url, undefined, '&work=abc123')
   await screen.commit('本文')
   await screen.saved()
-  await screen.page.mouse.click(...TITLE_AT)
-  await screen.settle()
+  await screen.openWorkTitle()
   await screen.commit('霧笛')
   await screen.press('Enter')
   await screen.saved()
@@ -1518,8 +1516,7 @@ await check('本棚は、書けるようになってから開く。開いてす�
     }
   }
   const first = await Screen.open(context, url, broken, '&work=abc123')
-  await first.page.mouse.click(...TITLE_AT)
-  await first.settle()
+  await first.openWorkTitle()
   await first.commit('霧笛')
   await first.press('Enter')
   await first.saved()
@@ -2974,14 +2971,16 @@ await check('スマホ・横書きで書く：題名とルビの入力欄でも�
   await screen.paste(SAMPLE)
   await screen.press('Control+Home')
   await keyboard(screen, KEYBOARD)
-  await editTitle(screen)
-  assert.notEqual((await screen.probe()).titleField, undefined, '題名の欄が開かない')
+  await screen.openWorkTitle(true)
+  assert.equal((await screen.probe()).workRename, true, '題名の窓が開かない')
   await caretSeen(screen, KEYBOARD, '題名')
   for (const text of ['灯', '台', '守']) {
     await screen.commit(text)
     await caretSeen(screen, KEYBOARD, `題名・${text}`)
   }
   await screen.press('Enter')
+  await screen.until((now) => !now.workRename)
+  await screen.closeSide(true)
   await screen.page.mouse.click(200, 200)
   await screen.press('Control+Home', 'Shift+ArrowRight', 'Shift+ArrowRight')
   await tool(screen, 0)

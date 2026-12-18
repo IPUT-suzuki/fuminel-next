@@ -54,7 +54,7 @@ pub use popup::{
     tools_frame,
 };
 pub use rail::{Rail, rail, rail_width};
-pub use rows::{Entry, Rows, plain_rows, rows};
+pub use rows::{Entry, Rows, drop_mark, grabbed, plain_rows, rows};
 pub use settings::{
     Group, Setting, categories, category_row, fold, item_row, look_tiles, search,
     settings_backdrop, settings_card, settings_strip,
@@ -74,7 +74,7 @@ pub use theme::{
 
 use std::borrow::Cow;
 
-use gpui::App;
+use gpui::{App, Hsla};
 use gpui_base::{input::CursorBlink, theme_tokens::ColorTokens};
 
 pub use gpui_base::{
@@ -97,10 +97,11 @@ pub fn init(cx: &mut App) {
 }
 
 /// 部品の土台の色を、今の配色に合わせる。
-fn sync_tokens(palette: &Palette, colors: &mut ColorTokens) {
+fn sync_tokens(palette: &Palette, selection: Hsla, colors: &mut ColorTokens) {
     colors.foreground = palette.text;
     colors.muted_foreground = palette.muted;
     colors.primary = palette.accent;
     colors.ring = palette.accent;
-    colors.selection = palette.selection;
+    // 入力欄で選んだ字は、欄の字の色で読める色の上に出す（#468）
+    colors.selection = selection;
 }

@@ -676,16 +676,69 @@ export const checkMisuse = async ({ check, server }) => {
 
     const title = async (screen) => {
       const { tap } = hand(screen, env)
-      const edit = async (text) => {
+      const body = await screen.text()
+      // パソコンは Enter、スマホはキーボードに Enter が無いことがあるので、外を押して確かめる
+      const confirmBar = async () => {
+        if (env.phone) await tap(...BLANK)
+        else await screen.press('Enter')
+        await calm(screen)
+      }
+      // 帯の名前（今の場面の名前）を直す。目次が閉じている間は、帯の決まった所を押せる
+      const editBar = async (text) => {
         await tap(...env.title)
         await calm(screen)
         await screen.press('Control+a', 'Backspace')
         if (text) await screen.commit(text)
       }
-      // パソコンは Enter、スマホはキーボードに Enter が無いことがあるので、外を押して確かめる
+      // 名前が1字でも、ボタンは幅が44ピクセル以上ある（左の端から、44ピクセルの右の端を押す。#184）
+      await editBar('一')
+      await confirmBar()
+      assert.equal((await screen.probe()).barName, '一')
+      assert.equal((await screen.probe()).title, '', '帯の名前を直して、作品の題名が替わった')
+      await tap(...env.titleEdge)
+      await calm(screen)
+      assert.equal((await screen.probe()).titleField, '一', '名前が1字のとき、ボタンの右の端が押せない')
+      await confirmBar()
+      // 長い名前でも、帯の「表示」が押せる
+      for (const [name, text] of [['絵文字', '👨‍👩‍👧‍👦😀'], ['とても長い文', '長'.repeat(3000)]]) {
+        await editBar(text)
+        await confirmBar()
+        const now = await screen.probe()
+        assert.equal(now.titleField, undefined, `帯・${name}：欄が閉じない`)
+        assert.equal(now.barName, text, `帯・${name}：名前が違う`)
+        assert.equal(await screen.text(), body, `帯・${name}：本文が変わった`)
+      }
+      await screen.settle()
+      await menuOpen(screen, env, true)
+      await tap(...env.view)
+      assert.equal(await menuOpen(screen, env), true, '長い名前で、「表示」が押せない')
+      await tap(...BLANK)
+      // 帯の名前の変換の途中に「元に戻す」を押す
+      await editBar('')
+      await screen.compose('かいだい')
+      await tap(...env.undo)
+      await calm(screen)
+      // 「元に戻す」は本文の操作なので、押すと貼った本文が戻ることはあるが、名前の文字が本文に入ってはいけない
+      const undone = await screen.text()
+      assert.ok(undone === body || undone === '', `名前の変換の途中に「元に戻す」で、本文が変わった：${undone.slice(0, 30)}`)
+      await screen.press('Escape')
+      await screen.settle()
+      await tap(...BLANK)
+      await calm(screen)
+      const text = await screen.text()
+
+      // 作品の題名は、目次の「題名を変える」の窓で直す（#468）
+      const edit = async (words) => {
+        await screen.openWorkTitle(env.phone)
+        await screen.press('Backspace')
+        if (words) await screen.commit(words)
+      }
       const confirm = async () => {
-        if (env.phone) await tap(...BLANK)
-        else await screen.press('Enter')
+        if (env.phone) {
+          const now = await screen.until((now) => now.spots?.['rename:ok'])
+          await tap(now.spots['rename:ok'].x, now.spots['rename:ok'].y)
+        } else await screen.press('Enter')
+        await screen.until((now) => !now.workRename)
         await calm(screen)
       }
       const cases = [
@@ -695,52 +748,32 @@ export const checkMisuse = async ({ check, server }) => {
         ['結合文字', 'ゆ\u3099\u3099', 'ゆ\u3099\u3099'],
         ['とても長い文', '長'.repeat(3000), '長'.repeat(3000)],
       ]
-      const body = await screen.text()
-      // 題名が1字でも、ボタンは幅が44ピクセル以上ある（左の端から、44ピクセルの右の端を押す。#184）
-      await edit('一')
-      await confirm()
-      assert.equal((await screen.probe()).title, '一')
-      await tap(...env.titleEdge)
-      await calm(screen)
-      assert.equal((await screen.probe()).titleField, '一', '題名が1字のとき、ボタンの右の端が押せない')
-      await confirm()
-      for (const [name, text, expected] of cases) {
-        await edit(text)
+      for (const [name, words, expected] of cases) {
+        await edit(words)
         await confirm()
         const now = await screen.probe()
-        assert.equal(now.titleField, undefined, `${name}：欄が閉じない`)
+        assert.equal(now.workField, undefined, `${name}：窓が閉じない`)
         assert.equal(now.title, expected, `${name}：題名が違う`)
-        assert.equal(await screen.text(), body, `${name}：本文が変わった`)
+        assert.equal(await screen.text(), text, `${name}：本文が変わった`)
         assert.deepEqual(screen.errors, [], name)
       }
-      // 長い題名でも、帯の「表示」が押せる
-      await screen.settle()
-      await menuOpen(screen, env, true)
-      await tap(...env.view)
-      assert.equal(await menuOpen(screen, env), true, '長い題名で、「表示」が押せない')
-      await tap(...BLANK)
       // 制御文字は、欄に入っても、壊れない
       await edit('\u0007\u0000a\tb')
       await confirm()
       assert.equal(typeof (await screen.probe()).title, 'string')
       assert.deepEqual(screen.errors, [])
-      // 変換の途中で、ほかを押す：本文を押す、元に戻す
+      // 変換の途中で、窓の外を押す：取りやめになり、題名も本文も壊れない
+      const settled = (await screen.probe()).title
       await edit('')
       await screen.compose('とうだい')
       await tap(...BLANK)
+      await screen.until((now) => !now.workRename)
       await calm(screen)
-      assert.ok(['', 'とうだい'].includes((await screen.probe()).title), '変換の途中で外を押して、題名が壊れた')
-      assert.equal(await screen.text(), body)
-      await edit('')
-      await screen.compose('かいだい')
-      await tap(...env.undo)
-      await calm(screen)
-      // 「元に戻す」は本文の操作なので、押すと貼った本文が戻ることはあるが、題名の文字が本文に入ってはいけない
-      const undone = await screen.text()
-      assert.ok(undone === body || undone === '', `題名の変換の途中に「元に戻す」で、本文が変わった：${undone.slice(0, 30)}`)
-      await screen.press('Escape')
-      await screen.settle()
-      await tap(...BLANK)
+      assert.equal((await screen.probe()).title, settled, '変換の途中で外を押して、題名が変わった')
+      assert.equal(await screen.text(), text)
+      await screen.closeSide(env.phone)
+      // スマホは、面を閉じても本文にフォーカスは戻らない。本文を押して、書ける状態にする
+      if (env.phone) await tap(...BLANK)
       await ordinary(screen, env)
       // 開き直しても、最後に確かめた題名のまま
       const { title } = await screen.probe()

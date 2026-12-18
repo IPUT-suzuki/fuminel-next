@@ -331,3 +331,24 @@ fn fill_quad(
         color,
     )
 }
+
+/// つかんで動かしている行の写し。指やマウスの下に、浮かせて重ねる（#468）。
+pub fn grabbed(row: impl IntoElement, cx: &App) -> Div {
+    let c = skin(Part::Row, cx).c;
+    div()
+        .bg(c.lift)
+        .rounded(px(8.))
+        .shadow(crate::popup::lifted(6., 18., 0.28))
+        .child(row)
+}
+
+/// 置く所に出す線。`depth` は字下げ（場面の下は 1）。
+pub fn drop_mark(depth: usize, cx: &App) -> Div {
+    let c = skin(Part::Row, cx).c;
+    div()
+        .h(px(2.))
+        .ml(px(10. + 16. * depth as f32))
+        .mr(px(10.))
+        .rounded_full()
+        .bg(c.accent)
+}

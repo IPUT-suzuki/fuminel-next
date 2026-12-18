@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { setTimeout as wait } from 'node:timers/promises'
 import { slack } from '../../../scripts/browser/suite.mjs'
-import { channel, eventually, faulty, launch, TITLE_AT, tell, trackTimers } from './browser.mjs'
+import { channel, eventually, faulty, launch, tell, trackTimers } from './browser.mjs'
 import { difference as differenceOf } from './picture.mjs'
 
 /** 核に無い字（第2水準・人名用・異体字）を、7個の部品から使う。 */
@@ -18,8 +18,8 @@ const horizontal = () => localStorage.setItem('fuminel-direction', 'horizontal')
 const partNumbers = (server) => server.parts().map((name) => Number(name.match(/part-(\d+)-/)[1]))
 const TITLE = '𠮷野家の鬱蒼たる竈、罅、饅頭'
 
-/** 題名と本文。知らせの出る所は入れない。 */
-const AREAS = { title: { x: 0, y: 0, width: 400, height: 46 }, body: { x: 0, y: 120, width: 900, height: 520 } }
+/** 題名と本文。題名は、目次の面の上（作品の題名は、帯でなくここに出る。#468）。知らせの出る所は入れない。 */
+const AREAS = { title: { x: 64, y: 0, width: 256, height: 56 }, body: { x: 320, y: 120, width: 580, height: 520 } }
 
 /**
  * 書体を読む見た目（「動くカーソル」）の書体。文言用は画面を出す前に、題名用は画面が出たあとに読む。
@@ -80,10 +80,9 @@ const forget = async (screen) => {
   await screen.cdp.send('Network.clearBrowserCache')
 }
 
+/** 目次の「題名を変える」の窓で、題名を打つ（確定は呼び出し側が Enter で行う）。 */
 const setTitle = async (screen, title) => {
-  await screen.page.mouse.click(...TITLE_AT)
-  await screen.settle()
-  await screen.press('Control+a')
+  await screen.openWorkTitle()
   await screen.commit(title)
 }
 
@@ -324,7 +323,10 @@ export const checkFonts = async ({ check, server, reopens, asks }) => {
 
     deploy(server, html)
     await setTitle(screen, '灯台守の鱻')
-    assert.notEqual((await screen.probe()).title, '灯台守の鱻')
+    // 題名の窓は画面に覆いかぶさるので、確かめて閉じてから「開き直す」を押す
+    await screen.press('Enter')
+    await screen.until((now) => !now.workRename)
+    assert.equal((await screen.probe()).title, '灯台守の鱻')
     await reopens(screen, () => pressRenew(screen))
     assert.equal(await isNew(screen), true)
     assert.equal(await screen.text(), '前の文。鬱蒼たる竈')
