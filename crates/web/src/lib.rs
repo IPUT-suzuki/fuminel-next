@@ -5,6 +5,7 @@ mod address;
 mod book;
 mod check;
 mod desk;
+mod export_window;
 mod looks;
 mod messages;
 mod parts;
@@ -14,6 +15,8 @@ mod settings;
 mod settings_window;
 mod shelf_ops;
 mod shelf_view;
+mod side;
+mod spots;
 
 use std::cell::RefCell;
 

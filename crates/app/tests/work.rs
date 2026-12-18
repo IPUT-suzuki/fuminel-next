@@ -594,10 +594,10 @@ fn random_events_never_lose_text() {
 fn the_first_scene_is_made_once_and_written_by_edits() {
     let mut work = Work::new(Fake::default(), 1, ms(0));
     assert_eq!(work.scene(), None);
-    assert_eq!(work.create_scene(ms(0)), Err(WriteError::NotWriting));
+    assert_eq!(work.create_first(ms(0)), Err(WriteError::NotWriting));
     work.handle(opened(true, None), ms(0));
     assert_eq!(work.scene(), None);
-    let home = work.create_scene(ms(0)).unwrap();
+    let home = work.create_first(ms(0)).unwrap();
     assert_eq!(work.scene(), Some(home));
 
     // 段落がまだ無い場面にも書ける。エディタは、無い段落の id で指してくる
@@ -621,8 +621,10 @@ fn the_first_scene_is_made_once_and_written_by_edits() {
     assert_eq!(texts.collect::<Vec<_>>(), ["一", "二三"]);
     assert_eq!(end.para, body[1].id);
 
-    work.create_scene(ms(30)).unwrap();
-    assert_eq!(work.scene(), Some(home), "後から作った場面に替わらない");
+    let episode = app::tree_rows(work.view().unwrap())[0].node;
+    let later = Kind::Scene;
+    work.create(later, None, Some(episode), "", ms(30)).unwrap();
+    assert_eq!(work.scene(), Some(home), "後ろに足した場面に替わらない");
 }
 
 /// 保存したファイルだけを見て開き直した作品。
@@ -737,6 +739,6 @@ fn a_remembered_byte_inside_a_character_or_past_the_end_is_pulled_back() {
 fn a_scene_without_paragraphs_has_no_place_to_resume() {
     let mut work = Work::new(Fake::default(), 1, ms(0));
     work.handle(opened(true, None), ms(0));
-    let home = work.create_scene(ms(0)).unwrap();
+    let home = work.create_first(ms(0)).unwrap();
     assert_eq!(work.resume(home), None);
 }

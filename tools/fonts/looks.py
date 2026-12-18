@@ -21,6 +21,8 @@ from fontTools.varLib import instancer
 ROOT = Path(__file__).resolve().parents[2]
 OUT = ROOT / "assets/fonts/looks"
 CRATES = ["ui", "editor-view", "web"]
+# 画面に出す文言を持つ、ほかの crate のファイル（目次の行の名前）
+EXTRA = ["crates/app/src/toc.rs"]
 COMMIT = "214da10a99e5a6d390cb7465c4bd217f4d3f41ce"
 BASE = f"https://raw.githubusercontent.com/google/fonts/{COMMIT}/ofl"
 
@@ -55,6 +57,9 @@ def ui_characters() -> set[str]:
         for path in sorted((ROOT / "crates" / crate / "src").rglob("*.rs")):
             for line in path.read_text().split("#[cfg(test)]\nmod ")[0].splitlines():
                 found |= {char for char in line.split("//")[0] if ord(char) > 0x7F}
+    for name in EXTRA:
+        for line in (ROOT / name).read_text().split("#[cfg(test)]\nmod ")[0].splitlines():
+            found |= {char for char in line.split("//")[0] if ord(char) > 0x7F}
     return found
 
 

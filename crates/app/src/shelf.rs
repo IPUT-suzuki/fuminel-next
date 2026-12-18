@@ -104,17 +104,6 @@ pub struct Glimpse {
     pub place: String,
 }
 
-/// ゴミ箱に無い場面のうち、並びがいちばん前のもの。
-///
-/// [`Work::scene`] と同じ決まりだが、上の節がゴミ箱にある場面も除く。
-fn first_scene(state: &State) -> Option<NodeId> {
-    let scenes = state.nodes.iter();
-    let scenes = scenes.filter(|(id, node)| node.kind == Kind::Scene && !state.is_trashed(**id));
-    scenes
-        .min_by_key(|(id, node)| (&node.order, **id))
-        .map(|(id, _)| *id)
-}
-
 /// 開いた本に出す文の続きと場面の名前を作る。`spot` は最後に書いた所で、無ければ初めの場面。
 ///
 /// 場面は、`spot` の場面がゴミ箱に無ければそれ、無ければ初めの場面。場面が無ければ両方空。
@@ -122,13 +111,7 @@ fn first_scene(state: &State) -> Option<NodeId> {
 /// 最後の [`EXCERPT_CHARS`] 字から前後の空白を落とす。
 /// 場面の名前は、場面の題名。空なら話の題名（場面が1つで題名も無い話は、題名のある話の名前になる）。
 pub fn glimpse(state: &State, spot: Option<Spot>) -> Glimpse {
-    let scene = spot
-        .map(|spot| spot.home.node)
-        .filter(|node| {
-            let found = state.nodes.get(node);
-            found.is_some_and(|found| found.kind == Kind::Scene) && !state.is_trashed(*node)
-        })
-        .or_else(|| first_scene(state));
+    let scene = crate::opening_scene(state, spot.map(|spot| spot.home.node));
     let Some(scene) = scene else {
         return Glimpse::default();
     };
