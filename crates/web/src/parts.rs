@@ -459,6 +459,7 @@ impl PartsPage {
                     Entry {
                         id: id.into(),
                         dim: false,
+                        locked: false,
                         label: SharedString::from(label),
                         count: count.map(SharedString::from),
                         indent,

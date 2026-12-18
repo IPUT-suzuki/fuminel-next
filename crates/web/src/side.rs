@@ -36,6 +36,8 @@ pub(crate) struct RowRef {
     label: String,
     /// 今の題名
     title: String,
+    /// ロックしている行
+    locked: bool,
 }
 
 /// 左の面の中身。
@@ -245,6 +247,7 @@ impl Screen {
             self.editor.update(cx, |editor, cx| {
                 editor.open_at_viewpoint(seat.as_ref(), window, cx)
             });
+            self.sync_lock(window, cx);
         }
         if narrow && close {
             // 面が閉じたあとの、連打の続きの押しは本文に届けない（#319）
@@ -325,6 +328,22 @@ impl Screen {
         cx.notify();
     }
 
+    /// 行をロックする・外す。
+    fn toggle_row_lock(&mut self, row: RowRef, window: &mut Window, cx: &mut Context<Self>) {
+        self.toc.menu = None;
+        self.toc.refocus = true;
+        // 変換の途中の文字は、ロックの前に今の場面へ入れる
+        self.editor
+            .update(cx, |editor, cx| editor.take_in(window, cx));
+        if self.book.set_node_locked(row.node, !row.locked) {
+            self.refresh_toc();
+            self.sync_lock(window, cx);
+        } else {
+            self.toast("ロックを変えられませんでした。もう一度お試しください。", cx);
+        }
+        cx.notify();
+    }
+
     /// 題名の窓で決めた。変えていなければ閉じるだけ。
     fn finish_row_rename(&mut self, cx: &mut Context<Self>) {
         let Some(rename) = self.toc.rename.take() else {
@@ -402,6 +421,7 @@ impl Screen {
                 window,
                 cx,
             );
+            let target = row.clone();
             let rename = ui::menu_item("題名を変える", "", false, true, window, cx)
                 .relative()
                 .child(sheet::spot(&spots, "menu:rename"))
@@ -409,7 +429,19 @@ impl Screen {
                     screen.open_row_rename(row.clone(), window, cx)
                 }))
                 .into_any_element();
-            let card = sheet::menu_card(head, vec![rename], cx);
+            let name = if target.locked {
+                "ロックを外す"
+            } else {
+                "ロックする"
+            };
+            let lock = ui::menu_item(name, "", false, true, window, cx)
+                .relative()
+                .child(sheet::spot(&spots, "menu:lock"))
+                .on_click(cx.listener(move |screen, _, window, cx| {
+                    screen.toggle_row_lock(target.clone(), window, cx)
+                }))
+                .into_any_element();
+            let card = sheet::menu_card(head, vec![rename, lock], cx);
             sheet::sheet("row-menu-sheet", card, sheet::act(cx, close), cx)
         };
         Some(
@@ -554,6 +586,7 @@ impl Screen {
             node,
             label: line.label(),
             title: title.to_owned(),
+            locked: line.locked(),
         });
         // 行の右端の「…」。押しを行（場面を移る）に渡さない
         let more = row_ref.clone().map(|row| {
@@ -585,7 +618,7 @@ impl Screen {
         };
         let (count, indent, dim, tick) = match line {
             TocLine::Chapter { .. } | TocLine::Outside => {
-                let heading = rows.heading(label, more, window, cx);
+                let heading = rows.heading(label, line.locked(), more, window, cx);
                 return div()
                     .id(("toc-item", at))
                     .relative()
@@ -614,6 +647,7 @@ impl Screen {
             indent,
             fill: tick,
             dim,
+            locked: line.locked(),
             trailing: more,
         };
         let row = rows.row(at, entry, window, cx);
@@ -698,6 +732,7 @@ impl Screen {
                         .map_or(JsValue::NULL, |n| (n as f64).into()),
                 );
                 put("current", (current == Some(*at)).into());
+                put("locked", line.locked().into());
                 put("index", (*at as f64).into());
                 put("x", f32::from(bounds.center().x).into());
                 put("y", f32::from(bounds.center().y).into());
