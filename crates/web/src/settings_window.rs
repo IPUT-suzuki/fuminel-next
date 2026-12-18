@@ -748,7 +748,6 @@ impl SettingsWindow {
 
     /// たたんだ帯。後ろの画面は見えたまま、押しは覆いが受けて元の窓に戻す。
     fn render_strip(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let colors = ui::palette(cx).clone();
         let narrow = ui::is_narrow(window);
         let items = self.items();
         let categories = ui::categories(&items);

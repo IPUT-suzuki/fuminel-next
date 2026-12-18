@@ -109,13 +109,16 @@ struct TitleField {
     _events: Subscription,
 }
 
+/// 場所の名前から、測った場所へ
+type ViewSpots = Rc<RefCell<HashMap<String, Rc<Cell<Bounds<Pixels>>>>>>;
+
 pub struct Screen {
     /// 設定が替わったら、本文の組み方を合わせる
     _settings: Subscription,
     /// 「表示」のメニューの「ほかの設定」の場所（試験用）
     more_spot: Rc<Cell<Bounds<Pixels>>>,
     /// 「表示」のメニューの選択肢の場所（`view:<direction|size|theme>:<値>`）。試験の `viewSpots` が読む
-    view_spots: Rc<RefCell<HashMap<String, Rc<Cell<Bounds<Pixels>>>>>>,
+    view_spots: ViewSpots,
     pub(crate) book: Book,
     fonts: Fonts,
     pub(crate) editor: Entity<EditorView>,
