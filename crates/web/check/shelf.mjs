@@ -1,4 +1,7 @@
-// 本棚の画面（#219）。check.mjs から呼ぶ。
+// 本棚の画面（#219、#411）。check.mjs から呼ぶ。
+//
+// 本棚は、はじめ（端末に形の選びが無いとき）表紙の格子で出る（#411）。背表紙の形も残っているので、その形だけにある動き
+// （開いた本の文の続き、背の題名の収まり）は、`form: 'spine'` で開いて確かめる。
 //
 // 操作ごとに、パソコン・縦書き、パソコン・横書き、スマホ・縦書き、スマホ・横書きの4通りで動かす。
 // スマホは、指（touch）と、キーボードからの文字（commit・compose）だけで動かす。press と mouse は準備にだけ使う。
@@ -12,13 +15,16 @@
 import assert from 'node:assert/strict'
 import { setTimeout as wait } from 'node:timers/promises'
 import { fakeKeyboard, keyboard, Screen } from './browser.mjs'
-import { direction, hand, ONCE, touching } from './misuse.mjs'
+import { direction, hand, ONCE, tapShelf, touching } from './misuse.mjs'
 import { books, edges } from './shelf-books.mjs'
 
 // 見た目の違いは寸法の計算（`ui` の単体試験が5つとも見る）。画面では、背の欄を最も削る機材と、削らない余白の両端だけを見る
 const LOOKS = ['machine', 'margin']
 /** 送らずに題名が見える本の数。パソコンは1000×640、スマホは390×720 で、40冊のとき。 */
-const VISIBLE = { phone: 10, desktop: 16 }
+const VISIBLE = {
+  cover: { phone: 4, desktop: 10 },
+  spine: { phone: 10, desktop: 16 },
+}
 
 const seed = (screen, rows) => screen.page.evaluate((rows) => window.fuminel.seed_shelf(rows), rows)
 
@@ -29,6 +35,15 @@ const inView = (book, view) =>
   book.title.x + book.title.w <= view.right &&
   book.title.y >= view.top &&
   book.title.y + book.title.h <= view.bottom
+
+/** 表紙の全体が、棚の見えている所に全部入っている。 */
+const coverInView = (book, view) =>
+  book.box !== undefined &&
+  inView(book, view) &&
+  book.box.x >= view.left &&
+  book.box.x + book.box.w <= view.right &&
+  book.box.y >= view.top &&
+  book.box.y + book.box.h <= view.bottom
 
 /** 2つの箱が重なる。 */
 const overlap = (a, b) => a.x < b.x + b.w && b.x < a.x + a.w && a.y < b.y + b.h && b.y < a.y + a.h
@@ -41,8 +56,12 @@ export const checkShelf = async ({ check, server }) => {
     // 本棚の画面の大きさは、パソコン 1000×640、スマホ 390×720
     const options = env.phone ? env.options : { viewport: { width: 1000, height: 640 } }
     const at = (screen) => hand(screen, env)
-    const shelfOf = (context, { look = 'margin', keyboard: fake = false } = {}) =>
-      Screen.openShelf(context, url(), `${fake ? `(${fakeKeyboard})();` : ''}${direction(env)};localStorage.setItem('fuminel-look', '${look}')`)
+    const shelfOf = (context, { look = 'margin', keyboard: fake = false, form } = {}) =>
+      Screen.openShelf(
+        context,
+        url(),
+        `${fake ? `(${fakeKeyboard})();` : ''}${direction(env)};localStorage.setItem('fuminel-look', '${look}')${form ? `;localStorage.setItem('fuminel-shelf', '${form}')` : ''}`,
+      )
     /** 本棚が出て、題名用の書体も届いた。 */
     const ready = (screen, count) =>
       screen.until((now) => now.place === 'shelf' && now.usable && now.titleFont && (count === undefined || now.books.length === count))
@@ -81,35 +100,59 @@ export const checkShelf = async ({ check, server }) => {
 
     // --- 40冊を開く：送らずに見える数 ---
     for (const look of LOOKS) {
-      await check(`本棚：${env.name}：40冊を開くと、送らずに題名が見える本が${env.phone ? VISIBLE.phone : VISIBLE.desktop}冊以上ある（${look}）`, async ({ context }) => {
+      await check(`本棚：${env.name}：40冊を開くと、送らずに題名が見える表紙が${env.phone ? VISIBLE.cover.phone : VISIBLE.cover.desktop}冊以上ある（${look}）`, async ({ context }) => {
         const screen = await shelfOf(context, { look })
         await fill(screen, books())
         // 書体が届いて組み直し終えるまで、描き直しが続く。落ち着いたところで数える
         const now = await screen.until((now) => now.titleFont && drawn(now).length > 0)
         await screen.settle()
         const settled = await screen.probe()
-        const visible = settled.books.filter((book) => inView(book, settled.shelfView)).length
-        const least = env.phone ? VISIBLE.phone : VISIBLE.desktop
-        assert.ok(visible >= least, `${look}：送らずに見える本が ${visible} 冊（${least} 冊以上のはず）${JSON.stringify(now.shelfView)}`)
+        assert.equal(settled.form, 'cover', 'はじめての端末なのに、表紙の格子で出ていない')
+        const visible = settled.books.filter((book) => coverInView(book, settled.shelfView)).length
+        const least = env.phone ? VISIBLE.cover.phone : VISIBLE.cover.desktop
+        assert.ok(visible >= least, `${look}：送らずに見える表紙が ${visible} 冊（${least} 冊以上のはず）${JSON.stringify(now.shelfView)}`)
+        // 横に並ぶ数は、棚の幅で決まる（パソコンは5列、スマホは2列）
+        const firstRow = settled.books.filter((book) => book.box && Math.abs(book.box.y - settled.books[0].box.y) < 1).length
+        assert.equal(firstRow, env.phone ? 2 : 5, `${look}：1段の表紙の数`)
         assert.deepEqual(screen.errors, [])
       }, options)
     }
 
+    // 背表紙の形も残っている（形を選ぶ画面は #412）。端末が背表紙の形を選んでいれば、背表紙で出る
+    await check(`本棚：${env.name}：背表紙の形を選んだ端末では、40冊を開くと、送らずに題名が見える背が${env.phone ? VISIBLE.spine.phone : VISIBLE.spine.desktop}冊以上ある（margin）`, async ({ context }) => {
+      const screen = await shelfOf(context, { look: 'margin', form: 'spine' })
+      await fill(screen, books())
+      const now = await screen.until((now) => now.titleFont && drawn(now).length > 0)
+      await screen.settle()
+      const settled = await screen.probe()
+      assert.equal(settled.form, 'spine')
+      assert.equal(settled.lead, undefined, '背表紙の形に、横長の1枚が出ている')
+      assert.deepEqual(settled.books.slice(0, 2).map((book) => book.kind), ['open', 'spine'])
+      const visible = settled.books.filter((book) => inView(book, settled.shelfView)).length
+      const least = env.phone ? VISIBLE.spine.phone : VISIBLE.spine.desktop
+      assert.ok(visible >= least, `送らずに見える本が ${visible} 冊（${least} 冊以上のはず）${JSON.stringify(now.shelfView)}`)
+      assert.deepEqual(screen.errors, [])
+    }, options)
+
     // --- 0・1・4・12冊 ---
-    await check(`本棚：${env.name}：0冊は「書き始める」だけ、1冊は開いた本だけ、4冊は探す欄なし、12冊は探す欄あり`, async ({ context }) => {
+    await check(`本棚：${env.name}：0冊は「書き始める」だけ、1冊以上は最後に書いた本の1枚と表紙、4冊は探す欄なし、12冊は探す欄あり`, async ({ context }) => {
       const screen = await shelfOf(context)
       const empty = await ready(screen, 0)
       assert.equal(empty.books.length, 0)
+      assert.equal(empty.lead, undefined, '0冊で、最後に書いた本の1枚が出ている')
       assert.ok(empty.newX !== undefined, '「書き始める」が無い')
       assert.equal(empty.searchX, undefined, '0冊で探す欄がある')
       await fill(screen, books().slice(0, 1))
-      const one = await screen.until((now) => now.books[0]?.box)
+      const one = await screen.until((now) => now.books[0]?.box && now.lead?.box)
       assert.equal(one.books.length, 1)
-      assert.equal(one.books[0].kind, 'open', '1冊は開いた本のはず')
+      assert.equal(one.books[0].kind, 'cover', '1冊は表紙のはず')
+      // 最後に書いた本は、横長の1枚と、格子の1枚目の両方に出る
+      assert.equal(one.lead.name, one.books[0].name)
       assert.equal(one.searchX, undefined)
       await fill(screen, books().slice(1, 4), 4)
       const four = await screen.until((now) => drawn(now).length === 4)
-      assert.deepEqual(four.books.map((book) => book.kind), ['open', 'spine', 'spine', 'spine'])
+      assert.deepEqual(four.books.map((book) => book.kind), ['cover', 'cover', 'cover', 'cover'])
+      assert.equal(four.lead.name, four.books[0].name, '横長の1枚は、最後に書いた本のはず')
       assert.equal(four.searchX, undefined, '4冊で探す欄がある')
       assert.equal(four.sortX, undefined)
       await fill(screen, books().slice(4, 12), 12)
@@ -119,12 +162,26 @@ export const checkShelf = async ({ check, server }) => {
       assert.deepEqual(screen.errors, [])
     }, options)
 
+    await check(`本棚：${env.name}：背表紙の形では、1冊は開いた本だけ、4冊は開いた本と背で、横長の1枚は出ない`, async ({ context }) => {
+      const screen = await shelfOf(context, { form: 'spine' })
+      await ready(screen, 0)
+      await fill(screen, books().slice(0, 1))
+      const one = await screen.until((now) => now.books[0]?.box)
+      assert.equal(one.form, 'spine')
+      assert.equal(one.books[0].kind, 'open', '1冊は開いた本のはず')
+      await fill(screen, books().slice(1, 4), 4)
+      const four = await screen.until((now) => drawn(now).length === 4)
+      assert.deepEqual(four.books.map((book) => book.kind), ['open', 'spine', 'spine', 'spine'])
+      assert.equal(four.lead, undefined)
+      assert.deepEqual(screen.errors, [])
+    }, options)
+
     // 7冊までは探す欄を出さず8冊から出す境は、`ui::MANY` の単体試験で見る（上の「4冊は探す欄なし、12冊は探す欄あり」が画面の結果）
 
     // --- 端の題名と字数 ---
-    await desktopOnly(`本棚：${env.name}：50字の題名・空の題名・0字・100万字の背が、背の幅に収まり、隣と重ならない`, async ({ context }) => {
+    await desktopOnly(`本棚：${env.name}：背表紙の形で、50字の題名・空の題名・0字・100万字の背が、背の幅に収まり、隣と重ならない`, async ({ context }) => {
       for (const look of LOOKS) {
-        const screen = await shelfOf(context, { look })
+        const screen = await shelfOf(context, { look, form: 'spine' })
         // 同じ端末で、見た目を替えて開き直す。端の4冊は、はじめの見た目で1度だけ入れる
         if (look === LOOKS[0]) await fill(screen, [...books().slice(0, 8), ...edges()])
         const now = await ready(screen, 12)
@@ -152,9 +209,36 @@ export const checkShelf = async ({ check, server }) => {
       }
     }, options)
 
-    // --- 開いた本の文の続き ---
-    await check(`本棚：${env.name}：書いて本棚に戻ると、開いた本に書いた所の終わりが出る`, async ({ context }) => {
-      const screen = await shelfOf(context, { keyboard: env.phone })
+    await desktopOnly(`本棚：${env.name}：50字の題名・空の題名・0字・100万字の表紙が、表紙に収まり、隣と重ならない`, async ({ context }) => {
+      for (const look of LOOKS) {
+        const screen = await shelfOf(context, { look })
+        if (look === LOOKS[0]) await fill(screen, [...books().slice(0, 8), ...edges()])
+        await ready(screen, 12)
+        await screen.until((now) => drawn(now).length >= 10)
+        await screen.settle()
+        const settled = await screen.probe()
+        const covers = settled.books.filter((book) => book.box && book.title)
+        for (const book of covers) {
+          assert.ok(inside(book.title, book.box), `${look}：${book.name} の題名が表紙からはみ出す ${JSON.stringify(book)}`)
+        }
+        for (const [index, a] of covers.entries()) {
+          for (const b of covers.slice(index + 1)) {
+            assert.ok(!overlap(a.box, b.box), `${look}：${a.name} と ${b.name} が重なる`)
+          }
+        }
+        // 「…」が表紙の中にあり、題名と重ならない
+        for (const book of covers) {
+          const more = settled.spots[`more:${book.name}`]
+          assert.ok(more, `${look}：${book.name} の「…」が出ていない`)
+          assert.ok(more.x - more.w / 2 >= book.box.x - 0.5 && more.x + more.w / 2 <= book.box.x + book.box.w + 0.5, `${look}：${book.name} の「…」が表紙の外にある`)
+        }
+        await screen.page.close()
+      }
+    }, options)
+
+    // --- 開いた本の文の続き（背表紙の形） ---
+    await check(`本棚：${env.name}：背表紙の形で、書いて本棚に戻ると、開いた本に書いた所の終わりが出る`, async ({ context }) => {
+      const screen = await shelfOf(context, { keyboard: env.phone, form: 'spine' })
       const empty = await ready(screen, 0)
       await at(screen).tap(empty.newX, empty.newY)
       await screen.until((now) => now.place === 'work' && now.mode === 'Writable' && now.status !== undefined)
@@ -163,8 +247,7 @@ export const checkShelf = async ({ check, server }) => {
       else await screen.page.keyboard.type(text)
       await screen.saved()
       if (env.phone) await keyboard(screen, 300)
-      const work = await screen.until((now) => now.place === 'work' && (env.phone ? now.shelfX : now.railX) !== undefined)
-      await at(screen).tap(...(env.phone ? [work.shelfX, work.shelfY] : [work.railX, work.railY]))
+      await tapShelf(screen, env)
       const now = await screen.until((now) => now.place === 'shelf' && now.books[0]?.box && now.books[0].excerpt !== undefined)
       assert.equal(now.books[0].kind, 'open')
       assert.equal(now.books[0].excerpt, text, `書いた所の終わりが出ていない ${JSON.stringify(now.books[0])}`)
@@ -174,8 +257,8 @@ export const checkShelf = async ({ check, server }) => {
     }, options)
 
     for (const first of [false, true]) {
-      await desktopOnly(`本棚：${env.name}：${first ? '横書き' : '縦書き'}の作品の文の続きが、開いた本に収まる（ほかの作品は縦書きと横書きが混ざる）`, async ({ context }) => {
-        const screen = await shelfOf(context)
+      await desktopOnly(`本棚：${env.name}：背表紙の形で、${first ? '横書き' : '縦書き'}の作品の文の続きが、開いた本に収まる（ほかの作品は縦書きと横書きが混ざる）`, async ({ context }) => {
+        const screen = await shelfOf(context, { form: 'spine' })
         await fill(screen, books({ first, mixed: true }).slice(0, 6))
         const now = await screen.until((now) => now.books[0]?.box && now.books[0].excerptBox)
         const open = now.books[0]
@@ -187,16 +270,16 @@ export const checkShelf = async ({ check, server }) => {
       }, options)
     }
 
-    // --- 背・開いた本を押して開く ---
-    await check(`本棚：${env.name}：背を押すとその作品が開き、10回連打しても1回だけで、押したまま外へずらすと開かない`, async ({ context }) => {
+    // --- 表紙・最後に書いた本の1枚を押して開く ---
+    await check(`本棚：${env.name}：表紙を押すとその作品が開き、10回連打しても1回だけで、押したまま外へずらすと開かない`, async ({ context }) => {
       const screen = await shelfOf(context)
       const now = await fill(screen, books().slice(0, 12))
       await screen.until((now) => drawn(now).length >= 4)
-      const target = (now) => now.books.filter((book) => book.kind === 'spine' && book.box)[1]
-      // 押したまま、本のない所へずらして離す
+      const target = (now) => now.books.filter((book) => book.kind === 'cover' && book.box)[1]
+      // 押したまま、表紙と表紙の間（本のない所）へずらして離す
       const before = target(await screen.probe())
-      const out = [before.x, now.shelfView.bottom - 4]
-      await at(screen).slide([before.x, before.y], out)
+      const gap = [before.box.x + before.box.w + 6, before.y]
+      await at(screen).slide([before.x, before.y], gap)
       await screen.quiet(300) // 何も起きないことを、描くのが止まったあとも見る
       const stayed = await screen.probe()
       assert.equal(stayed.place, 'shelf', '押したまま外へずらしても開いた')
@@ -209,20 +292,26 @@ export const checkShelf = async ({ check, server }) => {
       assert.deepEqual(screen.errors, [])
     }, options)
 
-    await check(`本棚：${env.name}：開いた本を押しても、その作品が開く`, async ({ context }) => {
+    await check(`本棚：${env.name}：最後に書いた本の1枚は、題名の側を押しても「続きを書く」を押しても、その作品が開く`, async ({ context }) => {
       const screen = await shelfOf(context)
       await fill(screen, books().slice(0, 4))
-      const now = await screen.until((now) => now.books[0]?.box)
-      const open = now.books[0]
+      const now = await screen.until((now) => now.lead?.box && now.lead.resumeX !== undefined)
+      assert.equal(now.lead.name, now.books[0].name)
       // 題名の字の上
-      await at(screen).tap(open.title.x + open.title.w / 2, open.title.y + 20)
-      const opened = await screen.until((now) => now.place === 'work' && now.mode === 'Writable')
-      assert.equal(opened.name, open.name)
+      await at(screen).tap(now.lead.title.x + now.lead.title.w / 2, now.lead.title.y + now.lead.title.h / 2)
+      const first = await screen.until((now) => now.place === 'work' && now.mode === 'Writable')
+      assert.equal(first.name, now.lead.name)
+      // 本棚に戻って、「続きを書く」
+      await tapShelf(screen, env)
+      const back = await screen.until((now) => now.place === 'shelf' && now.usable && now.lead?.resumeX !== undefined)
+      await at(screen).tap(back.lead.resumeX, back.lead.resumeY)
+      const second = await screen.until((now) => now.place === 'work' && now.mode === 'Writable')
+      assert.equal(second.name, now.lead.name)
       assert.deepEqual(screen.errors, [])
     }, options)
 
     // --- 新しい作品・書き始める ---
-    await check(`本棚：${env.name}：「書き始める」で書き、戻ると開いた本になる。1冊以上では「新しい作品」から書く`, async ({ context }) => {
+    await check(`本棚：${env.name}：「書き始める」で書き、戻ると最後に書いた本の1枚になる。1冊以上では「新しい作品」から書く`, async ({ context }) => {
       const screen = await shelfOf(context)
       const empty = await ready(screen, 0)
       await at(screen).tap(empty.newX, empty.newY)
@@ -231,13 +320,13 @@ export const checkShelf = async ({ check, server }) => {
       else await screen.page.keyboard.type('一つ目')
       await screen.saved()
       const toShelf = async () => {
-        const now = await screen.until((now) => now.place === 'work' && (env.phone ? now.shelfX : now.railX) !== undefined)
-        await at(screen).tap(...(env.phone ? [now.shelfX, now.shelfY] : [now.railX, now.railY]))
-        return screen.until((now) => now.place === 'shelf' && now.usable && now.books[0]?.box)
+        await tapShelf(screen, env)
+        return screen.until((now) => now.place === 'shelf' && now.usable && now.books[0]?.box && now.lead?.box)
       }
       const one = await toShelf()
       assert.deepEqual(names(one), [first.name])
-      assert.equal(one.books[0].kind, 'open')
+      assert.equal(one.books[0].kind, 'cover')
+      assert.equal(one.lead?.name, first.name)
       await at(screen).tap(one.newX, one.newY)
       const second = await screen.until((now) => now.place === 'work' && now.mode === 'Writable' && now.status !== undefined && now.name !== first.name)
       if (env.phone) await screen.commit('二つ目')
@@ -245,17 +334,16 @@ export const checkShelf = async ({ check, server }) => {
       await screen.saved()
       const two = await toShelf()
       assert.deepEqual(names(two), [second.name, first.name], '最近書いた順に並んでいない')
-      assert.equal(two.books[0].kind, 'open')
-      assert.equal(two.books[1].kind, 'spine')
+      assert.equal(two.lead?.name, second.name, '横長の1枚が、最後に書いた本になっていない')
       assert.deepEqual(screen.errors, [])
     }, options)
 
     // --- 探す（12冊） ---
-    await check(`本棚：${env.name}：題名で探すと絞られ、開いた本が背に戻る。変換の途中は絞らず、確かめると絞る。当たりが無ければ「探す言葉を消す」`, async ({ context }) => {
+    await check(`本棚：${env.name}：題名で探すと絞られ、最後に書いた本の1枚が消える。変換の途中は絞らず、確かめると絞る。当たりが無ければ「探す言葉を消す」`, async ({ context }) => {
       const screen = await shelfOf(context)
       await fill(screen, books().slice(0, 12))
       const full = await screen.until((now) => now.searchX !== undefined && now.books[0]?.box)
-      assert.equal(full.books[0].kind, 'open')
+      assert.equal(full.lead?.name, full.books[0].name)
       const type = async (text) => {
         if (env.phone) await screen.commit(text)
         else await screen.page.keyboard.type(text)
@@ -270,19 +358,21 @@ export const checkShelf = async ({ check, server }) => {
       await screen.commit('星')
       const found = await screen.until((now) => now.query === '星')
       assert.deepEqual(found.books.map((book) => book.name), ['seed3'])
-      assert.equal(found.books[0].kind, 'spine', '探しているときは、開いた本にならない')
+      assert.equal(found.books[0].kind, 'cover')
+      assert.equal(found.lead, undefined, '探しているときは、最後に書いた本の1枚を出さない')
       // 当たりが無い
       await type('ぜったいにない')
       const none = await screen.until((now) => now.notFound && now.clearX !== undefined)
       assert.equal(none.books.length, 0)
       await at(screen).tap(none.clearX, none.clearY)
       const back = await screen.until((now) => now.query === '' && now.books.length === 12 && now.books[0]?.box)
-      assert.equal(back.books[0].kind, 'open', '探す言葉を消しても、開いた本に戻らない')
+      await screen.until((now) => now.lead?.box)
+      assert.equal((await screen.probe()).lead.name, back.books[0].name, '探す言葉を消しても、最後に書いた本の1枚が戻らない')
       assert.deepEqual(screen.errors, [])
     }, options)
 
     // --- 並べ替え（12冊） ---
-    await check(`本棚：${env.name}：並べ替えで題名の順に並び、最近書いた順に戻すと開いた本が戻る`, async ({ context }) => {
+    await check(`本棚：${env.name}：並べ替えで題名の順に並び、最近書いた順に戻すと最後に書いた本の1枚が戻る`, async ({ context }) => {
       const screen = await shelfOf(context)
       const rows = books().slice(0, 12)
       await fill(screen, rows)
@@ -300,10 +390,11 @@ export const checkShelf = async ({ check, server }) => {
       const byTitle = await choose('題名の順')
       const titles = byTitle.rows.map((row) => row.title)
       assert.deepEqual(titles, [...titles].sort((a, b) => a.localeCompare(b, 'ja')), '題名の順になっていない')
+      assert.equal(byTitle.lead, undefined, '並べ替えているときは、最後に書いた本の1枚を出さない')
       const again = await choose('最近書いた順')
       assert.deepEqual(names(again), recent)
-      await screen.until((now) => now.books[0]?.box)
-      assert.equal((await screen.probe()).books[0].kind, 'open', '最近書いた順に戻しても、開いた本が戻らない')
+      await screen.until((now) => now.books[0]?.box && now.lead?.box)
+      assert.equal((await screen.probe()).lead.name, again.books[0].name, '最近書いた順に戻しても、最後に書いた本の1枚が戻らない')
       assert.deepEqual(screen.errors, [])
     }, options)
 

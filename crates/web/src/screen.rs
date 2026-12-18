@@ -2,19 +2,18 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
     rc::Rc,
     time::Duration,
 };
 
-use app::{Access, Problem, StorageError};
+use app::{Access, Carry, Problem, StorageError};
 use editor_view::{EditorEvent, EditorView, Mode};
 use fonts::Fonts;
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, ClipboardItem, Context, Entity, EventEmitter,
     FontWeight, InteractiveElement as _, IntoElement, KeyBinding, KeyDownEvent, MouseButton,
-    ParentElement as _, Pixels, Render, SharedString, Styled as _, Subscription, Task, Window,
-    actions, canvas, div, prelude::FluentBuilder as _, px,
+    MouseDownEvent, ParentElement as _, Pixels, Render, SharedString, Styled as _, Subscription,
+    Task, Window, actions, canvas, div, prelude::FluentBuilder as _, px,
 };
 use js_sys::Function;
 use platform_web::Closing;
@@ -25,6 +24,7 @@ use crate::{
     book::{Book, Library},
     messages,
     settings::{self, SIZES, Settings},
+    side::{Side, Toc},
 };
 
 actions!(screen, [Save]);
@@ -64,6 +64,10 @@ pub enum ScreenEvent {
     ToShelf,
     /// 「表示」の「ほかの設定」が押された
     OpenSettings,
+    /// 目次の上の「書き出す」が押された
+    OpenExport,
+    /// 目次の上の「読み込む」が押された
+    OpenImport,
     /// 閉じる流れ（[`Screen::leave`]）が済んだ。書いたものは、全部端末に残っている
     Left,
     /// 閉じる流れをやめて、作品に残る。保存できなかったときなど
@@ -112,10 +116,17 @@ pub struct Screen {
     /// 「表示」のメニューの「ほかの設定」の場所（試験用）
     more_spot: Rc<Cell<Bounds<Pixels>>>,
     /// 「表示」のメニューの選択肢の場所（`view:<direction|size|theme>:<値>`）。試験の `viewSpots` が読む
-    view_spots: Rc<RefCell<HashMap<String, Rc<Cell<Bounds<Pixels>>>>>>,
-    book: Book,
+    view_spots: crate::sheet::Spots,
+    pub(crate) book: Book,
     fonts: Fonts,
-    editor: Entity<EditorView>,
+    pub(crate) editor: Entity<EditorView>,
+    /// 開いている左の面。パソコンは作品を開いたときに目次を開いておく
+    pub(crate) side: Option<Side>,
+    /// 画面の大きさが決まったら、広ければ目次を開く（まだ決めていない）
+    pub(crate) side_auto: bool,
+    pub(crate) toc: Toc,
+    /// 面を閉じた直後に、連打の続きの押しを本文に届けない（#319）
+    pub(crate) carry: Carry,
     /// 作品を開けるか、開けないと分かったら1度だけ呼ぶ
     ready: Option<Function>,
     opened: bool,
@@ -125,7 +136,7 @@ pub struct Screen {
     saved: bool,
     settling: Option<Task<()>>,
     returning: Option<Task<()>>,
-    toast: Option<(SharedString, Task<()>)>,
+    pub(crate) toast: Option<(SharedString, Task<()>)>,
     rescue: Rescue,
     /// 保存できていない文を捨ててよいと決めた
     leaving: bool,
@@ -139,8 +150,6 @@ pub struct Screen {
     departing: bool,
     /// 本棚へ戻る流れが済んだと、根元に知らせた
     left: bool,
-    /// 「本棚へ」のボタンの場所（試験用）
-    shelf_button: Rc<Cell<Bounds<Pixels>>>,
     /// 窓のボタンの場所（試験用）
     dialog_buttons: Rc<RefCell<Vec<Bounds<Pixels>>>>,
     /// ブラウザに、データを消さないよう頼んだ
@@ -216,6 +225,10 @@ impl Screen {
             book,
             fonts,
             editor,
+            side: None,
+            side_auto: true,
+            toc: Toc::new(),
+            carry: Carry::new(),
             ready,
             opened: false,
             menu_open: false,
@@ -231,7 +244,6 @@ impl Screen {
             renewing: false,
             departing: false,
             left: false,
-            shelf_button: Rc::default(),
             dialog_buttons: Rc::default(),
             kept: false,
             _edited: edited,
@@ -277,6 +289,18 @@ impl Screen {
         self.opened && !self.leaving && (text || self.unsaved_title(cx).is_some())
     }
 
+    /// 描けなくなったので、保存の間隔を待たずに、今ある本文と打ちかけの題名を保存へ回す（#357）。
+    /// 閉じるとき（`Closing::Leaving`）と同じく、題名の欄に打ちかけの字を入れてから呼ぶ。
+    pub fn save_now(&mut self, cx: &mut Context<Self>) {
+        if let Some(title) = self.unsaved_title(cx)
+            && self.book.set_title(title)
+        {
+            self.settle(cx);
+            cx.notify();
+        }
+        self.book.save_now();
+    }
+
     /// 画面にある本文が、端末に残っていないか。
     fn is_at_risk(&self) -> bool {
         let lost = matches!(
@@ -293,6 +317,11 @@ impl Screen {
         if reason == Closing::HandingOver {
             self.editor
                 .update(cx, |editor, cx| editor.take_in(window, cx));
+        }
+        // ページを離れるか隠すので、場面ごとの位置を端末に残す
+        if reason == Closing::Leaving {
+            self.keep_place(cx);
+            self.book.save_spots();
         }
         // 移せずに戻ることも、隠れただけのこともあるので、欄は閉じない
         if let Some(title) = self.unsaved_title(cx)
@@ -313,6 +342,7 @@ impl Screen {
         if self.book.is_opened() {
             let mode = self.editor.read(cx).mode();
             let next = match access {
+                Access::Writing if self.book.scene_locked() => Mode::ReadOnly,
                 Access::Writing => Mode::Writable,
                 Access::HandingOver => Mode::Waiting,
                 Access::ReadOnly if mode != Mode::ReadOnly => Mode::Waiting,
@@ -320,7 +350,8 @@ impl Screen {
             };
             let gained = mode != Mode::Writable && next == Mode::Writable;
             // 別のタブが保存したものを、読み直しているかもしれない
-            let reading = next == Mode::ReadOnly && access != Access::Stopped;
+            let reading =
+                next == Mode::ReadOnly && !matches!(access, Access::Stopped | Access::Writing);
             if !self.opened || gained || reading {
                 self.book.find_scene();
             }
@@ -364,9 +395,31 @@ impl Screen {
             self.kept = true;
             platform_web::keep_data();
         }
+        self.refresh_toc();
         self.renew(window, cx);
         self.depart(window, cx);
         self.settle(cx);
+        cx.notify();
+    }
+
+    /// 別のタブが書いているので読むだけ（ロックで読むだけのときは偽）。
+    fn reading_other(&self, cx: &App) -> bool {
+        self.editor.read(cx).mode() == Mode::ReadOnly && self.book.access() != Access::Writing
+    }
+
+    /// 今の場面のロックに合わせて、本文を読むだけにする・戻す。
+    pub(crate) fn sync_lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.opened || self.book.access() != Access::Writing {
+            return;
+        }
+        let next = if self.book.scene_locked() {
+            Mode::ReadOnly
+        } else {
+            Mode::Writable
+        };
+        self.editor
+            .update(cx, |editor, cx| editor.set_mode(next, window, cx));
+        self.sort_title(window, cx);
         cx.notify();
     }
 
@@ -438,7 +491,7 @@ impl Screen {
         }
     }
 
-    fn toast(&mut self, text: &'static str, cx: &mut Context<Self>) {
+    pub(crate) fn toast(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         let hide = cx.spawn(async move |screen, cx| {
             cx.background_executor().timer(TOAST).await;
             screen
@@ -503,7 +556,10 @@ impl Screen {
     }
 
     fn edit_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editor.read(cx).mode() != Mode::Writable || self.title.is_some() {
+        if self.book.access() != Access::Writing
+            || self.editor.read(cx).mode() == Mode::Waiting
+            || self.title.is_some()
+        {
             return;
         }
         let before = self.book.title();
@@ -579,6 +635,7 @@ impl Screen {
         let done = match self.editor.read(cx).mode() {
             Mode::Writable => field.confirmed,
             Mode::Waiting => false,
+            Mode::ReadOnly if self.book.access() == Access::Writing => field.confirmed,
             Mode::ReadOnly => self.unsaved_title(cx).is_none(),
         };
         let focus = gpui::Focusable::focus_handle(field.input.read(cx), cx);
@@ -668,7 +725,7 @@ impl Screen {
         }
         let stopped = self.book.access() == Access::Stopped;
         let failed = matches!(self.book.problem(), Some(Problem::Save(_)));
-        let reading = self.editor.read(cx).mode() == Mode::ReadOnly && !stopped;
+        let reading = self.reading_other(cx) && !stopped;
         // 書けない題名を抱えたまま手放さない。止まって文を失いかけているときも、窓で知らせる
         let held = reading && self.unsaved_title(cx).is_some();
         if (stopped && self.opened && self.is_at_risk()) || failed || held {
@@ -822,8 +879,11 @@ impl Screen {
         }))
         .child(Icon::Redo.shown(ui::ink(false, cx), 16., cx))
         .when(wide, |this| this.child("やり直す"));
-        // 狭い画面には左の帯が無いので、題名の左に置く（広い画面は、根元が帯に置く）
-        let shelf = (!wide).then(|| self.render_shelf_button(window, cx));
+        // 狭い画面には左の帯が無いので、題名の左に「目次」を置く（広い画面は、根元が帯に置く）
+        let shelf = (!wide).then(|| self.render_toc_button(window, cx));
+        if wide {
+            self.toc.opener.set(Bounds::default());
+        }
         div()
             .flex_none()
             .h(px(48.))
@@ -867,23 +927,23 @@ impl Screen {
             .child(self.render_view_menu(window, cx))
     }
 
-    /// 狭い画面の、本棚へ戻るボタン。
-    fn render_shelf_button(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let bounds = self.shelf_button.clone();
-        ui::button("to-shelf", window, cx)
+    /// 狭い画面の、目次を開くボタン。
+    fn render_toc_button(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let bounds = self.toc.opener.clone();
+        ui::button("to-toc", window, cx)
             // 題名の左に、決まった幅で置く（試験が、題名の押す所をここから数える）
             .w(px(56.))
             .justify_center()
             .px(px(8.))
             // 押しても、本文から焦点を取らない。保存を待つ間も、打った字を受けられる
             .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
-            .on_click(cx.listener(|_, _, _, cx| cx.emit(ScreenEvent::ToShelf)))
+            .on_click(cx.listener(|screen, _, window, cx| screen.toggle_toc(window, cx)))
             .child(
                 canvas(move |at, _, _| bounds.set(at), |_, (), _, _| {})
                     .absolute()
                     .size_full(),
             )
-            .child("本棚へ")
+            .child("目次")
             .into_any_element()
     }
 
@@ -936,7 +996,7 @@ impl Screen {
                     move |index: usize| {
                         let key = format!("view:{id}:{}", values[index]);
                         let cell = cells.borrow_mut().entry(key).or_default().clone();
-                        Some(crate::shelf_ops::measured(cell))
+                        Some(crate::sheet::measured(cell))
                     }
                 };
                 let direction = ui::segments_spotted(
@@ -993,7 +1053,7 @@ impl Screen {
                                     cx.notify();
                                 });
                             })
-                            .child(crate::shelf_ops::measured(more_spot.clone()))
+                            .child(crate::sheet::measured(more_spot.clone()))
                             .child("ほかの設定 ›")
                     })
             })
@@ -1006,13 +1066,16 @@ impl Screen {
         }
         let problem = self.book.problem();
         let message = problem.as_ref().and_then(messages::notice);
-        let reading = self.editor.read(cx).mode() == Mode::ReadOnly;
-        message.or(reading.then(|| match self.unsaved_title(cx) {
-            Some(_) => {
-                "別のタブで開いているので、題名を保存できていません。「このタブで書く」を押すと保存します。"
-            }
-            None => "別のタブで開いているので、ここでは読むだけです。",
-        }))
+        let reading = self.reading_other(cx);
+        let locked = self.editor.read(cx).mode() == Mode::ReadOnly && !reading;
+        message
+            .or(reading.then(|| match self.unsaved_title(cx) {
+                Some(_) => {
+                    "別のタブで開いているので、題名を保存できていません。「このタブで書く」を押すと保存します。"
+                }
+                None => "別のタブで開いているので、ここでは読むだけです。",
+            }))
+            .or(locked.then_some(messages::LOCKED))
     }
 
     fn notice(&self, cx: &App) -> Option<&'static str> {
@@ -1038,7 +1101,7 @@ impl Screen {
                 }))
                 .child("開き直す")
         });
-        let reading = self.editor.read(cx).mode() == Mode::ReadOnly;
+        let reading = self.reading_other(cx);
         let moving = self.book.access() == Access::TakingOver;
         let take = reading.then(|| {
             ui::outlined("take-over", window, cx)
@@ -1184,6 +1247,7 @@ impl Screen {
         set("access", format!("{:?}", self.book.access()).into());
         set("mode", format!("{:?}", editor.mode()).into());
         set("saved", self.book.is_saved().into());
+        set("canUndo", editor.can_undo().into());
         set("status", self.status(cx).map(|(text, _)| text).into());
         set("title", self.book.title().into());
         let field = self.title.as_ref();
@@ -1222,12 +1286,7 @@ impl Screen {
         set("theme", settings::get(cx).theme.id().into());
         set("departing", self.departing.into());
         set("name", self.book.name().into());
-        let button = self.shelf_button.get();
-        if button.size.width > px(0.) {
-            let center = button.center();
-            set("shelfX", f32::from(center.x).into());
-            set("shelfY", f32::from(center.y).into());
-        }
+        self.probe_side(set);
         let spots = js_sys::Array::new();
         if self.dialog().is_some() {
             for at in self.dialog_buttons.borrow().iter() {
@@ -1289,6 +1348,29 @@ impl Render for Screen {
         let toast = self.toast.as_ref().map(|(text, _)| text.clone());
         self.follow_keyboard(window, cx);
         self.sync_layout(window, cx);
+        self.open_side_when_wide(window);
+        let side = self.render_side(window, cx);
+        let (wide_side, narrow_side) = if ui::is_narrow(window) {
+            (None, side)
+        } else {
+            (side, None)
+        };
+        let main = div()
+            .relative()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(self.render_bar(window, cx))
+            .children(self.render_notice(window, cx))
+            .child(
+                div()
+                    .relative()
+                    .flex_1()
+                    .min_h_0()
+                    .child(self.editor.clone()),
+            );
         let screen = div()
             .absolute()
             .top(self.room.map_or(px(0.), |room| room.top))
@@ -1298,26 +1380,30 @@ impl Render for Screen {
                 None => this.h_full(),
             })
             .flex()
-            .flex_col()
             .text_color(colors.text)
             .font_family(ui::font(cx))
             .font_weight(FontWeight::NORMAL)
             .text_size(ui::TEXT)
             .on_action(cx.listener(|screen, _: &Save, _, _| screen.book.save_now()))
-            .child(self.render_bar(window, cx))
-            .children(self.render_notice(window, cx))
-            .child(
-                div()
-                    .relative()
-                    .flex_1()
-                    .min_h_0()
-                    .child(self.editor.clone()),
-            )
+            // 面を閉じる前から続く連打の押しは、本文に届けない
+            .capture_any_mouse_down(cx.listener(|screen, event: &MouseDownEvent, _, cx| {
+                if !screen.carry.accepts(event.click_count) {
+                    cx.stop_propagation();
+                }
+            }))
+            .children(wide_side)
+            .child(main)
+            .children(narrow_side)
             .when_some(toast, |this, text| {
                 this.child(
                     div()
                         .absolute()
-                        .bottom(px(20.))
+                        // 狭い画面で面が開いている間は、下の「＋話」などの欄を隠さない
+                        .bottom(px(if self.side.is_some() && ui::is_narrow(window) {
+                            72.
+                        } else {
+                            20.
+                        }))
                         .left_0()
                         .w_full()
                         .px(px(16.))
@@ -1326,6 +1412,7 @@ impl Render for Screen {
                         .child(ui::toast(text, cx)),
                 )
             })
+            .children(self.render_row_sheets(window, cx))
             .children(self.render_dialog(window, cx));
         div().size_full().bg(colors.background).child(screen)
     }

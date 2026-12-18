@@ -7,10 +7,12 @@ mod brightness;
 mod button;
 mod choice;
 mod color;
+mod cover;
 mod dialog;
 mod field;
 mod fontset;
 mod glide;
+mod grid;
 mod icon;
 mod kit;
 mod look;
@@ -34,12 +36,16 @@ pub use brightness::Theme;
 pub use button::{button, danger, filled, hint, hinted, ink, outlined, quiet};
 pub use choice::{segments, segments_spotted};
 pub use color::{contrast, hex};
+pub use cover::{
+    COVER_LINES, Cover, Lead, cover, cover_button, cover_height, lead, phrases, wrap as wrap_title,
+};
 pub use dialog::dialog;
 pub use field::field;
 pub use fontset::{
     Role, is_loaded, number_font, register as register_font, set_body_font, title_bytes, title_font,
 };
 pub use glide::{Glide, Mark};
+pub use grid::{Density, GRID_MIN, Grid, ShelfInfo, grid, lead_height, visible_covers};
 pub use icon::Icon;
 pub use look::{ACCENTS, Corner, Kind, Look, Motion, Part, Size, Skin, Tuning, apply, look, skin};
 pub use motion::{Pace, Tween, ease_out, eased, lerp, reduced_motion, starts};
@@ -48,7 +54,7 @@ pub use popup::{
     tools_frame,
 };
 pub use rail::{Rail, rail, rail_width};
-pub use rows::{Entry, Rows, rows};
+pub use rows::{Entry, Rows, plain_rows, rows};
 pub use settings::{
     Group, Setting, categories, category_row, fold, item_row, look_tiles, search,
     settings_backdrop, settings_card, settings_strip,

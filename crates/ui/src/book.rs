@@ -34,10 +34,12 @@ pub struct Marks {
     pub title: Rc<Cell<Bounds<Pixels>>>,
     /// 開いた本の、文の続きの字の箱
     pub excerpt: Rc<Cell<Bounds<Pixels>>>,
+    /// 最後に書いた本の横長の1枚（[`crate::lead`]）の、「続きを書く」のボタン
+    pub resume: Rc<Cell<Bounds<Pixels>>>,
 }
 
 /// 描いた所を `cell` に書く、見えない要素。
-fn mark(cell: &Rc<Cell<Bounds<Pixels>>>) -> AnyElement {
+pub(crate) fn mark(cell: &Rc<Cell<Bounds<Pixels>>>) -> AnyElement {
     let cell = cell.clone();
     canvas(move |at, _, _| cell.set(at), |_, (), _, _| {})
         .absolute()

@@ -5,10 +5,13 @@
 
 mod address;
 mod find;
+mod import;
 mod schedule;
 mod shelf;
+mod spots;
 mod storage;
 mod text;
+mod toc;
 mod travel;
 mod tree;
 mod work;
@@ -17,13 +20,19 @@ pub use address::{with_work, work_in};
 pub use find::{
     Around, Found, FoundKind, ReplaceError, Replaced, Scope, Undo, Undone, around, find, replace,
 };
+pub use import::{Episode, ImportOptions, Importer, import, title_of_file};
 pub use schedule::{ANSWER, IDLE, LONGEST, RETRY, TAKE_OVER};
 pub use shelf::{
     EXCERPT_CHARS, Erase, EraseError, Glimpse, Look, MIRROR_EVERY, NAME_LEN, PLACE_CHARS, Row,
     Seed, Shelf, ShelfError, Spot, Summary, Works, WorksEvent, glimpse, is_name, summarize,
 };
+pub use spots::{SEATS, Seat, Spots};
 pub use storage::{Event, Machine, Storage, StorageError};
-pub use text::{ExportOptions, Exported, SceneBreak, export, import};
+pub use text::{ExportOptions, Exported, SceneBreak, episode_of, export, file_name};
+pub use toc::{
+    Add, Dest, Insert, Moves, Target, TocLine, TreeSeed, fill, insert_place, longest, moves,
+    opening_scene, toc_lines,
+};
 pub use travel::{Carry, Here, History, Step, Travel};
 pub use tree::{Counts, Created, Restored, TrashRow, TreeRow, trash_rows, tree_rows};
 pub use work::{Access, Problem, Work, WriteError};

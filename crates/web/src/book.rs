@@ -4,14 +4,14 @@
 //! 作品の画面より長く生きて、作品を替えても同じものを使う。
 
 use std::{
-    cell::{Cell, OnceCell},
+    cell::{Cell, OnceCell, RefCell},
     rc::{Rc, Weak},
     sync::Arc,
 };
 
-use app::{Access, Problem, Spot, StorageError};
+use app::{Access, Add, Problem, Seat, Spot, Spots, StorageError, WriteError, insert_place};
 use editor_view::Manuscript;
-use model::{Edit, Home, Op, Pos, WorkField};
+use model::{Edit, Home, Kind, NodeId, Op, Part, Pos, State, WorkField};
 use platform_web::{Closing, Session, ShelfSession};
 
 pub(crate) const DEVICE: model::DeviceId = 1;
@@ -80,6 +80,8 @@ struct Inner {
     session: Result<Session, StorageError>,
     library: Library,
     home: Cell<Option<Home>>,
+    /// この端末で、場面ごとに書いていた位置と、最後に書いていた場面
+    spots: RefCell<Spots>,
     /// 最後に書いた所。本棚に、文の続きを写すときに使う
     last: Cell<Option<Spot>>,
     /// 利用者がここで何かを書いた
@@ -120,6 +122,7 @@ impl Book {
                 closing(reason);
             };
             Inner {
+                spots: RefCell::new(crate::spots::load(&name)),
                 session: Session::open(worker, &name, DEVICE, changed, closing),
                 library,
                 name,
@@ -179,9 +182,138 @@ impl Book {
         let Ok(session) = &self.0.session else {
             return;
         };
-        let found = session.read(|work| work.scene());
-        let home = found.or_else(|| session.update(|work, now| work.create_scene(now).ok()));
+        // 今の場面があればそれ、無ければ、この端末で最後に書いていた場面（使えなければ読む順で最初の場面）
+        let remembered = self.0.home.get().map(|home| home.node);
+        let remembered = remembered.or_else(|| self.0.spots.borrow().last());
+        let found = session.read(|work| work.scene_from(remembered));
+        let home = found.or_else(|| session.update(|work, now| work.create_first(now).ok()));
         self.0.home.set(home);
+    }
+
+    /// 今の場面の節。
+    pub fn scene_node(&self) -> Option<NodeId> {
+        self.0.home.get().map(|home| home.node)
+    }
+
+    /// 今の場面。決めていなければ、この端末で最後に書いていた場面。作品を書ける形にしないで読める。
+    pub fn last_scene(&self) -> Option<NodeId> {
+        self.scene_node().or_else(|| self.0.spots.borrow().last())
+    }
+
+    /// 試験と写真のために、今の場面の最後に段落を足す。書けなければ偽。
+    pub fn seed_paragraph(&self, content: model::Content) -> bool {
+        let (Ok(session), Some(home)) = (&self.0.session, self.0.home.get()) else {
+            return false;
+        };
+        let added = session.update(|work, now| work.append_paragraph(home, content, now));
+        added.is_ok()
+    }
+
+    /// 書く場面を替える。最後に書いていた場面として、端末に残す。
+    pub fn set_scene(&self, node: NodeId) {
+        self.0.home.set(Some(Home {
+            node,
+            part: Part::Body,
+        }));
+        self.0.spots.borrow_mut().set_last(node);
+        self.save_spots();
+    }
+
+    /// この端末で覚えている、場面の位置。
+    pub fn seat(&self, node: NodeId) -> Option<Seat> {
+        self.0.spots.borrow().seat(node)
+    }
+
+    /// 場面の位置を覚える。端末に書くのは [`Self::save_spots`]。
+    pub fn keep_seat(&self, node: NodeId, seat: Seat) {
+        self.0.spots.borrow_mut().remember(node, seat);
+    }
+
+    /// 覚えた位置を端末に書く。場面を移るときと、ページを隠す・離れるときだけ呼ぶ。
+    pub fn save_spots(&self) {
+        crate::spots::save(&self.0.name, &self.0.spots.borrow());
+    }
+
+    /// 試験と写真のために、作品の最後に木を足す。書けなければ偽。
+    pub fn seed_tree(&self, seeds: &[app::TreeSeed]) -> bool {
+        let Ok(session) = &self.0.session else {
+            return false;
+        };
+        session
+            .update(|work, now| work.seed_tree(seeds, now))
+            .is_ok()
+    }
+
+    /// 今の場面の近くに、章・話・場面を足す。足した所で書く場面を返す（章は、中の話の場面）。
+    /// 書けなければ `None`。
+    pub fn add(&self, add: Add) -> Option<NodeId> {
+        let session = self.0.session.as_ref().ok()?;
+        let current = self.scene_node();
+        let made = session.update(|work, now| {
+            let state = work.view().ok_or(WriteError::NotWriting)?;
+            let place = insert_place(state, current, add);
+            let made = work.create(place.kind, place.parent, place.after, "", now)?;
+            if add == Add::Chapter {
+                // 空の章だけでは、続けて話を足しても新しい章に入らない
+                return work.create(Kind::Episode, Some(made.node), None, "", now);
+            }
+            Ok(made)
+        });
+        let made = made.ok()?;
+        self.0.written.set(true);
+        made.scene
+    }
+
+    /// 章・話・場面の題名を変える。書けなければ偽。
+    #[must_use]
+    pub fn set_node_title(&self, node: NodeId, title: &str) -> bool {
+        let Ok(session) = &self.0.session else {
+            return false;
+        };
+        let set = session
+            .update(|work, now| work.set_title(node, title, now))
+            .is_ok();
+        self.0.written.set(self.0.written.get() || set);
+        set
+    }
+
+    /// 節を、`parent` の下の `after` のすぐ後ろへ動かす。今の場面は替えない。動かせなければ偽。
+    pub fn move_node(&self, node: NodeId, parent: Option<NodeId>, after: Option<NodeId>) -> bool {
+        let Ok(session) = &self.0.session else {
+            return false;
+        };
+        let moved = session
+            .update(|work, now| work.move_node(node, parent, after, now))
+            .is_ok();
+        self.0.written.set(self.0.written.get() || moved);
+        moved
+    }
+
+    /// 節をロックする・外す。話・章は下の場面の全部。今は書けなければ偽。
+    pub fn set_node_locked(&self, node: NodeId, locked: bool) -> bool {
+        let Ok(session) = &self.0.session else {
+            return false;
+        };
+        let set = session
+            .update(|work, now| work.set_locked(node, locked, now))
+            .is_ok();
+        self.0.written.set(self.0.written.get() || set);
+        set
+    }
+
+    /// 今の場面がロックされているか。
+    pub fn scene_locked(&self) -> bool {
+        let Some(home) = self.0.home.get() else {
+            return false;
+        };
+        self.with_state(|state| state.is_locked(home))
+            .unwrap_or(false)
+    }
+
+    /// 作品の今の状態を読む。開けていなければ `None`。
+    pub fn with_state<R>(&self, read: impl FnOnce(&State) -> R) -> Option<R> {
+        let session = self.0.session.as_ref().ok()?;
+        session.read(|work| work.view().map(read))
     }
 
     pub fn title(&self) -> String {
@@ -202,6 +334,24 @@ impl Book {
         let set = session.update(|work, now| work.push(op, now)).is_ok();
         self.0.written.set(self.0.written.get() || set);
         set
+    }
+
+    /// 読み込みのために、作品の最後に話と空の場面を作る。話の節と、場面の本文を返す。書けなければ `None`。
+    pub fn begin_episode(&self, title: &str, scenes: usize) -> Option<(NodeId, Vec<Home>)> {
+        let session = self.0.session.as_ref().ok()?;
+        let made = session.update(|work, now| work.begin_episode(None, title, scenes, now));
+        self.0.written.set(self.0.written.get() || made.is_ok());
+        made.ok()
+    }
+
+    /// 読み込みのために、場面の終わりに段落をまとめて足す。書けなければ偽。
+    pub fn append_paragraphs(&self, home: Home, paragraphs: Vec<model::Content>) -> bool {
+        let Ok(session) = &self.0.session else {
+            return false;
+        };
+        session
+            .update(|work, now| work.append_paragraphs(home, paragraphs, now))
+            .is_ok()
     }
 
     /// 利用者が書いたことがあるか。はじめの場面を作っただけなら偽。
@@ -231,6 +381,11 @@ impl Inner {
         };
         if session.read(|work| work.is_saved()) {
             let _ = session.update(|work, now| work.remember(spot.home, spot.pos, now));
+            // この端末で最後に書いていた場面。違うときだけ端末に書く
+            if self.spots.borrow().last() != Some(spot.home.node) {
+                self.spots.borrow_mut().set_last(spot.home.node);
+                crate::spots::save(&self.name, &self.spots.borrow());
+            }
         }
     }
 

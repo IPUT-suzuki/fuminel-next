@@ -21,6 +21,8 @@ use ui::Icon;
 use crate::{
     address::{self, Mode},
     book::Library,
+    export_window::{ExportEvent, ExportWindow},
+    import_window::{ImportEvent, ImportWindow},
     screen::{Screen, ScreenEvent},
     settings_window::{SettingsEvent, SettingsWindow},
     shelf_view::{ShelfEvent, ShelfView},
@@ -44,6 +46,11 @@ pub struct Desk {
     /// 設定の窓。開け閉めは中の印で行い、閉じても作ったまま持つ
     settings: Entity<SettingsWindow>,
     _settings_events: Subscription,
+    /// 書き出しの窓。設定の窓と同じく、開け閉めは中の印で行う
+    export: Entity<ExportWindow>,
+    _export_events: Subscription,
+    import: Entity<ImportWindow>,
+    _import_events: Subscription,
     /// 行き来の判断。画面を動かすのは、これが返す動作を当てる `Desk`
     travel: Travel,
     /// 場所を替えた直後に、前の画面から続く連打の押しを断る（#319）
@@ -53,6 +60,8 @@ pub struct Desk {
     /// 左の帯の「本棚へ」「本棚」の場所（試験用）
     rail_item: Rc<Cell<Bounds<Pixels>>>,
     rail_trash: Rc<Cell<Bounds<Pixels>>>,
+    /// 作品の中の「目次」の場所（試験用）
+    rail_toc: Rc<Cell<Bounds<Pixels>>>,
     rail_settings: Rc<Cell<Bounds<Pixels>>>,
     /// 左の帯の幅（試験用）
     rail_width: Rc<Cell<Pixels>>,
@@ -115,17 +124,26 @@ impl Desk {
         };
         let settings = cx.new(|cx| SettingsWindow::new(window, cx));
         let settings_events = cx.subscribe_in(&settings, window, Self::on_settings_event);
+        let export = cx.new(ExportWindow::new);
+        let export_events = cx.subscribe_in(&export, window, Self::on_export_event);
+        let import = cx.new(ImportWindow::new);
+        let import_events = cx.subscribe_in(&import, window, Self::on_import_event);
         let mut desk = Self {
             fonts,
             library,
             place,
             settings,
             _settings_events: settings_events,
+            export,
+            _export_events: export_events,
+            import,
+            _import_events: import_events,
             travel,
             carry: Carry::new(),
             ready,
             rail_item: Rc::default(),
             rail_trash: Rc::default(),
+            rail_toc: Rc::default(),
             rail_settings: Rc::default(),
             rail_width: Rc::default(),
             _history: history,
@@ -144,7 +162,12 @@ impl Desk {
         cx: &mut Context<Self>,
     ) -> Place {
         library.open();
-        let view = cx.new(|_| ShelfView::new(library.clone(), fonts.clone()));
+        let view = cx.new(|cx| {
+            let mut view = ShelfView::new(library.clone(), fonts.clone());
+            view._settings =
+                Some(cx.observe_global::<crate::settings::Settings>(|_, cx| cx.notify()));
+            view
+        });
         let subscription = cx.subscribe_in(&view, window, Self::on_shelf_event);
         Place::Shelf {
             view,
@@ -221,6 +244,14 @@ impl Desk {
             self.settings
                 .update(cx, |settings, cx| settings.close(window, cx));
         }
+        if !steps.is_empty() && self.export.read(cx).is_open() {
+            self.export
+                .update(cx, |export, cx| export.close(window, cx));
+        }
+        if !steps.is_empty() && self.import.read(cx).is_open() {
+            self.import
+                .update(cx, |import, cx| import.close(window, cx));
+        }
         for step in steps {
             match step {
                 Step::Stay => {
@@ -271,6 +302,12 @@ impl Desk {
         match event {
             ScreenEvent::ToShelf => self.go(None, true, window, cx),
             ScreenEvent::OpenSettings => self.open_settings(window, cx),
+            ScreenEvent::OpenExport => {
+                let book = screen.read(cx).book.clone();
+                self.export
+                    .update(cx, |export, cx| export.open_with(book, window, cx));
+            }
+            ScreenEvent::OpenImport => self.open_import(window, cx),
             ScreenEvent::Left => {
                 // 作品の窓口は、その知らせの中で手放さない。次の処理に送ってから手放す
                 let screen = screen.downgrade();
@@ -318,6 +355,14 @@ impl Desk {
         match event {
             ShelfEvent::Open(name) => self.go(Some(name.clone()), true, window, cx),
             ShelfEvent::OpenSettings => self.open_settings(window, cx),
+            ShelfEvent::Export(name) => {
+                let library = self.library.clone();
+                let name = name.clone();
+                self.export.update(cx, |export, cx| {
+                    export.open_named(name, &library, window, cx);
+                });
+            }
+            ShelfEvent::Import => self.open_import(window, cx),
             ShelfEvent::Renew => {
                 self.travel.renew_asked();
                 self.renew(cx);
@@ -332,6 +377,12 @@ impl Desk {
                 }
             }
         }
+    }
+
+    fn open_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let library = self.library.clone();
+        self.import
+            .update(cx, |import, cx| import.open(library, window, cx));
     }
 
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -357,6 +408,43 @@ impl Desk {
                 }
                 cx.notify();
             }
+        }
+    }
+
+    /// 窓が閉じたら、作品の中なら本文に焦点を戻す。
+    fn on_export_event(
+        &mut self,
+        _: &Entity<ExportWindow>,
+        event: &ExportEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            ExportEvent::Closed => {
+                if let Place::Work { screen, .. } = &self.place {
+                    screen.update(cx, |screen, cx| screen.focus_editor(window, cx));
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    /// 窓が閉じたら、作品の中なら本文に焦点を戻す。作品ができたら、開く。
+    fn on_import_event(
+        &mut self,
+        _: &Entity<ImportWindow>,
+        event: &ImportEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            ImportEvent::Closed => {
+                if let Place::Work { screen, .. } = &self.place {
+                    screen.update(cx, |screen, cx| screen.focus_editor(window, cx));
+                }
+                cx.notify();
+            }
+            ImportEvent::Imported(name) => self.go(Some(name.clone()), true, window, cx),
         }
     }
 
@@ -431,6 +519,11 @@ impl Desk {
             set("railTrashX", f32::from(trash.center().x).into());
             set("railTrashY", f32::from(trash.center().y).into());
         }
+        let toc = self.rail_toc.get();
+        if toc.size.width > px(0.) && matches!(self.place, Place::Work { .. }) {
+            set("railTocX", f32::from(toc.center().x).into());
+            set("railTocY", f32::from(toc.center().y).into());
+        }
         set("railW", f32::from(self.rail_width.get()).into());
         let settings = self.rail_settings.get();
         if settings.size.width > px(0.) {
@@ -444,12 +537,19 @@ impl Desk {
         set("dark", ui::palette(cx).dark.into());
         set("theme", now.theme.id().into());
         self.settings.read(cx).probe(cx, set);
+        self.export.read(cx).probe(set);
+        self.import.read(cx).probe(set);
     }
 
     /// 左の帯。作品の中では「本棚へ」、本棚では「本棚」を出す。形と幅は、選んだ見た目の帯（`ui::rail`）による。
     fn render_rail(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let here = matches!(self.place, Place::Shelf { .. });
-        let rail = ui::rail("rail", here.then_some(0), cx);
+        let toc_open = match &self.place {
+            Place::Work { screen, .. } => screen.read(cx).side_open(),
+            Place::Shelf { .. } => false,
+        };
+        let selected = if here { Some(0) } else { toc_open.then_some(1) };
+        let rail = ui::rail("rail", selected, cx);
         let item = rail.item(
             0,
             if here { "rail-here" } else { "rail-shelf" },
@@ -498,7 +598,30 @@ impl Desk {
                         .into_any_element(),
                 )
             }
-            Place::Work { .. } => None,
+            // 作品の中では「目次」で、左の面を開け閉めする（ゴミ箱は、別の子 issue）
+            Place::Work { screen, .. } => {
+                let screen = screen.clone();
+                let bounds = self.rail_toc.clone();
+                let icon = rail.item(1, "rail-toc", Icon::Contents, "目次", window, cx);
+                Some(
+                    div()
+                        .id("rail-toc-item")
+                        .w_full()
+                        .relative()
+                        // 押しても、本文から焦点を取らない
+                        .capture_any_mouse_down(|_, window, _| window.prevent_default())
+                        .on_click(move |_, window, cx| {
+                            screen.update(cx, |screen, cx| screen.toggle_toc(window, cx));
+                        })
+                        .child(icon)
+                        .child(
+                            canvas(move |at, _, _| bounds.set(at), |_, (), _, _| {})
+                                .absolute()
+                                .inset_0(),
+                        )
+                        .into_any_element(),
+                )
+            }
         };
         let items: Vec<AnyElement> = std::iter::once(item).chain(trash).collect();
         let width = self.rail_width.clone();
@@ -564,6 +687,12 @@ impl Render for Desk {
             .child(div().relative().flex_1().min_w_0().h_full().child(content))
             .when(self.settings.read(cx).is_open(), |this| {
                 this.child(self.settings.clone())
+            })
+            .when(self.export.read(cx).is_open(), |this| {
+                this.child(self.export.clone())
+            })
+            .when(self.import.read(cx).is_open(), |this| {
+                this.child(self.import.clone())
             })
     }
 }
