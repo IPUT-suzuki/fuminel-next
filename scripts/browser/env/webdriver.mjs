@@ -756,6 +756,9 @@ export const webdriver = ({ start, synthetic, scripts, paint = true }) => {
   // 返す `context` は1つを使い回し、新しい session へ付け替える
   let kept
   const launchKept = async (path) => {
+    // 試験の名前を集めるだけのとき（CHECK_LIST。parallel.mjs）は、試験を動かさないので、ブラウザを起こさない。
+    // 起こすと、safaridriver が間に合わず落ち、名前の一覧が欠けて、台の割り当てが台ごとに食い違う（#353 の調べで見つけた）
+    if (process.env.CHECK_LIST) return new Context(undefined, synthetic, scripts, { persistent: true, paint })
     if (kept?.path === path && driver?.id) return kept.context
     await end()
     driver = await start()
