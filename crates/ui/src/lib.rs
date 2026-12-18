@@ -6,6 +6,7 @@ mod book;
 mod button;
 mod choice;
 mod color;
+mod cover;
 mod dialog;
 mod field;
 mod fontset;
@@ -32,6 +33,7 @@ pub use book::{
 pub use button::{button, danger, filled, hint, hinted, ink, outlined, quiet};
 pub use choice::segments;
 pub use color::{contrast, hex};
+pub use cover::{COVER_LINES, Cover, cover, cover_height, phrases, wrap as wrap_title};
 pub use dialog::dialog;
 pub use field::field;
 pub use fontset::{

@@ -707,6 +707,53 @@ impl PartsPage {
             .into_any_element()
     }
 
+    /// 表紙のカード。短い題名、折り返す題名、4行を超える題名、空の題名、字数と日付なし。
+    fn covers(&self, cx: &Context<Self>) -> AnyElement {
+        let samples: [(&str, Option<usize>, bool); 8] = [
+            ("海辺の町", Some(84_000), true),
+            ("星の庭", Some(540), true),
+            (
+                "今日も魚をさばいていたら竜になつかれました",
+                Some(22_000),
+                true,
+            ),
+            (
+                "雨の降る駅で、来ないはずの手紙を待っていた",
+                Some(3210),
+                true,
+            ),
+            (
+                "辺境の港町に追放された元宮廷料理人は、ひとりで店を開くことにしました",
+                Some(150_000),
+                true,
+            ),
+            ("", Some(800), true),
+            ("月を売る店", None, false),
+            ("Letters to the Harbor", Some(1522), true),
+        ];
+        div()
+            .flex()
+            .flex_wrap()
+            .items_start()
+            .gap(px(12.))
+            .children(
+                samples
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, (title, count, meta))| {
+                        let spec = ui::Cover {
+                            name: format!("cover{index}"),
+                            title: title.to_owned(),
+                            count: ui::count_label(count),
+                            date: meta.then(|| "12月8日".to_owned()),
+                            width: 156.,
+                        };
+                        ui::cover(spec, cx)
+                    }),
+            )
+            .into_any_element()
+    }
+
     fn dialog(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.dialog {
             return None;
@@ -754,6 +801,7 @@ impl Render for PartsPage {
             self.section("道具・メニュー・知らせ", cx, self.popups(window, cx)),
             self.section("札と絵", cx, self.marks(window, cx)),
             self.section("本の背と開いた本", cx, self.books(window, cx)),
+            self.section("表紙のカード", cx, self.covers(cx)),
         ];
         let page = div()
             .id("parts")
