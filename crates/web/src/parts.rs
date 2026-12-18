@@ -98,7 +98,7 @@ pub fn state() -> String {
 impl PartsPage {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let kind = ui::look(cx).kind;
-        crate::looks::load(kind, cx);
+        crate::looks::load_used(cx);
         let field = cx.new(|cx| {
             let mut input = InputState::new(window, cx).placeholder("題名を入れる");
             input.set_value("夜の図書館", window, cx);
@@ -122,7 +122,7 @@ impl PartsPage {
 
     fn apply(&self, cx: &mut App) {
         ui::set_look(self.kind, self.tuning, self.dark, cx);
-        crate::looks::load(self.kind, cx);
+        crate::looks::load_used(cx);
     }
 
     /// 切り替えを受ける関数。値を入れたあと、見た目を当て直す。
