@@ -117,14 +117,13 @@ impl Rows {
                     .child(label),
             )
             .children(trailing.map(|trailing| {
-                // 字の高さに引きずられず、行の真ん中に置く
+                // 字は行の下に寄っているので、部品も下に寄せる
                 div()
                     .absolute()
-                    .top_0()
                     .bottom_0()
                     .right(px(2.))
                     .flex()
-                    .items_center()
+                    .items_end()
                     .child(trailing)
             }))
             .into_any_element()
@@ -164,6 +163,7 @@ impl Rows {
                 _ => 16.,
             };
         }
+        let has_count = entry.count.is_some();
         let count = entry.count.map(|count| {
             div()
                 .ml_auto()
@@ -178,6 +178,13 @@ impl Rows {
                     c.muted
                 })
                 .child(count)
+        });
+        // 字数が無い行は、字数の代わりに部品を右端へ寄せる
+        let trailing = entry.trailing.map(|trailing| {
+            div()
+                .flex_none()
+                .when(!has_count, |this| this.ml_auto())
+                .child(trailing)
         });
         let label_font = crate::fontset::title_font(kind, &entry.label);
         let shape = SharedString::from(format!("{}-shape", entry.id));
@@ -206,7 +213,7 @@ impl Rows {
                     .child(entry.label),
             )
             .children(count)
-            .children(entry.trailing)
+            .children(trailing)
             .children(self.glide.as_ref().map(|glide| glide.slot(index)));
         let item = match kind {
             Kind::Machine => {
