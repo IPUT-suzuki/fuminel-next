@@ -125,7 +125,9 @@ const driver = await remote({
     'appium:wdaConnectionTimeout': 10 * 60 * 1000,
     'appium:simulatorStartupTimeout': 10 * 60 * 1000,
     'appium:newCommandTimeout': 600,
-    'appium:safariInitialUrl': url,
+    // 作品の URL は、下の deepLink で見えるタブに開く。ここにも同じ URL を渡すと、同じ作品を2つのタブが開き、
+    // 書ける手（書けるタブを1つに限る仕組み）を取り合って、片方が「読むだけ」になる（#361）
+    'appium:safariInitialUrl': 'about:blank',
     'appium:webviewConnectTimeout': 120 * 1000,
   },
 })
@@ -191,16 +193,21 @@ try {
     textarea: !!document.querySelector('textarea'),
     canvas: [...document.querySelectorAll('canvas')].some((canvas) => canvas.width > 1),
     text: !!window.fuminel && window.fuminel.text() != null,
+    // 書けるタブが自分だけか。別のタブが書く手を持っていると「読むだけ」で開き、貼り付けも打鍵も本文に入らない
+    mode: window.fuminel ? JSON.parse(window.fuminel.probe()).mode : null,
     readyState: document.readyState,
     log: (window.simLog ?? []).slice(-5),
   })
-  const ok = (r) => r.fuminel && r.loadingGone && r.textarea && r.canvas && r.text
+  const ok = (r) => r.fuminel && r.loadingGone && r.textarea && r.canvas && r.text && r.mode === 'Writable'
   let last = null
   for (const end = Date.now() + 3 * 60 * 1000; Date.now() < end; await wait(100)) {
     last = await driver.execute(readiness)
     if (ok(last)) break
   }
-  if (!ok(last)) throw new Error(`ページが3分で読み終わらない：${JSON.stringify(last)}`)
+  if (!ok(last)) {
+    const contexts = await driver.execute('mobile: getContexts', { waitForWebviewMs: 0 }).catch((error) => error.message)
+    throw new Error(`ページが3分で読み終わらない（書けるまで待った）：${JSON.stringify(last)}\n開いているページ：${JSON.stringify(contexts)}`)
+  }
   stage('ページを読み終えた')
   versions.safari = await driver.execute(() => navigator.userAgent.match(/Version\/[\d.]+/)?.[0] ?? navigator.userAgent)
   await wait(1500)
