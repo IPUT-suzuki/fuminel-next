@@ -11,9 +11,11 @@ paths:
 
 ## 置く層：捕まえられるいちばん下に置く
 
+下の層のほうが速く、落ちたときの原因が近いため。
+
 | 確かめること | 置き場所 |
 |---|---|
-| 本文の計算、記録、並べ替え・絞り込み、状態の移り方、寸法の計算 | 各 crate の Rust の試験（`ui`・`app`・`tategaki` など） |
+| 本文の計算、記録、並べ替え・絞り込み、状態の移り方、寸法の計算 | 各 crate の Rust の試験 |
 | 押す・打つ・変換・送り・キーボードで、画面がどう動くか | `crates/web/check` |
 | 保存、タブ、強制終了 | `crates/platform-web/check` |
 
@@ -26,9 +28,9 @@ issue の設計に、変える操作ごとの行と4列（パソコン・縦書�
 
 - 4通りで回すのは、端末か書き方で動きが変わる操作だけ：入力、変換、選択、送り、組版、キーボード、指の操作
 - それ以外（本棚、行き来、保存の知らせ、設定、見た目の部品、記録の道具）は、パソコン1通り＋スマホの指1通り。ほかの升は `対象外：書き方で変わらない` と書く
-- スマホの升は、指（`touching`・`tap`・`drag`）とキーボードからの文字（`commit`・`compose`）だけで動かす。`press('Control+…')`、`mouse`、右クリックは準備にだけ使う
+- スマホの升は、指（`touching`・`tap`・`drag`）とキーボードからの文字（`commit`・`compose`）だけで動かす。`press('Control+…')`、`mouse`、右クリックは準備にだけ使う。実機の操作に無いため
 - スマホの縦書きは、キーボードを出して画面が分かれているときも別に見る
-- 同じ仕組みを値だけ変えて並べない（ファイルごと、倍率ごとなど）。両端と、仕組みが変わる所だけを試す
+- 同じ仕組みを値だけ変えて並べない。両端と、仕組みが変わる所だけを試す
 
 ## 変な使い方
 
@@ -43,11 +45,10 @@ issue の設計に、変える操作ごとの行と4列（パソコン・縦書�
 ## 待ち方と速さ
 
 - 決まった時間だけ待ってから確かめない。確かめたい状態になるのを、上限と、落ちたときに状態が分かる文つきで待つ（#230）。操作の間を空けること自体が試験の意味のとき（2回押しの間など）だけ残し、理由を書く
-- CI の画面の試験は、固まらない・壊れない・最後まで動くことだけを判定する。速さは `pnpm run bench` と CPU を遅くした条件で、手元でほかの仕事が無いときに測る（設計書3章、#288）
-- 速さの上限は、`crates/web/check/check.mjs` の `fast()` だけが判定する。`CHECK_SPEED=1` のとき（`pnpm run bench`）だけ上限を超えたら落とし、CI では判定しない。時間の上限を `assert` に直接書かない。`checkSpeed` の試験は、CI では速さを見ず、固まらず最後まで動くことだけを見る
+- CI の画面の試験は、固まらない・壊れない・最後まで動くことだけを判定する。速さは手元で、ほかの仕事が無いときに測る（設計書3章、#288）
+- 速さの上限は `crates/web/check/check.mjs` の `fast()` だけが判定する。`CHECK_SPEED=1`（`pnpm run bench`）のときだけ、超えたら落とす。時間の上限を `assert` に直接書かない
 - 基準（`docs/design.md` 3章の目標。値は変えない）：打鍵の計算は中央 4ms・95% 8ms 以内、スクロールの1コマは95% 8ms 以内、変換中の計算は95% 8ms 以内。スマホ縦書きの打鍵の計算と描画、キーボードの出し入れ、スクロールバーをつかんで動かす1コマは、中央 8ms・95% 16ms 以内
-- 測る場所：手元で、ほかの仕事が無いときに、release で組んで流す（`./scripts/heavy.sh env PROFILE=release ./crates/web/build.sh`、続けて `cd crates/web/check && pnpm run bench`）。`bench` は、段落を組む時間と本棚の送りを出したあと、20万字の試験（`checkSpeed`）を1件ずつ、上の基準で判定する
-- CPU を遅くした条件：`pnpm run bench:slow`（`SLOW=4`）。同じ試験を判定せずに流し、数字だけを出す。基準は等倍で判定し、遅い端末では、数字を等倍と見比べて判断する
+- 測り方：`./scripts/heavy.sh env PROFILE=release ./crates/web/build.sh` のあとに `cd crates/web/check && pnpm run bench`。遅い端末の見積もりは `pnpm run bench:slow`（`SLOW=4`）。判定せず数字だけを出すので、等倍の数字と見比べて判断する
 
 ## 試験を足す・消す
 
@@ -56,36 +57,33 @@ issue の設計に、変える操作ごとの行と4列（パソコン・縦書�
 
 ## 領域
 
-画面の試験は「領域」で分け、PR では変えた領域の試験と通しの試験だけを回す（#286）。領域は、入力・送り・組版・保存・本棚・見た目・配信・フォント・記録。
+画面の試験は「領域」で分け、PR では変えた領域の試験と通しの試験だけを回す（#286）。PR のたびに全部を回すと遅いため。領域は、入力・送り・組版・保存・本棚・見た目・配信・フォント・記録。
 
-- 試験と領域の対応は `scripts/browser/areas.mjs` の1か所だけに置く。試験のファイルには何も書かない。`TESTS` は試験の側（ファイルと、必要なら名前の一部。上から見て最初に合ったもの）、`SOURCES` は変えたファイルの側。試験の名前やファイルを変えたら、対応の表も直す
-- 領域の無い試験は、どの領域でも回る。変えたファイルの領域が決められないときは、全部を回す。新しい試験・新しいファイルは、表に足すまで、いつも回る側に倒れる
-- 通し（`THROUGH`）は、どの領域でも回る短い試験で、書く・変換・保存・設定・本棚から開く・保存して開き直す、の骨を見る。回る試験が0件になりそうなときも、全部に倒す
-- 今の領域と数は `node scripts/browser/areas.mjs`、ある領域で回る試験の名前は `node scripts/browser/areas.mjs 入力 組版` で見る
+- 試験と領域の対応は `scripts/browser/areas.mjs` の1か所だけに置き、試験のファイルには書かない。試験の名前やファイルを変えたら、対応の表も直す
+- 領域の無い試験は、どの領域でも回る。変えたファイルの領域が決められないときは、全部を回す。新しい試験・新しいファイルは、表に足すまで、いつも回る側に倒れる。足したら `node scripts/browser/areas.mjs` の「領域の無い試験」に出ないようにする
+- 通し（`THROUGH`）は、どの領域でも回る短い試験で、書く・変換・保存・設定・本棚から開く・保存して開き直す、の骨を見る
 - `scripts/changed.mjs` が `areas`（領域）・`other_areas`（Safari などが回す領域）・台数を決める。試験は、`CHECK_AREAS`（空白で区切った領域。無い・`all` なら全部）に合うものだけ動かす。名前を引数に渡して動かすときは、領域で絞らない
-- Safari・シミュレーター・エミュレーターが PR で回すのは、入力・保存・組版のうち、変えた領域の試験と通しの試験だけ（`changed.mjs` の `other_areas` を `CHECK_AREAS` に渡す）。3領域のどれも変えていなければ回さない。全部の回（定期の回 `scheduled.yml`、main への PR の `--all`）は、`areas`・`other_areas` とも `all` で、領域に関わらず全部
-- 試験を足したら、`node scripts/browser/areas.mjs` の「領域の無い試験」に出ないようにする（出たままでも通るが、PR のたびに回って遅くなる）
-- 台への分け方（#304）：`parallel.mjs` が、動かす前に試験の名前を集め、`scripts/browser/times.json`（環境ごとの「名前→秒」）の時間が長い順に、いちばん空いている台へ渡す。表に無い試験は平均の時間。表が古くても全部の試験は1度ずつ回る（偏るだけ）。台の数（`changed.mjs` の `TARGET_SECONDS`）も、選ばれた試験の時間の合計から決める。表の作り直し（全部の試験が動いた回の記録から）：`gh run view <run の id> --log > run.log && node scripts/browser/times.mjs run.log`
+- Safari・シミュレーター・エミュレーターが PR で回すのは、入力・保存・組版のうち、変えた領域の試験と通しの試験だけ（`other_areas` を `CHECK_AREAS` に渡す）。3領域のどれも変えていなければ回さない。全部の回（定期の回 `scheduled.yml`、main への PR の `--all`）は、`areas`・`other_areas` とも `all` で、領域に関わらず全部
+- 台への分け方の時間の表（`scripts/browser/times.json`）を作り直すには、`gh run view <run の id> --log > run.log && node scripts/browser/times.mjs run.log`（全部の試験が動いた回の記録から）
 
 ## どこで回すか
 
 | 場所 | 回すもの |
 |---|---|
-| 手元 | `cargo fmt`、`cargo clippy -p <変えた crate> --all-targets -- -D warnings`、`cargo test -p <変えた crate>`、`node check.mjs <名前の一部>`。押す・開く・閉じる動きは `SLOW=4` でも流す。新しい試験が直す前の版で落ちることもここで見る |
-| PR | `scripts/check.sh` の全部と、変えた領域の画面の試験と通しの試験（「領域」の節） |
+| 手元 | `scripts/check-quick.sh`（変えた crate の整形・lint・試験）、`node check.mjs <名前の一部>`。押す・開く・閉じる動きは `SLOW=4` でも流す。新しい試験が直す前の版で落ちることもここで見る |
+| PR | `scripts/check.sh` の全部と、変えた領域の画面の試験と通しの試験 |
 | dev への push | 試験は回さない。PR が読むキャッシュを作るだけ |
 | 定期の回（3時間おき） | 前の回から dev が変わったときだけ、画面の試験の全部と、Chromium のほかの環境。落ちたら issue を立て、その間に入った PR の担当へ渡す |
 | main に入れる前 | 全部を1回 |
 
-- push の前に手元で回すのは、整形（`cargo fmt`）、変えた crate の lint（`cargo clippy -p <crate> --all-targets -- -D warnings`）、作った・直した試験だけ。通るかどうかの判定は CI がする
-- 画面に関係しない変更（Rust の計算だけ、文書、CI）では、手元で画面の試験を回さない
-- 手元の重い処理（組み立て、`node check.mjs`）は `scripts/heavy.sh <コマンド>` で包む。VM 全体で1つずつ順に動き、待つ間は鍵を持つ側を1行で出す。`CI` があるとき・入れ子のときは待たない。`flock` や `pgrep` で自分で待たない。手元で並べる画面の試験の数は、`parallel.mjs` がコア数の半分までに抑える
 - 手元で全部を回さない。CI で落ちたら、落ちた試験だけを手元で回して直す
-- 手元の Web 版は既定の fast で組む（`heavy.sh ./crates/web/build.sh`。配信と速さの測定だけ `PROFILE=release`）。`CARGO_TARGET_DIR` を scratch に作らない
-- CI のキャッシュ：rust と web は Swatinem/rust-cache（dev への push が作る）。画面の試験の台は Playwright の Chromium を `actions/cache` に置く（鍵は pnpm-lock.yaml。PR が読めるよう dev への push の `chromium-cache` が作る。定期の回は自分で作る）。sccache（GitHub のキャッシュ）は rust-cache より遅かったので使わない（#305）。dev と main で各 約1.8GB（rust 約0.9・web 約0.7・Chromium 約0.2）で約3.6GB。古い Cargo.lock の分は、使われないまま10GB に近づくと古い順に消える
+- 画面に関係しない変更（Rust の計算だけ、文書、CI）では、手元で画面の試験を回さない
+- 手元の重い処理（組み立て、`node check.mjs`）は `scripts/heavy.sh <コマンド>` で包む。手元で並べる画面の試験の数は、コア数の半分までに抑えられる
+- 手元の Web 版は既定の fast で組む。`CARGO_TARGET_DIR` を scratch に作らない
+- CI のキャッシュには、sccache（GitHub のキャッシュ）を使わず rust-cache を使う。rust-cache より遅かったため（#305）
 - 揺れた試験は回し直して通さない。原因を直す。すぐ直せないときは、その試験を定期の回だけに移して issue を立て、PR は止めない。定期の回でも直らなければ消して、理由を issue に書く
 - PR で、その PR が変えていない領域の試験が落ちたら、担当がその PR の中で `schedule-only.txt` に足し、issue を立てて push する。回し直しや、ほかの人が直すのを待たない（2026-12-18）
-- 定期の回だけに移すには、`scripts/browser/schedule-only.txt` に試験の名前の一部を1行で書き、`#` のあとに理由の issue 番号を書く。定期の回と、main への PR のときだけ動き、それ以外は「対象外」と数え、名前を1行ずつ出す（手元で動かすときは `CHECK_SCHEDULED=1`）
+- 定期の回だけに移すには、`scripts/browser/schedule-only.txt` に試験の名前の一部を1行で書き、`#` のあとに理由の issue 番号を書く。手元で動かすときは `CHECK_SCHEDULED=1`
 
 ## 動かす環境
 
@@ -98,24 +96,16 @@ issue の設計に、変える操作ごとの行と4列（パソコン・縦書�
 | iPhone・iPad のシミュレーター | macOS | 入力・保存・組版の領域だけ |
 | Android のエミュレーター（Chrome） | Linux | 入力・保存・組版の領域だけ |
 
-- 全部は定期の回と、main に入れる前に回す
-- iPhone・iPad のシミュレーターは今、`.github/workflows/sim.yml` が `crates/web/check/sim/keyboard.mjs` で、本物の指と外付けのキーボードの入力（#151）だけを確かめる。画面の試験の全部を回す形（#239 の子 D）は、これを土台にする。dev への PR は `crates/`・`Cargo.toml`・`Cargo.lock`・`scripts/browser/`・`sim.yml` を変えたときだけ、main への PR はいつも、dev 全体は夜に1回（定期の実行は main の workflow で動くので、入るまでは `workflow_dispatch`）。落ちた夜の回は issue になる。必須の `check` には、続けて通るようになってから入れる（#239 の子 G）
-- Chromium だけの機能（CDP の変換のまねなど）に頼る試験は、ほかの環境で同じことを確かめる方法を添えるか、`対象外：<理由>` と書く
-- 環境は `CHECK_ENV`（`chromium`・`android`・`safari`・`iphone`・`ipad`。付けなければ `chromium`）で選ぶ。環境ごとの動かし方（起動、変換、文字、指）は `scripts/browser/env/` にあり、試験の本文は `Screen`（`compose`・`commit`・`touch`）だけを使う。`Screen.open` に渡す開く前の台本は、試験のサーバーが `index.html` に差し込む（`addInitScript` を使わない）。Safari とシミュレーターは同時に1つの session しか持てないので、同時に動かす数が1になる
-- Chromium だけの機能に頼る試験は、`check` の `needs` に、要る機能の名前を書く（`scripts/browser/env/index.mjs` の `OUT` にある `cdp`・`touch`・`phone`・`clearCache`・`trace`・`crash`・`quota`・`scale`・`shiftKeys`・`throttle`・`outside`・`plainCtrlClick`）。環境が持たなければ、黙って飛ばさず、`対象外：<理由>` の結果になり、要約に数が出る。理由の文は `OUT` に1か所だけ書く。スマホの画面のまね、拡大率は、渡した値から自動で決まる。20万字の試験（`checkSpeed`）は、CI では速さを判定しないので、どの環境でも回る（#317）
-- Safari（`CHECK_ENV=safari`）は、`safaridriver` に W3C WebDriver で直接つなぐ（`scripts/browser/env/webdriver.mjs`）。Chromium と違う点：
-  - 変換と文字は、CDP が無いので、ページの中で composition と input の出来事を作って送る（合成。`synthetic.mjs`）。ブラウザの変換の仕組みは通らないので、要約に「変換と文字：合成」と出る。変換の途中で焦点が外れる・押すと、その字で確定して終わる
-  - クリップボードはページの中の試験用のもの（`navigator.clipboard` の代わり）。`Control+V` は貼り付けの出来事に置き換える。本物のクリップボードとの受け渡しは Chromium で見る
-  - ページのエラー・`console.error`・移り変わり・書き出しは、頭に差し込む `collect.js` が貯め、操作のたびに受け取る。Shift を押しながらの特別なキーは、`key` が古い Mac の字になるので、`keyCode` から直してアプリに渡す
-  - session は1つで、命令は同時に1つしか動かない。2つ目以降のタブは別の窓で開き、命令は1つずつ順に動かす。前のタブを止めて別のタブを動かす試験は、止める処理を先に返す
-  - 画面の写真は、Safari では使えない。GPU の無い macOS の機械では、WebDriver の写真に画面の canvas が写らない（2D も WebGL も白く写る。診断：`diag-safari.mjs`）。写真の画素で比べる試験は、`screenshot` を呼んだところで「対象外（途中から）」になる（`outOfScope`）。画素の比べ方は、どの環境でも Node で行う（`crates/web/check/picture.mjs`。ページの中の canvas の読み出しも、この機械では落ちる）
-- 製品の不具合で、直すまで落ち続ける試験は、`既知の失敗` の印を付ける（2026-12-17 オーナー決定。`check` の `known`、`scripts/browser/suite.mjs`）。印は環境ごとに `{ <環境>: { issue: '#123', like: /落ち方/ } }` と書く。決まり：
-  - 開いている issue の番号を必ず書く。番号か `like`（落ち方の見分け）が無い印は、作ろうとすると止まる。issue が閉じたら印を外す
-  - 印を付けた試験が通ったら、「印を外す」合図として check を落とす（直ったのに印が残るのを防ぐ）
-  - 落ち方が `like` と合わない（別の assert で落ちたなど）ときは、ふつうの失敗として落とす
-  - 結果の要約に、既知の失敗の数と issue の番号が出る。対象外とは別の数で、PR の本文にも書く
-  - 落ちた試験を隠す道具ではない。直せない・直さない理由を製品の issue に書き、その issue を指す
-- 結果の要約（仕事の要約 `$GITHUB_STEP_SUMMARY`）には、環境、ランナーの像、OS、ブラウザの版と、成功・失敗・対象外・既知の失敗の数が出る
+- 環境は `CHECK_ENV`（`chromium`・`android`・`safari`・`iphone`・`ipad`。付けなければ `chromium`）で選ぶ。試験の本文は `Screen`（`compose`・`commit`・`touch`）だけを使い、環境ごとの違いは `scripts/browser/env/` に置く
+- Chromium だけの機能に頼る試験は、`check` の `needs` に要る機能の名前を書く（`scripts/browser/env/index.mjs` の `OUT`）。環境が持たなければ、黙って飛ばさず `対象外：<理由>` の結果になる。ほかの環境で同じことを確かめる方法を添えられるなら添える
+- iPhone・iPad のシミュレーターは今、本物の指と外付けキーボードの入力（#151）だけを確かめる。dev への PR では、シミュレーターの試験そのもの（`crates/web/check/sim/`・`sim.yml`）を変えたときだけ回す（macOS の枠を必須の Safari に空けるため、2026-12-18 オーナー決定）。画面の試験の全部を回す形は #239 の子 D、必須の `check` に入れるのは続けて通るようになってから（子 G）
+- Safari は、変換と文字を CDP が無いので、ページの中で出来事を作って送る（合成）。ブラウザの変換の仕組みは通らないため、要約に「変換と文字：合成」と出る。本物のクリップボードとの受け渡しは Chromium で見る
+- Safari とシミュレーターは同時に1つの session しか持てないので、同時に動かす数が1になる。2つ目以降のタブは別の窓で開き、命令は1つずつ順に動かす
+- Safari は、GPU の無い macOS の機械で、画面の canvas が写真に写らない。写真の画素で比べる試験は、`screenshot` を呼んだところで「対象外（途中から）」になる
+- 製品の不具合で、直すまで落ち続ける試験は、`既知の失敗` の印を付ける（2026-12-17 オーナー決定。`check` の `known`）。落ちた試験を隠す道具ではなく、直せない・直さない理由を製品の issue に書き、その issue を指す。決まり：
+  - 開いている issue の番号を必ず書く。issue が閉じたら印を外す
+  - 印を付けた試験が通ったら、印を外す合図として check を落とす。落ち方が `like` と合わないときは、ふつうの失敗として落とす
+  - 既知の失敗の数と issue の番号は、結果の要約と PR の本文に書く
 - 試験やシミュレーターで決めきれないこと（実機でしか出ない入力や速さ）は、オーナー確認待ちの issue で実機の確認を頼む。オーナーの手元にあるのは iPhone と古い Android で、Mac と iPad は無い
 
 ### 環境の版
@@ -125,6 +115,5 @@ issue の設計に、変える操作ごとの行と4列（パソコン・縦書�
 - ランナーは `ubuntu-latest`・`macos-latest`。シミュレーターは、そのランナーにあるいちばん新しい正式版。Android は最新の正式版の API の Google の system image（Chrome 入り）。Safari は macOS に付いてくるもの
 - Rust（`rust-toolchain.toml`）と `Cargo.lock`・pnpm の lock は固定し、上げるときは PR で上げる
 - 週に1度、古い版でも回す：iOS・iPadOS は1つ前の大きい版、Android は対象にするいちばん古い版（#239 で決める）
-- 各ジョブは、使った版を結果のまとめに書き出す
 - 版が上がって落ちたら原因を調べる issue を立てる。CI が止まって困るときだけ、その環境の版を一時的に固定し、`一時固定：#<issue>` と理由を書く
 - 古い端末の遅さは、OS の版ではなく、速さの試験と CPU を遅くした条件で見る

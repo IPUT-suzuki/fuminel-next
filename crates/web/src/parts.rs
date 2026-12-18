@@ -459,10 +459,12 @@ impl PartsPage {
                     Entry {
                         id: id.into(),
                         dim: false,
+                        locked: false,
                         label: SharedString::from(label),
                         count: count.map(SharedString::from),
                         indent,
                         fill,
+                        trailing: None,
                     },
                     window,
                     cx,
@@ -733,7 +735,9 @@ impl PartsPage {
                             title: title.to_owned(),
                             count: ui::count_label(count),
                             date: meta.then(|| "12月8日".to_owned()),
+                            excerpt: None,
                             width: 156.,
+                            marks: ui::Marks::default(),
                         };
                         ui::cover(spec, cx)
                     }),

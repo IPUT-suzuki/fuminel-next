@@ -2,7 +2,6 @@
 
 use std::{
     cell::{Cell, RefCell},
-    collections::HashMap,
     rc::Rc,
     time::Duration,
 };
@@ -67,6 +66,8 @@ pub enum ScreenEvent {
     OpenSettings,
     /// 目次の上の「書き出す」が押された
     OpenExport,
+    /// 目次の上の「読み込む」が押された
+    OpenImport,
     /// 閉じる流れ（[`Screen::leave`]）が済んだ。書いたものは、全部端末に残っている
     Left,
     /// 閉じる流れをやめて、作品に残る。保存できなかったときなど
@@ -109,16 +110,13 @@ struct TitleField {
     _events: Subscription,
 }
 
-/// 場所の名前から、測った場所へ
-type ViewSpots = Rc<RefCell<HashMap<String, Rc<Cell<Bounds<Pixels>>>>>>;
-
 pub struct Screen {
     /// 設定が替わったら、本文の組み方を合わせる
     _settings: Subscription,
     /// 「表示」のメニューの「ほかの設定」の場所（試験用）
     more_spot: Rc<Cell<Bounds<Pixels>>>,
     /// 「表示」のメニューの選択肢の場所（`view:<direction|size|theme>:<値>`）。試験の `viewSpots` が読む
-    view_spots: ViewSpots,
+    view_spots: crate::sheet::Spots,
     pub(crate) book: Book,
     fonts: Fonts,
     pub(crate) editor: Entity<EditorView>,
@@ -138,7 +136,7 @@ pub struct Screen {
     saved: bool,
     settling: Option<Task<()>>,
     returning: Option<Task<()>>,
-    toast: Option<(SharedString, Task<()>)>,
+    pub(crate) toast: Option<(SharedString, Task<()>)>,
     rescue: Rescue,
     /// 保存できていない文を捨ててよいと決めた
     leaving: bool,
@@ -291,6 +289,18 @@ impl Screen {
         self.opened && !self.leaving && (text || self.unsaved_title(cx).is_some())
     }
 
+    /// 描けなくなったので、保存の間隔を待たずに、今ある本文と打ちかけの題名を保存へ回す（#357）。
+    /// 閉じるとき（`Closing::Leaving`）と同じく、題名の欄に打ちかけの字を入れてから呼ぶ。
+    pub fn save_now(&mut self, cx: &mut Context<Self>) {
+        if let Some(title) = self.unsaved_title(cx)
+            && self.book.set_title(title)
+        {
+            self.settle(cx);
+            cx.notify();
+        }
+        self.book.save_now();
+    }
+
     /// 画面にある本文が、端末に残っていないか。
     fn is_at_risk(&self) -> bool {
         let lost = matches!(
@@ -332,6 +342,7 @@ impl Screen {
         if self.book.is_opened() {
             let mode = self.editor.read(cx).mode();
             let next = match access {
+                Access::Writing if self.book.scene_locked() => Mode::ReadOnly,
                 Access::Writing => Mode::Writable,
                 Access::HandingOver => Mode::Waiting,
                 Access::ReadOnly if mode != Mode::ReadOnly => Mode::Waiting,
@@ -339,7 +350,8 @@ impl Screen {
             };
             let gained = mode != Mode::Writable && next == Mode::Writable;
             // 別のタブが保存したものを、読み直しているかもしれない
-            let reading = next == Mode::ReadOnly && access != Access::Stopped;
+            let reading =
+                next == Mode::ReadOnly && !matches!(access, Access::Stopped | Access::Writing);
             if !self.opened || gained || reading {
                 self.book.find_scene();
             }
@@ -387,6 +399,27 @@ impl Screen {
         self.renew(window, cx);
         self.depart(window, cx);
         self.settle(cx);
+        cx.notify();
+    }
+
+    /// 別のタブが書いているので読むだけ（ロックで読むだけのときは偽）。
+    fn reading_other(&self, cx: &App) -> bool {
+        self.editor.read(cx).mode() == Mode::ReadOnly && self.book.access() != Access::Writing
+    }
+
+    /// 今の場面のロックに合わせて、本文を読むだけにする・戻す。
+    pub(crate) fn sync_lock(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.opened || self.book.access() != Access::Writing {
+            return;
+        }
+        let next = if self.book.scene_locked() {
+            Mode::ReadOnly
+        } else {
+            Mode::Writable
+        };
+        self.editor
+            .update(cx, |editor, cx| editor.set_mode(next, window, cx));
+        self.sort_title(window, cx);
         cx.notify();
     }
 
@@ -458,7 +491,7 @@ impl Screen {
         }
     }
 
-    fn toast(&mut self, text: &'static str, cx: &mut Context<Self>) {
+    pub(crate) fn toast(&mut self, text: &'static str, cx: &mut Context<Self>) {
         let hide = cx.spawn(async move |screen, cx| {
             cx.background_executor().timer(TOAST).await;
             screen
@@ -523,7 +556,10 @@ impl Screen {
     }
 
     fn edit_title(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        if self.editor.read(cx).mode() != Mode::Writable || self.title.is_some() {
+        if self.book.access() != Access::Writing
+            || self.editor.read(cx).mode() == Mode::Waiting
+            || self.title.is_some()
+        {
             return;
         }
         let before = self.book.title();
@@ -599,6 +635,7 @@ impl Screen {
         let done = match self.editor.read(cx).mode() {
             Mode::Writable => field.confirmed,
             Mode::Waiting => false,
+            Mode::ReadOnly if self.book.access() == Access::Writing => field.confirmed,
             Mode::ReadOnly => self.unsaved_title(cx).is_none(),
         };
         let focus = gpui::Focusable::focus_handle(field.input.read(cx), cx);
@@ -688,7 +725,7 @@ impl Screen {
         }
         let stopped = self.book.access() == Access::Stopped;
         let failed = matches!(self.book.problem(), Some(Problem::Save(_)));
-        let reading = self.editor.read(cx).mode() == Mode::ReadOnly && !stopped;
+        let reading = self.reading_other(cx) && !stopped;
         // 書けない題名を抱えたまま手放さない。止まって文を失いかけているときも、窓で知らせる
         let held = reading && self.unsaved_title(cx).is_some();
         if (stopped && self.opened && self.is_at_risk()) || failed || held {
@@ -959,7 +996,7 @@ impl Screen {
                     move |index: usize| {
                         let key = format!("view:{id}:{}", values[index]);
                         let cell = cells.borrow_mut().entry(key).or_default().clone();
-                        Some(crate::shelf_ops::measured(cell))
+                        Some(crate::sheet::measured(cell))
                     }
                 };
                 let direction = ui::segments_spotted(
@@ -1016,7 +1053,7 @@ impl Screen {
                                     cx.notify();
                                 });
                             })
-                            .child(crate::shelf_ops::measured(more_spot.clone()))
+                            .child(crate::sheet::measured(more_spot.clone()))
                             .child("ほかの設定 ›")
                     })
             })
@@ -1029,13 +1066,16 @@ impl Screen {
         }
         let problem = self.book.problem();
         let message = problem.as_ref().and_then(messages::notice);
-        let reading = self.editor.read(cx).mode() == Mode::ReadOnly;
-        message.or(reading.then(|| match self.unsaved_title(cx) {
-            Some(_) => {
-                "別のタブで開いているので、題名を保存できていません。「このタブで書く」を押すと保存します。"
-            }
-            None => "別のタブで開いているので、ここでは読むだけです。",
-        }))
+        let reading = self.reading_other(cx);
+        let locked = self.editor.read(cx).mode() == Mode::ReadOnly && !reading;
+        message
+            .or(reading.then(|| match self.unsaved_title(cx) {
+                Some(_) => {
+                    "別のタブで開いているので、題名を保存できていません。「このタブで書く」を押すと保存します。"
+                }
+                None => "別のタブで開いているので、ここでは読むだけです。",
+            }))
+            .or(locked.then_some(messages::LOCKED))
     }
 
     fn notice(&self, cx: &App) -> Option<&'static str> {
@@ -1061,7 +1101,7 @@ impl Screen {
                 }))
                 .child("開き直す")
         });
-        let reading = self.editor.read(cx).mode() == Mode::ReadOnly;
+        let reading = self.reading_other(cx);
         let moving = self.book.access() == Access::TakingOver;
         let take = reading.then(|| {
             ui::outlined("take-over", window, cx)
@@ -1358,7 +1398,12 @@ impl Render for Screen {
                 this.child(
                     div()
                         .absolute()
-                        .bottom(px(20.))
+                        // 狭い画面で面が開いている間は、下の「＋話」などの欄を隠さない
+                        .bottom(px(if self.side.is_some() && ui::is_narrow(window) {
+                            72.
+                        } else {
+                            20.
+                        }))
                         .left_0()
                         .w_full()
                         .px(px(16.))
@@ -1367,6 +1412,7 @@ impl Render for Screen {
                         .child(ui::toast(text, cx)),
                 )
             })
+            .children(self.render_row_sheets(window, cx))
             .children(self.render_dialog(window, cx));
         div().size_full().bg(colors.background).child(screen)
     }

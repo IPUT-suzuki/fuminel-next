@@ -22,10 +22,12 @@ pub enum Icon {
     Plus,
     More,
     Close,
+    /// ロックした行の鍵
+    Lock,
 }
 
 impl Icon {
-    pub const ALL: [Icon; 12] = [
+    pub const ALL: [Icon; 13] = [
         Icon::Undo,
         Icon::Redo,
         Icon::View,
@@ -38,6 +40,7 @@ impl Icon {
         Icon::Plus,
         Icon::More,
         Icon::Close,
+        Icon::Lock,
     ];
 
     pub fn name(self) -> &'static str {
@@ -54,6 +57,7 @@ impl Icon {
             Icon::Plus => "足す",
             Icon::More => "ほか",
             Icon::Close => "閉じる",
+            Icon::Lock => "ロック",
         }
     }
 
@@ -72,6 +76,7 @@ impl Icon {
             Icon::Plus => "M12 5v14M5 12h14",
             Icon::More => "M5 12h.01M12 12h.01M19 12h.01",
             Icon::Close => "M6 6l12 12M18 6 6 18",
+            Icon::Lock => "M6 11h12v9H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3",
         }
     }
 

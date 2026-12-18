@@ -3,12 +3,19 @@
 //! 地の色は、見た目ごとの色の組から本の名前で決める（[`crate::Skin::cover`]）。題名の折り返しは、辞書を使わず、
 //! 字の種類の切り替わりと助詞を目印にした文節の近似（[`phrases`]）で決める。折った行は1行ずつ、本文と同じ組版で組む。
 
-use gpui::{App, Div, Hsla, ParentElement as _, Styled as _, div, hsla, px};
+use gpui::{
+    App, ClickEvent, Div, ElementId, Hsla, InteractiveElement as _, ParentElement as _,
+    Styled as _, Window, div, hsla, px,
+};
+use gpui_base::Button;
 
 use crate::{
+    book::{Marks, mark},
+    grid::lead_height,
     kit::{black, frame, shadow},
-    look::{Kind, Part, skin},
+    look::{Kind, Part, Skin, skin},
     shelf::UNTITLED,
+    theme::is_narrow,
     typeset::{self, Face, Flow, Keep, Spec},
 };
 
@@ -17,6 +24,11 @@ pub const COVER_LINES: usize = 4;
 
 /// 表紙の余白。
 const PAD: f32 = 14.;
+
+/// 文の続きの字の大きさ・行の送り・行の数。
+const EXCERPT_SIZE: f32 = 11.;
+const EXCERPT_PITCH: f32 = 16.;
+const EXCERPT_LINES: usize = 3;
 
 /// 表紙の中身。
 pub struct Cover {
@@ -27,8 +39,12 @@ pub struct Cover {
     pub count: Option<String>,
     /// 最後に書いた日（「12月8日」）
     pub date: Option<String>,
+    /// 文の続き（本文の頭）。題名の下に、3行まで薄く出す
+    pub excerpt: Option<String>,
     /// 幅。高さは 4/3 倍
     pub width: f32,
+    /// 描いた場所を書き込む入れ物（試験の `probe` が読む）。`book` は表紙の全体、`title` は題名の行の欄
+    pub marks: Marks,
 }
 
 /// 表紙の高さ（幅の 4/3）。
@@ -259,7 +275,6 @@ fn faded(color: Hsla, by: f32) -> Hsla {
 pub fn cover(spec: Cover, cx: &App) -> Div {
     let skin = skin(Part::Book, cx);
     let kind = skin.kind;
-    let c = skin.c;
     let (ground, ink) = skin.cover(&spec.name);
     let size = title_size(spec.width);
     let pitch = (size * 1.35).round();
@@ -285,6 +300,27 @@ pub fn cover(spec: Cover, cx: &App) -> Div {
             .h(px(pitch))
             .child(typeset::draw(&fitted, ink))
     });
+    let excerpt = spec
+        .excerpt
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(|text| {
+            let line_spec = Spec {
+                flow: Flow::Horizontal,
+                size: EXCERPT_SIZE,
+                pitch: EXCERPT_PITCH,
+                extent,
+                max_lines: EXCERPT_LINES,
+            };
+            let fitted = typeset::fit(text, Face::Body, line_spec, Keep::Head);
+            div()
+                .flex_none()
+                .relative()
+                .mt(px(6.))
+                .child(typeset::draw(&fitted, faded(ink, 0.7)))
+                .child(mark(&spec.marks.excerpt))
+        });
     let meta = div()
         .flex_none()
         .flex()
@@ -297,6 +333,7 @@ pub fn cover(spec: Cover, cx: &App) -> Div {
         .children(spec.date.map(|text| div().child(text)));
     let base = div()
         .flex_none()
+        .relative()
         .w(px(spec.width))
         .h(px(cover_height(spec.width)))
         .p(px(PAD))
@@ -305,9 +342,38 @@ pub fn cover(spec: Cover, cx: &App) -> Div {
         .justify_between()
         .overflow_hidden()
         .bg(ground)
-        .child(div().flex().flex_col().overflow_hidden().children(lines))
+        .child(mark(&spec.marks.book))
+        .child(
+            div()
+                .relative()
+                .flex()
+                .flex_col()
+                .overflow_hidden()
+                .children(lines)
+                .child(mark(&spec.marks.title))
+                .children(excerpt),
+        )
         .child(meta);
-    match kind {
+    dressed(base, &skin)
+}
+
+/// 押せる表紙。押したときの動きは、呼ぶ側が `on_click` で足す。
+pub fn cover_button(id: impl Into<ElementId>, spec: Cover, cx: &App) -> Button {
+    let width = spec.width;
+    Button::new(id)
+        .flex_none()
+        .relative()
+        .w(px(width))
+        .h(px(cover_height(width)))
+        .cursor_pointer()
+        .hover(|style| style.opacity(0.93))
+        .child(cover(spec, cx))
+}
+
+/// 表紙の枠・角・影。見た目ごとに替える。
+fn dressed(base: Div, skin: &Skin<'_>) -> Div {
+    let c = skin.c;
+    match skin.kind {
         Kind::Machine => base
             .rounded(skin.r(4.))
             .shadow(vec![shadow(0., 3., 0., 0., black(0.14))]),
@@ -317,6 +383,108 @@ pub fn cover(spec: Cover, cx: &App) -> Div {
         Kind::Dot => base.shadow(frame(c.line, 2.)),
     }
 }
+
+/// 「続きを書く」のボタンのために空ける幅。
+const RESUME_RESERVE: f32 = 136.;
+
+/// 最後に書いた本の、横長の1枚の中身。格子の前に1枚だけ置く。
+pub struct Lead {
+    /// 作品の名前。地の色を決める（格子の表紙と同じ色）
+    pub name: String,
+    pub title: String,
+    pub count: Option<String>,
+    pub date: Option<String>,
+    /// 幅。高さは [`lead_height`]
+    pub width: f32,
+    pub marks: Marks,
+}
+
+/// 最後に書いた本の、横長の1枚。題名・字数・最後に書いた日と、「続きを書く」。
+/// 題名の側と「続きを書く」のどちらを押しても、`on_open` が呼ばれる。
+pub fn lead(
+    spec: Lead,
+    on_open: impl Fn(&ClickEvent, &mut Window, &mut App) + Clone + 'static,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    let skin = skin(Part::Book, cx);
+    let kind = skin.kind;
+    let narrow = is_narrow(window);
+    let (ground, ink) = skin.cover(&spec.name);
+    let size = if narrow { 18. } else { 22. };
+    let extent = spec.width - 2. * LEAD_PAD - RESUME_RESERVE;
+    let title = if spec.title.trim().is_empty() {
+        UNTITLED
+    } else {
+        spec.title.trim()
+    };
+    let line_spec = Spec {
+        flow: Flow::Horizontal,
+        size,
+        pitch: (size * 1.35).round(),
+        extent,
+        max_lines: 1,
+    };
+    let fitted = typeset::fit(title, Face::Title(kind), line_spec, Keep::Head);
+    let meta = [spec.count, spec.date]
+        .into_iter()
+        .flatten()
+        .collect::<Vec<_>>()
+        .join("・");
+    let go = Button::new("lead-go")
+        .flex_1()
+        .min_w_0()
+        .h_full()
+        .flex_col()
+        .items_start()
+        .justify_center()
+        .gap(px(4.))
+        .overflow_hidden()
+        .cursor_pointer()
+        .font_family(kind.family())
+        .text_color(ink)
+        .on_click({
+            let on_open = on_open.clone();
+            move |event, window, cx| on_open(event, window, cx)
+        })
+        .child(
+            div()
+                .relative()
+                .flex_none()
+                .child(typeset::draw(&fitted, ink))
+                .child(mark(&spec.marks.title)),
+        )
+        .children((!meta.is_empty()).then(|| {
+            div()
+                .flex_none()
+                .text_size(px(12.))
+                .line_height(px(16.))
+                .text_color(faded(ink, 0.9))
+                .child(meta)
+        }));
+    let resume = crate::filled("resume", window, cx)
+        .on_click(move |event, window, cx| on_open(event, window, cx))
+        .child(mark(&spec.marks.resume))
+        .child("続きを書く");
+    let base = div()
+        .flex_none()
+        .relative()
+        .w(px(spec.width))
+        .h(px(lead_height(narrow)))
+        .px(px(LEAD_PAD))
+        .flex()
+        .items_center()
+        .gap(px(12.))
+        .overflow_hidden()
+        .bg(ground)
+        .child(mark(&spec.marks.book))
+        .child(go)
+        .child(resume);
+    dressed(base, &skin)
+}
+
+/// 横長の1枚の左右の余白。
+const LEAD_PAD: f32 = 16.;
 
 #[cfg(test)]
 mod tests {
