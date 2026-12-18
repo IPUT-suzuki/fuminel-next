@@ -758,7 +758,11 @@ export const webdriver = ({ start, synthetic, scripts, paint = true }) => {
   const launchKept = async (path) => {
     // 試験の名前を集めるだけのとき（CHECK_LIST。parallel.mjs）は、試験を動かさないので、ブラウザを起こさない。
     // 起こすと、safaridriver が間に合わず落ち、名前の一覧が欠けて、台の割り当てが台ごとに食い違う（#353 の調べで見つけた）
-    if (process.env.CHECK_LIST) return new Context(undefined, synthetic, scripts, { persistent: true, paint })
+    if (process.env.CHECK_LIST) {
+      const idle = new Context(undefined, synthetic, scripts, { persistent: true, paint })
+      idle.close = async () => {}
+      return idle
+    }
     if (kept?.path === path && driver?.id) return kept.context
     await end()
     driver = await start()
