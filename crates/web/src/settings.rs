@@ -13,6 +13,34 @@ const THEME: &str = "fuminel-theme";
 /// 見た目と調整。`www/main.js` と `www/boot.js` も、先に読む書体と読み込み中の色を決めるために読む
 pub const LOOK: &str = "fuminel-look";
 const TUNING: &str = "fuminel-tuning";
+/// 本棚の形。まだ選んでいない端末には残さない
+const SHELF: &str = "fuminel-shelf";
+
+/// 本棚の形。選びが無い端末は、表紙の格子（#391）。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ShelfForm {
+    /// 表紙の格子
+    Cover,
+    /// 背表紙を段に並べる
+    Spine,
+}
+
+impl ShelfForm {
+    pub const DEFAULT: ShelfForm = ShelfForm::Cover;
+
+    pub fn id(self) -> &'static str {
+        match self {
+            ShelfForm::Cover => "cover",
+            ShelfForm::Spine => "spine",
+        }
+    }
+
+    pub fn from_id(id: &str) -> Option<Self> {
+        [ShelfForm::Cover, ShelfForm::Spine]
+            .into_iter()
+            .find(|form| form.id() == id)
+    }
+}
 
 pub const SIZES: [(u8, &str); 3] = [(16, "小"), (18, "中"), (21, "大")];
 
@@ -48,6 +76,8 @@ pub struct Settings {
     pub look: Kind,
     /// 好みの調整。壊れた項目は、その項目だけ既定に戻る
     pub tuning: Tuning,
+    /// 本棚の形。選んでいなければ `None`（表紙の格子で出す。[`Settings::shelf_form`]）
+    pub shelf: Option<ShelfForm>,
 }
 
 /// 広い画面で、左の面を閉じておく選び方。値が無ければ開く。
@@ -155,6 +185,7 @@ impl Settings {
             tuning: get(TUNING)
                 .map(|text| Tuning::decode(&text))
                 .unwrap_or_default(),
+            shelf: get(SHELF).as_deref().and_then(ShelfForm::from_id),
             theme: Theme::from_stored(get(THEME).as_deref()),
         }
     }
@@ -186,7 +217,15 @@ impl Settings {
             let _ = storage.set_item(SIZE, &self.size.to_string());
             let _ = storage.set_item(LOOK, self.look.id());
             let _ = storage.set_item(TUNING, &self.tuning.encode());
+            if let Some(shelf) = self.shelf {
+                let _ = storage.set_item(SHELF, shelf.id());
+            }
         }
+    }
+
+    /// 本棚を出す形。
+    pub fn shelf_form(&self) -> ShelfForm {
+        self.shelf.unwrap_or(ShelfForm::DEFAULT)
     }
 
     /// 横長の画面では、縦書きには高さが足りないので、その間だけ横書きで書く。
