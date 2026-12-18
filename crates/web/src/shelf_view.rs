@@ -9,9 +9,9 @@ use app::{Access, Row};
 use fonts::Fonts;
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, Context, Entity, EventEmitter, FontWeight,
-    InteractiveElement as _, IntoElement, ParentElement as _, Pixels, Render, SharedString,
-    StatefulInteractiveElement as _, Styled as _, Subscription, UniformListScrollHandle, Window,
-    canvas, div, prelude::FluentBuilder as _, px, uniform_list,
+    InteractiveElement as _, IntoElement, ListState, ParentElement as _, Pixels, Render,
+    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription,
+    UniformListScrollHandle, Window, canvas, div, prelude::FluentBuilder as _, px, uniform_list,
 };
 use js_sys::{Array, Date, Function, Object, Reflect};
 use ui::{Icon, InputEvent, InputState, Marks, typeset::Fitted};
@@ -20,6 +20,7 @@ use wasm_bindgen::JsValue;
 use crate::{
     book::Library,
     messages,
+    settings::{self, ShelfForm},
     shelf_ops::{Ops, Spots, more_button},
 };
 
@@ -63,30 +64,34 @@ impl Sort {
 }
 
 /// 棚に並べるもの。同じ入力なら作り直さない。
-struct Plan {
-    key: Key,
+pub(crate) struct Plan {
+    pub(crate) key: Key,
     /// 出している順の作品（探す・並べ替えのあと）
-    shown: Vec<Row>,
-    /// 先頭が開いた本か
-    open: bool,
-    /// 背ごとの題名の組みと幅。開いた本のところは `None`
+    pub(crate) shown: Vec<Row>,
+    /// 先頭が、開いた本（背表紙の形）か、最後に書いた本の横長の1枚（表紙の格子）か
+    pub(crate) open: bool,
+    /// 背ごとの題名の組みと幅。開いた本のところは `None`。表紙の格子では空
     fits: Vec<Option<(Rc<Fitted>, f32)>>,
     /// 段ごとの、`shown` の範囲
-    lines: Vec<Range<usize>>,
+    pub(crate) lines: Vec<Range<usize>>,
     /// 開いた本の幅
     open_width: f32,
+    /// 表紙の格子の寸法
+    pub(crate) grid: ui::Grid,
 }
 
 /// `Plan` を作り直すかどうかを決める入力。
 #[derive(Clone, PartialEq)]
-struct Key {
-    rows: Vec<Row>,
+pub(crate) struct Key {
+    pub(crate) rows: Vec<Row>,
     query: String,
     sort: Sort,
     /// 棚の幅
     width: u32,
-    narrow: bool,
-    kind: ui::Kind,
+    pub(crate) narrow: bool,
+    pub(crate) kind: ui::Kind,
+    /// 本棚の形
+    pub(crate) form: ShelfForm,
     /// 題名用の書体が届いたか（届くと題名を組み直す）
     titled: bool,
 }
@@ -106,8 +111,10 @@ pub struct ShelfView {
     plan: Option<Rc<Plan>>,
     /// 前に `fonts.prepare` を頼んだときの作品
     prepared: Vec<Row>,
-    /// 本ごとの、描いた場所（試験用）
-    marks: Rc<RefCell<HashMap<String, Marks>>>,
+    /// 本ごとの、描いた場所（試験用）。表紙の格子の、最後に書いた本の1枚は `lead:<名前>`
+    pub(crate) marks: Rc<RefCell<HashMap<String, Marks>>>,
+    /// 表紙の格子の、縦に送る一覧と、それを合わせた並べ方
+    pub(crate) cover: Option<(ListState, Rc<Plan>)>,
     /// 棚の見えている所（試験用）
     list_bounds: Rc<Cell<Bounds<Pixels>>>,
     new_button: Rc<Cell<Bounds<Pixels>>>,
@@ -135,6 +142,7 @@ impl ShelfView {
             plan: None,
             prepared: Vec::new(),
             marks: Rc::default(),
+            cover: None,
             list_bounds: Rc::default(),
             new_button: Rc::default(),
             search_bounds: Rc::default(),
@@ -228,6 +236,7 @@ impl ShelfView {
             width: width.round() as u32,
             narrow,
             kind,
+            form: settings::get(cx).shelf_form(),
             titled: kind
                 .title_family()
                 .is_some_and(|_| ui::is_loaded(kind, ui::Role::Title)),
@@ -282,8 +291,14 @@ impl ShelfView {
 
             let item = Object::new();
             put(&item, "name", row.name.as_str().into());
-            let opened = plan.open && index == 0;
-            put(&item, "kind", if opened { "open" } else { "spine" }.into());
+            let covers = plan.key.form == ShelfForm::Cover;
+            let opened = plan.open && index == 0 && !covers;
+            let kind = match (covers, opened) {
+                (true, _) => "cover",
+                (false, true) => "open",
+                (false, false) => "spine",
+            };
+            put(&item, "kind", kind.into());
             if opened {
                 put(&item, "excerpt", row.excerpt.as_deref().into());
                 put(&item, "place", row.place.as_deref().into());
@@ -325,8 +340,42 @@ impl ShelfView {
         put(&area, "left", f32::from(view.left()).into());
         put(&area, "right", f32::from(view.right()).into());
         set("shelfView", area.into());
-        let scrolled = self.scroll.0.borrow().base_handle.offset().y;
+        let scrolled = match &self.cover {
+            Some((list, _)) if plan.is_some_and(|plan| plan.key.form == ShelfForm::Cover) => {
+                list.scroll_px_offset_for_scrollbar().y
+            }
+            _ => self.scroll.0.borrow().base_handle.offset().y,
+        };
         set("scroll", (-f32::from(scrolled)).into());
+        set(
+            "form",
+            plan.map_or(settings::ShelfForm::DEFAULT, |plan| plan.key.form)
+                .id()
+                .into(),
+        );
+        if let Some(plan) = plan.filter(|plan| plan.key.form == ShelfForm::Cover && plan.open) {
+            let name = &plan.shown[0].name;
+            let lead = Object::new();
+            put(&lead, "name", name.as_str().into());
+            if let Some(mark) = marks.get(&format!("lead:{name}")) {
+                let at = mark.book.get();
+                if at.size.width > px(0.) {
+                    put(&lead, "x", f32::from(at.center().x).into());
+                    put(&lead, "y", f32::from(at.center().y).into());
+                    put(&lead, "box", rect(at).into());
+                }
+                let title = mark.title.get();
+                if title.size.width > px(0.) {
+                    put(&lead, "title", rect(title).into());
+                }
+                let resume = mark.resume.get();
+                if resume.size.width > px(0.) {
+                    put(&lead, "resumeX", f32::from(resume.center().x).into());
+                    put(&lead, "resumeY", f32::from(resume.center().y).into());
+                }
+            }
+            set("lead", lead.into());
+        }
         set("laid", (ui::typeset::laid() as f64).into());
         let button = self.new_button.get();
         if button.size.width > px(0.) {
@@ -385,6 +434,22 @@ fn build(key: Key, width: f32) -> Plan {
     let mut shown = filter(&key.rows, &key.query);
     sort(&mut shown, key.sort);
     let open = key.query.is_empty() && key.sort == Sort::Recent && !shown.is_empty();
+    let grid = ui::grid(width, key.narrow);
+    if key.form == ShelfForm::Cover {
+        // 表紙の格子：段ごとに、列の数だけ
+        let lines = (0..grid.rows(shown.len()))
+            .map(|row| row * grid.cols..((row + 1) * grid.cols).min(shown.len()))
+            .collect();
+        return Plan {
+            key,
+            shown,
+            open,
+            fits: Vec::new(),
+            lines,
+            open_width: width - 2. * grid.pad_side,
+            grid,
+        };
+    }
     let dims = ui::dims(key.kind, key.narrow);
     let inner = (width - 2. * dims.pad_side).max(0.);
     let open_width = dims.open_width.unwrap_or(inner).min(inner.max(1.));
@@ -411,6 +476,7 @@ fn build(key: Key, width: f32) -> Plan {
         fits,
         lines,
         open_width,
+        grid,
     }
 }
 
@@ -499,6 +565,7 @@ fn forgetting(marks: Rc<RefCell<HashMap<String, Marks>>>) -> AnyElement {
                 mark.book.set(Bounds::default());
                 mark.title.set(Bounds::default());
                 mark.excerpt.set(Bounds::default());
+                mark.resume.set(Bounds::default());
             }
         },
         |_, (), _, _| {},
@@ -861,13 +928,18 @@ impl Render for ShelfView {
             let spots = self.ops.spots();
             let view = cx.weak_entity();
             let plan_for = plan.clone();
-            let list = uniform_list("shelf-rows", plan.lines.len(), move |range, window, cx| {
-                Self::rows_for(&plan_for, range, &marks, &spots, &view, window, cx)
-            })
-            .track_scroll(&self.scroll)
-            .size_full()
-            .pt(px(dims.pad_top))
-            .pb(px((dims.pad_bottom - dims.row_gap).max(0.)));
+            let list = if plan.key.form == ShelfForm::Cover {
+                self.render_covers(&plan, window, cx)
+            } else {
+                uniform_list("shelf-rows", plan.lines.len(), move |range, window, cx| {
+                    Self::rows_for(&plan_for, range, &marks, &spots, &view, window, cx)
+                })
+                .track_scroll(&self.scroll)
+                .size_full()
+                .pt(px(dims.pad_top))
+                .pb(px((dims.pad_bottom - dims.row_gap).max(0.)))
+                .into_any_element()
+            };
             div()
                 .relative()
                 .size_full()

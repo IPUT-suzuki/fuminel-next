@@ -14,6 +14,7 @@ mod rescue;
 mod screen;
 mod settings;
 mod settings_window;
+mod shelf_cover;
 mod shelf_ops;
 mod shelf_view;
 mod side;
