@@ -47,6 +47,8 @@ pub(crate) struct Toc {
     shown: Option<NodeId>,
     pub(crate) close: Rc<Cell<Bounds<Pixels>>>,
     pub(crate) shelf: Rc<Cell<Bounds<Pixels>>>,
+    /// 作品の操作の「書き出す」
+    pub(crate) export: Rc<Cell<Bounds<Pixels>>>,
     /// 狭い画面の、上の帯の「目次」
     pub(crate) opener: Rc<Cell<Bounds<Pixels>>>,
 }
@@ -63,6 +65,7 @@ impl Toc {
             shown: None,
             close: Rc::default(),
             shelf: Rc::default(),
+            export: Rc::default(),
             opener: Rc::default(),
         }
     }
@@ -181,6 +184,13 @@ impl Screen {
         cx.notify();
     }
 
+    /// 目次の上の「書き出す」。変換の途中の文字を本文に入れてから、窓を開く。
+    fn open_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor
+            .update(cx, |editor, cx| editor.take_in(window, cx));
+        cx.emit(ScreenEvent::OpenExport);
+    }
+
     pub(crate) fn close_side(&mut self, cx: &mut Context<Self>) {
         self.side = None;
         cx.notify();
@@ -254,14 +264,34 @@ impl Screen {
             canvas(move |_, _, _| seen.borrow_mut().clear(), |_, (), _, _| {})
         };
         let title = ui::shown_title(&self.book.title()).to_owned();
+        // 作品の操作：題名の右に「書き出す」
         let heading = div()
             .flex_none()
-            .px(px(16.))
+            .flex()
+            .items_center()
+            .gap(px(8.))
+            .pl(px(16.))
+            .pr(px(8.))
             .pt(px(if narrow { 4. } else { 14. }))
             .pb(px(8.))
-            .text_size(px(15.))
-            .font_family(ui::title_font(ui::look(cx).kind, &title))
-            .child(div().truncate().child(title));
+            .child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .truncate()
+                    .text_size(px(15.))
+                    .font_family(ui::title_font(ui::look(cx).kind, &title))
+                    .child(title),
+            )
+            .child(
+                ui::button("side-export", window, cx)
+                    .relative()
+                    .flex_none()
+                    .px(px(8.))
+                    .on_click(cx.listener(|screen, _, window, cx| screen.open_export(window, cx)))
+                    .child(measured(self.toc.export.clone()))
+                    .child("書き出す"),
+            );
         let body = div()
             .relative()
             .flex_1()
@@ -455,6 +485,7 @@ impl Screen {
         for (key, cell) in [
             ("side:close", &self.toc.close),
             ("side:shelf", &self.toc.shelf),
+            ("side:export", &self.toc.export),
             ("bar:toc", &self.toc.opener),
         ] {
             let bounds = cell.get();

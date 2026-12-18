@@ -16,7 +16,10 @@ use js_sys::{Array, Date, Object, Reflect};
 use ui::{InputEvent, InputState};
 use wasm_bindgen::JsValue;
 
-use crate::{book::Book, shelf_view::ShelfView};
+use crate::{
+    book::Book,
+    shelf_view::{ShelfEvent, ShelfView},
+};
 
 /// 知らせを出しておく時間。
 const NOTICE: Duration = Duration::from_secs(5);
@@ -529,6 +532,17 @@ impl ShelfView {
                 let target = target.clone();
                 move |view, _, window, cx| view.open_rename(&target, window, cx)
             }));
+        let export = ui::menu_item("書き出す", "", false, true, window, cx)
+            .relative()
+            .child(self.ops.spot("ops:export"))
+            .on_click(cx.listener({
+                let target = target.clone();
+                move |view, _, _, cx| {
+                    view.ops.menu = None;
+                    cx.emit(ShelfEvent::Export(target.clone()));
+                    cx.notify();
+                }
+            }));
         let trash = ui::menu_item("ゴミ箱に入れる", "", false, true, window, cx)
             .relative()
             .child(self.ops.spot("ops:trash"))
@@ -541,6 +555,7 @@ impl ShelfView {
             .gap(px(2.))
             .child(head)
             .child(rename)
+            .child(export)
             .child(trash);
         self.sheet(
             "ops-sheet",

@@ -26,7 +26,7 @@ pub use shelf::{
 };
 pub use spots::{SEATS, Seat, Spots};
 pub use storage::{Event, Machine, Storage, StorageError};
-pub use text::{ExportOptions, Exported, SceneBreak, export, import};
+pub use text::{ExportOptions, Exported, SceneBreak, episode_of, export, file_name, import};
 pub use toc::{TocLine, TreeSeed, fill, longest, opening_scene, toc_lines};
 pub use travel::{Carry, Here, History, Step, Travel};
 pub use tree::{Counts, Created, Restored, TrashRow, TreeRow, trash_rows, tree_rows};
