@@ -28,6 +28,7 @@ const noScale = '対象外：拡大率を変える手段が無い'
 const noOutside = '対象外：WebDriver は、マウスを窓の外へ動かせない（範囲の外の座標はエラーになる）'
 const macCtrlClick = '対象外：Mac では、OS が Ctrl を押しながらのクリックを右クリックにする。Windows のふるまいは Chromium で見る'
 const synthetic = '対象外：合成の変換は、ブラウザの変換の仕組みを通らず、編集を渡している途中で変換の途中の字を確定する出来事の並びを、本物と同じにできない（Safari で確定が効かず、変換の途中の字が残る）。Chromium の CDP で見る'
+const noFileChooser = '対象外：WebDriver は、ページが開いたファイルを選ぶ窓を受けて、ファイルを渡せない。ファイルの読み込みは Chromium で見る'
 const slowClose = '対象外：WebDriver の窓を閉じる命令は、ページが無くなるまで1秒ほどかかり（診断の記録：渡す処理が先に済む）、「すぐ閉じる」を作れない。渡す途中で相手が閉じる確かめは、書き込みを遅らせた「相手がすぐ閉じる」の試験で見る'
 const sharedProcess = '対象外：Safari は、同じ session の窓を同じ処理で動かし、1つの窓の画面の処理を止めると、ほかの窓の命令も止まる（診断の記録：止める処理は動いたが、読む側の命令が止まっている間は返らず、終わってから前のタブが答えた）。「前のタブだけが答えない」を作れない'
 
@@ -47,6 +48,7 @@ const sharedProcess = '対象外：Safari は、同じ session の窓を同じ�
  * - `shiftKeys`：Shift を押しながら特別なキーを送る
  * - `outside`：マウスを窓の外へ動かす
  * - `plainCtrlClick`：Ctrl を押しながらのクリックが、OS の右クリックにならない（Windows・Linux のまね）
+ * - `filechooser`：ファイルを選ぶ窓を、試験が受けて、ファイルを渡す
  * - `realIme`：ブラウザの変換の仕組みそのもの（合成の出来事では並びを同じにできない確定）
  * - `fastClose`：窓を閉じる命令が、ページを（ほぼ）すぐに無くす
  * - `isolatedTab`：1つのタブの画面の処理を止めても、ほかのタブが動く
@@ -82,6 +84,7 @@ export const OUT = {
   shiftKeys: { safari: '対象外：safaridriver が Shift と矢印を正しい key で送らない（key が \\^_ になる）' },
   outside: { safari: noOutside, iphone: noOutside, ipad: noOutside },
   plainCtrlClick: { safari: macCtrlClick, iphone: macCtrlClick, ipad: macCtrlClick },
+  filechooser: { safari: noFileChooser, iphone: noFileChooser, ipad: noFileChooser },
   realIme: { safari: synthetic, iphone: synthetic, ipad: synthetic },
   fastClose: { safari: slowClose, iphone: slowClose, ipad: slowClose },
   isolatedTab: { safari: sharedProcess },

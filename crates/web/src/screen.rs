@@ -66,6 +66,8 @@ pub enum ScreenEvent {
     OpenSettings,
     /// 目次の上の「書き出す」が押された
     OpenExport,
+    /// 目次の上の「読み込む」が押された
+    OpenImport,
     /// 閉じる流れ（[`Screen::leave`]）が済んだ。書いたものは、全部端末に残っている
     Left,
     /// 閉じる流れをやめて、作品に残る。保存できなかったときなど
@@ -282,6 +284,18 @@ impl Screen {
     pub fn has_unsaved(&self, cx: &App) -> bool {
         let text = self.is_at_risk() && self.rescue != Rescue::Copied;
         self.opened && !self.leaving && (text || self.unsaved_title(cx).is_some())
+    }
+
+    /// 描けなくなったので、保存の間隔を待たずに、今ある本文と打ちかけの題名を保存へ回す（#357）。
+    /// 閉じるとき（`Closing::Leaving`）と同じく、題名の欄に打ちかけの字を入れてから呼ぶ。
+    pub fn save_now(&mut self, cx: &mut Context<Self>) {
+        if let Some(title) = self.unsaved_title(cx)
+            && self.book.set_title(title)
+        {
+            self.settle(cx);
+            cx.notify();
+        }
+        self.book.save_now();
     }
 
     /// 画面にある本文が、端末に残っていないか。

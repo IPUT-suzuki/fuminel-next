@@ -6,3 +6,15 @@
 変換の途中の Enter や Backspace は、本文の操作にしない # #372 Safari で screen.text() が gpui の二重借用（AppCell::borrow_mut）で panic して揺れる（PR #371 の safari 2）。原因が分かったら外す
 保存した文章が壊れていたら、新しい作品として始めない # #437 Safari で、止める試験のあとに session が切れて（invalid session id）落ちる（PR #429 の safari 1）。原因が分かったら外す
 止まったとき：20万字の作品でも取り出せる # #437 Safari で落ちた（PR #429 の safari 4）。原因が分かったら外す
+狭い窓・縦書き：行の終わりの句点が枠の外にぶら下がり、字もカーソルも画面の中にある # #437 Safari で session が切れて（invalid session id）落ちる（PR #429 の safari 3）。原因が分かったら外す
+題名を直している途中で編集を移しても # #417 Safari で invalid session id になり、題名が消えない試験が落ちて揺れる（2度目：PR #398 の safari 4、run 50274374957）。原因が分かったら外す
+Shift+F10で本文のメニューが開き、矢印と Enter で選べる # #324 Safari で safaridriver の session が消え（invalid session id）、PR #447 の safari 1 で落ちた。この PR は入力を変えていない。原因が分かったら外す
+でたらめな操作：パソコン・横書きで、20回操作しても # #324 Safari で safaridriver の session が消え（invalid session id）、PR #447 の safari 1 で落ちた。この PR は入力を変えていない。原因が分かったら外す
+止まったとき：「ファイルに書き出す」で、題名に / があっても # #324 Safari で safaridriver の session が消え（invalid session id）、PR #447 の safari 3 で落ちた。この PR は保存を変えていない。原因が分かったら外す
+描く準備の途中で失っても止まらず # #457 PR #447 の browser (4) で1度だけ、窓が出ている間に貼り付けた本文が空のまま落ちた（手元では再現しない）。この PR は描画を変えていない。原因が分かったら外す
+打った直後に、閉じる・移る・再読み込みしても残る # #456 CI の browser (2) で、閉じたあとの字が '前' のままで揺れる（PR #429）。原因が分かったら外す
+止まったとき：取り出しても、保存した記録は1つも増えず、「作品を開く」でふつうに開いて書ける・パソコン・縦書き # #437 Safari で session が切れて（invalid session id）落ちる（PR #429 の2回目の safari 3）。原因が分かったら外す
+新しい版の「開き直す」の連打 # #216 Chromium のスマホ・縦書きで、開き直すのが1度だけにならず揺れる（PR #443 の browser 10）。原因が分かったら外す
+保存できないときは、本棚へ戻らず作品に残って # #324 Safari で invalid session id になって揺れる（PR #443 の safari 2）。原因が分かったら外す
+描画を失う：描く準備の途中で失っても止まらず # #483 Chromium の browser (4) で、字が空のまま揺れる（PR #436）。原因が分かったら外す
+メニューキーで本文のメニューが開き、矢印と Enter で選べる # #467 Safari だけで落ちて揺れる（PR #459 の safari 3、run 50308978984）。原因が分かったら外す
