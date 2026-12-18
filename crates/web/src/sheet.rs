@@ -166,7 +166,8 @@ pub fn popover(
     let height = if known > px(0.) {
         known
     } else {
-        px(24. + 40. * count as f32)
+        // 余白 12×2 と、項目の高さ 32 とすき間 2（`menu_item`・`menu_list`）
+        px(24. + 34. * count as f32 - 2.)
     };
     let left = if at.size.width > px(0.) {
         at.right() - width
