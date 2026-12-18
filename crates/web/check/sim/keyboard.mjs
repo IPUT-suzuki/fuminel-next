@@ -87,11 +87,30 @@ const versions = {
 }
 console.log(`版：${JSON.stringify(versions)}`)
 
+// 段階ごとの時間を出す（#361）。落ちたとき、どの段階で時間が掛かったかを記録から読めるようにする
+const started = Date.now()
+const stage = (what) => console.log(`段階：${what}（${Math.round((Date.now() - started) / 1000)}秒）`)
+
+// シミュレーターを、session を頼む前に起こし、起動が終わる（データの移行まで）のを待つ（#361）。
+// 起動したての macOS のランナーでは、初めの起動に4〜7分掛かる。これを Appium の session の中でやると、
+// session の応答が返るまでの時間が、Appium の接続の上限（--keep-alive-timeout の既定 600 秒）を超えて切られる。
+// bootstatus -b は、起動していなければ起動し、終わるまで待つ。終わらなければ、状態を出して落とす
+try {
+  execFileSync('xcrun', ['simctl', 'bootstatus', device.udid, '-b'], { encoding: 'utf8', timeout: 10 * 60 * 1000, stdio: ['ignore', 'ignore', 'pipe'] })
+} catch (error) {
+  console.error(`シミュレーターが10分で起動し終わらない：${run('xcrun', 'simctl', 'list', 'devices', device.udid)}\n${error.message}`)
+  process.exit(1)
+}
+stage(`シミュレーター ${device.name} が起動し終わった`)
+
 const driver = await remote({
   hostname: '127.0.0.1',
   port: 4723,
   path: '/',
   logLevel: 'warn',
+  // 失敗したときに自動でやり直さない。やり直すと、前の session がまだ同じシミュレーターを使っている間に
+  // 2つ目の session ができ、WebDriverAgent が取り合って、別の落ち方（No targets found for app）になる（#361）
+  connectionRetryCount: 0,
   connectionRetryTimeout: 15 * 60 * 1000,
   capabilities: {
     platformName: 'iOS',
@@ -110,6 +129,7 @@ const driver = await remote({
     'appium:webviewConnectTimeout': 120 * 1000,
   },
 })
+stage('Appium の session ができた')
 
 const wait = (ms) => new Promise((done) => setTimeout(done, ms))
 const native = () => driver.switchAppiumContext('NATIVE_APP')
@@ -162,17 +182,26 @@ try {
   await native()
   await driver.execute('mobile: deepLink', { url, bundleId: 'com.apple.mobilesafari' })
   await web()
-  for (let i = 0; ; i++) {
-    // 入力欄と、大きさの決まった canvas ができ、作品が開く（本文を読める）まで待つ（早すぎると canvas が 1x1 で入力欄がまだ無い。
-    // 作品が開く前は、本文が null で、貼り付けも押しも本文に届かない）
-    const ready = () =>
-      !!window.fuminel && !document.getElementById('loading') && !!document.querySelector('textarea') &&
-      [...document.querySelectorAll('canvas')].some((canvas) => canvas.width > 1) && window.fuminel.text() != null
-    if (await driver.execute(ready)) break
-    // 起動して初めの Safari は遅いので、2分まで待つ
-    if (i > 1200) throw new Error('ページが読み終わらない')
-    await wait(100)
+  // 入力欄と、大きさの決まった canvas ができ、作品が開く（本文を読める）まで待つ（早すぎると canvas が 1x1 で入力欄がまだ無い。
+  // 作品が開く前は、本文が null で、貼り付けも押しも本文に届かない）。起動して初めの Safari は遅いので、3分まで待つ。
+  // 1回の確認に時間が掛かることがあるので、回数でなく時刻で区切る。落ちたときは、どれが足りないかを出す
+  const readiness = () => ({
+    fuminel: !!window.fuminel,
+    loadingGone: !document.getElementById('loading'),
+    textarea: !!document.querySelector('textarea'),
+    canvas: [...document.querySelectorAll('canvas')].some((canvas) => canvas.width > 1),
+    text: !!window.fuminel && window.fuminel.text() != null,
+    readyState: document.readyState,
+    log: (window.simLog ?? []).slice(-5),
+  })
+  const ok = (r) => r.fuminel && r.loadingGone && r.textarea && r.canvas && r.text
+  let last = null
+  for (const end = Date.now() + 3 * 60 * 1000; Date.now() < end; await wait(100)) {
+    last = await driver.execute(readiness)
+    if (ok(last)) break
   }
+  if (!ok(last)) throw new Error(`ページが3分で読み終わらない：${JSON.stringify(last)}`)
+  stage('ページを読み終えた')
   versions.safari = await driver.execute(() => navigator.userAgent.match(/Version\/[\d.]+/)?.[0] ?? navigator.userAgent)
   await wait(1500)
   const drawn = await driver.execute(() => ({
