@@ -1,6 +1,7 @@
 // dist/ を Chromium で開き、書く画面を確かめる。
 // 使い方：../build.sh && pnpm install && pnpm run check [試験の名前の一部]
 import assert from 'node:assert/strict'
+import { can } from '../../../scripts/browser/env/index.mjs'
 import * as suite from '../../../scripts/browser/suite.mjs'
 import { borrow, channel, eventually, fakeKeyboard, faulty, healthy, keyboard, killable, launchScaled, Screen, serve, tell, TITLE_AT, trackTimers } from './browser.mjs'
 import { checkFingerTools } from './finger-tools.mjs'
@@ -1816,7 +1817,9 @@ for (const [name, init] of [['縦書き'], ['横書き', horizontal]]) {
     await go(again.along + hold)
     await mouse.down()
     await drag(again.along, whole - start.along, 60)
-    await go(whole + 200)
+    // 窓の外まで動かす所は、WebDriver（Safari など）が範囲の外の座標を断るので、動かせる環境だけで見る（#367）。
+    // 動かせない環境でも、すぐ上の動かしで末尾まで運んでいるので、末尾で止まることは見える
+    if (can('outside')) await go(whole + 200)
     const pushed = await bar()
     assert.ok(Math.abs(pushed.along - (whole - start.along)) < 1, `${pushed.along}`)
     await mouse.up()

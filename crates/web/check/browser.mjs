@@ -52,7 +52,8 @@ const BOOT = `(() => {
   if (id) {
     window.name = 'check-init:' + id[1]
     const search = location.search.replace(/([?&])init=\\d+&?/, '$1').replace(/[?&]$/, '')
-    history.replaceState(history.state, '', location.pathname + search + location.hash)
+    // collect.js（WebDriver の環境）は history.replaceState を差し替えて、移り変わりに数える。試験の道具の書き換えは数えないよう、元の関数を直に呼ぶ（#367）
+    History.prototype.replaceState.call(history, history.state, '', location.pathname + search + location.hash)
   }
   const kept = /^check-init:(\\d+)$/.exec(window.name)
   if (kept) document.write('<script src="/__check/init-' + kept[1] + '.js"><\\/script>')

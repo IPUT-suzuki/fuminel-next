@@ -221,7 +221,7 @@ jobs:
         continue-on-error: true
         run: |
           find ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports -type f -mmin -90 2>/dev/null | head -20
-          for f in $(find ~/Library/Logs/DiagnosticReports -type f \( -name 'Safari*' -o -name 'com.apple.WebKit*' -o -name 'safaridriver*' \) -mmin -90 2>/dev/null | head -3); do echo "== $f"; head -40 "$f"; done
+          node scripts/browser/crash-report.mjs $(find ~/Library/Logs/DiagnosticReports -type f \( -name 'Safari*' -o -name 'com.apple.WebKit*' -o -name 'safaridriver*' \) -name '*.ips' -mmin -90 2>/dev/null | head -5) || true
           log show --last 80m --style compact --predicate 'process == "safaridriver" OR process == "Safari"' 2>/dev/null | grep -iE 'terminat|crash|exit|invalid session|quit' | head -40 || true
       - name: Safari を片付ける
         if: always()
