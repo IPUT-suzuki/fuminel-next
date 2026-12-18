@@ -195,6 +195,20 @@ impl Book {
         self.0.home.get().map(|home| home.node)
     }
 
+    /// 今の場面。決めていなければ、この端末で最後に書いていた場面。作品を書ける形にしないで読める。
+    pub fn last_scene(&self) -> Option<NodeId> {
+        self.scene_node().or_else(|| self.0.spots.borrow().last())
+    }
+
+    /// 試験と写真のために、今の場面の最後に段落を足す。書けなければ偽。
+    pub fn seed_paragraph(&self, content: model::Content) -> bool {
+        let (Ok(session), Some(home)) = (&self.0.session, self.0.home.get()) else {
+            return false;
+        };
+        let added = session.update(|work, now| work.append_paragraph(home, content, now));
+        added.is_ok()
+    }
+
     /// 書く場面を替える。最後に書いていた場面として、端末に残す。
     pub fn set_scene(&self, node: NodeId) {
         self.0.home.set(Some(Home {

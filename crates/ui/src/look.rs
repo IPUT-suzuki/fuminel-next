@@ -3,9 +3,9 @@
 //! 画面の側は、どの見た目かを見ない。部品が、その部品に選ばれた見た目を見て、形を描き分ける。
 //! [`apply`] は gpui の `App` を使わない計算で、単体試験で見る。
 
-use gpui::{App, Global, Pixels, px};
+use gpui::{App, Global, Hsla, Pixels, px};
 
-use crate::theme::Palette;
+use crate::{color::on, shelf::spine_color, theme::Palette};
 
 /// 5つの見た目。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -349,6 +349,18 @@ impl Skin<'_> {
     /// 大きさの倍率を掛けた長さ。
     pub fn s(&self, value: f32) -> Pixels {
         px(value * self.zm)
+    }
+
+    /// 表紙の地の色と、その上の字の色。本の名前で決まるので、並べ替えても変わらない。
+    /// 字は、白か黒の読みやすいほう（`on`。#217 の色の上の字と同じ計算）。
+    pub fn cover(&self, name: &str) -> (Hsla, Hsla) {
+        self.cover_of(spine_color(name))
+    }
+
+    /// 表紙の地の色の組の `index` 番（0〜3）と、その上の字の色。
+    pub fn cover_of(&self, index: usize) -> (Hsla, Hsla) {
+        let ground = self.c.covers[index % 4];
+        (ground, on(ground))
     }
 
     /// 角の長さ。角の倍率と大きさの倍率を掛ける。
