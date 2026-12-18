@@ -55,6 +55,7 @@ export const TESTS = [
   { file: `${WEB}looks.mjs`, areas: ['見た目'] },
   { file: `${WEB}record.mjs`, areas: ['記録'] },
   { file: `${WEB}rescue.mjs`, areas: ['保存'] },
+  { file: `${WEB}graphics.mjs`, areas: ['保存'] },
   { file: `${WEB}version.mjs`, areas: ['配信'] },
   { file: `${WEB}fling.mjs`, areas: ['送り'] },
   { file: `${WEB}finger-tools.mjs`, areas: ['入力'] },
@@ -95,7 +96,7 @@ export const TESTS = [
  * その試験ファイルの試験が入る領域（`TESTS` から数える）。どれにも合わないファイルは、全部の領域を回す。
  */
 export const SOURCES = [
-  { path: /^crates\/web\/check\/(export|finger-tools|fling|fonts|looks|misuse|places|record|rescue|settings|shelf|toc|version)\.mjs$/, areas: 'tests' },
+  { path: /^crates\/web\/check\/(export|finger-tools|fling|fonts|graphics|looks|misuse|places|record|rescue|settings|shelf|toc|version)\.mjs$/, areas: 'tests' },
   // 試験の道具・組み立て・でたらめな操作・check.mjs（領域が混ざる）は、決められない
   { path: /^crates\/web\/check\//, areas: null },
   { path: /^crates\/platform-web\/check\//, areas: ['保存'] },
