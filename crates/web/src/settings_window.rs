@@ -108,7 +108,184 @@ pub const ITEMS: &[Item] = &[
         },
         peek: true,
     },
+    Item {
+        setting: Setting {
+            id: "accent",
+            category: "見た目",
+            name: "色",
+            about: "色の上の字は、読みやすい白か黒に自動で替わります。",
+            words: &[
+                "アクセント",
+                "カラー",
+                "朱",
+                "青",
+                "緑",
+                "黄",
+                "桃",
+                "紫",
+                "墨",
+            ],
+        },
+        place: Place::Under,
+        build: accent_control,
+        values: Vec::new,
+        peek: true,
+    },
+    Item {
+        setting: Setting {
+            id: "corner",
+            category: "見た目",
+            name: "角",
+            about: "",
+            words: &["丸み", "角丸"],
+        },
+        place: Place::Under,
+        build: corner_control,
+        values: Vec::new,
+        peek: false,
+    },
+    Item {
+        setting: Setting {
+            id: "motion",
+            category: "見た目",
+            name: "動き",
+            about: "",
+            words: &["アニメーション"],
+        },
+        place: Place::Under,
+        build: motion_control,
+        values: Vec::new,
+        peek: false,
+    },
+    Item {
+        setting: Setting {
+            id: "zoom",
+            category: "見た目",
+            name: "部品の大きさ",
+            about: "",
+            words: &["拡大", "ボタンの大きさ"],
+        },
+        place: Place::Under,
+        build: zoom_control,
+        values: Vec::new,
+        peek: false,
+    },
 ];
+
+const CORNERS: [(ui::Corner, &str); 3] = [
+    (ui::Corner::Sharp, "角ばる"),
+    (ui::Corner::Normal, "ふつう"),
+    (ui::Corner::Round, "丸い"),
+];
+const MOTIONS: [(ui::Motion, &str); 3] = [
+    (ui::Motion::Off, "なし"),
+    (ui::Motion::Normal, "ふつう"),
+    (ui::Motion::Slow, "ゆっくり"),
+];
+const ZOOMS: [(ui::Size, &str); 3] = [
+    (ui::Size::Small, "小さい"),
+    (ui::Size::Normal, "ふつう"),
+    (ui::Size::Large, "大きい"),
+];
+const SWATCH_IDS: [&str; 7] = [
+    "accent-0", "accent-1", "accent-2", "accent-3", "accent-4", "accent-5", "accent-6",
+];
+
+fn accent_control(win: &SettingsWindow, window: &Window, cx: &App) -> AnyElement {
+    let now = settings::get(cx).tuning.accent;
+    let on_reset = |_: &ClickEvent, _: &mut Window, cx: &mut App| {
+        settings::change(cx, |settings| settings.tuning.accent = None)
+    };
+    // 選んでいるときは、いちばん押してほしい形のボタンにする
+    let reset = if now.is_none() {
+        ui::filled("accent-none", window, cx).on_click(on_reset)
+    } else {
+        ui::outlined("accent-none", window, cx).on_click(on_reset)
+    }
+    .child(win.spot("settings:accent:none"))
+    .child("もとの色");
+    div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(8.))
+        .child(reset)
+        .children(
+            ui::ACCENTS
+                .iter()
+                .zip(SWATCH_IDS)
+                .map(|((color, name), id)| {
+                    let color = *color;
+                    ui::swatch(id, ui::hex(color), now == Some(color), window, cx)
+                        .on_click(move |_, _, cx| {
+                            settings::change(cx, |settings| settings.tuning.accent = Some(color))
+                        })
+                        .child(win.spot(format!("settings:accent:{name}")))
+                }),
+        )
+        .into_any_element()
+}
+
+fn corner_control(win: &SettingsWindow, window: &Window, cx: &App) -> AnyElement {
+    if ui::look(cx).kind == ui::Kind::Dot {
+        return div()
+            .text_size(ui::SMALL)
+            .text_color(ui::palette(cx).muted)
+            .child("ドットは四角だけで描くので、変わりません")
+            .into_any_element();
+    }
+    ui::segments_spotted(
+        "set-corner",
+        &CORNERS,
+        settings::get(cx).tuning.corner,
+        |value, _, cx| settings::change(cx, |settings| settings.tuning.corner = value),
+        |index| Some(win.spot(format!("settings:corner:{}", CORNERS[index].1))),
+        window,
+        cx,
+    )
+    .into_any_element()
+}
+
+fn motion_control(win: &SettingsWindow, window: &Window, cx: &App) -> AnyElement {
+    let choose = ui::segments_spotted(
+        "set-motion",
+        &MOTIONS,
+        settings::get(cx).tuning.motion,
+        |value, _, cx| settings::change(cx, |settings| settings.tuning.motion = value),
+        |index| Some(win.spot(format!("settings:motion:{}", MOTIONS[index].1))),
+        window,
+        cx,
+    );
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .gap(px(6.))
+        .child(choose)
+        .when(ui::reduced_motion(), |this| {
+            this.child(
+                div()
+                    .text_size(ui::SMALL)
+                    .text_color(ui::palette(cx).muted)
+                    .child("端末の設定で動きを減らしているので、動きません"),
+            )
+        })
+        .into_any_element()
+}
+
+fn zoom_control(win: &SettingsWindow, window: &Window, cx: &App) -> AnyElement {
+    ui::segments_spotted(
+        "set-zoom",
+        &ZOOMS,
+        settings::get(cx).tuning.size,
+        |value, _, cx| settings::change(cx, |settings| settings.tuning.size = value),
+        |index| Some(win.spot(format!("settings:zoom:{}", ZOOMS[index].1))),
+        window,
+        cx,
+    )
+    .into_any_element()
+}
 
 fn direction_control(_: &SettingsWindow, window: &Window, cx: &App) -> AnyElement {
     ui::segments(

@@ -3,7 +3,7 @@
 //! 画面の側は、どの見た目かを見ない。部品が、その部品に選ばれた見た目を見て、形を描き分ける。
 //! [`apply`] は gpui の `App` を使わない計算で、単体試験で見る。
 
-use gpui::{App, Global, Pixels, px};
+use gpui::{App, Global, Hsla, Pixels, px};
 
 use crate::theme::Palette;
 
@@ -406,6 +406,12 @@ impl Look {
         self.skin_of(kind, palette)
     }
 
+    /// 探す欄などの、何も打っていないときの薄い字の色。
+    pub fn field_hint(&self) -> Hsla {
+        let skin = self.skin(Part::Field);
+        crate::field::hint(skin.kind, skin.c)
+    }
+
     /// 全体の見た目。
     pub fn main(&self) -> Skin<'_> {
         self.skin_of(self.kind, &self.palette)
@@ -422,6 +428,17 @@ impl Look {
     }
 }
 
+/// 設定の窓で選べる色（もとの色のほかに7つ）。読めることは試験が全部の組で確かめる。
+pub const ACCENTS: [(u32, &str); 7] = [
+    (0xff5a1f, "朱"),
+    (0x2438ff, "青"),
+    (0x00d296, "緑"),
+    (0xffd02e, "黄"),
+    (0xff6fae, "桃"),
+    (0x7a4bff, "紫"),
+    (0x3a3f47, "墨"),
+];
+
 /// 今の見た目。
 pub fn look(cx: &App) -> &Look {
     cx.global::<Look>()
@@ -437,17 +454,6 @@ mod tests {
     use super::*;
     use crate::color::contrast;
 
-    const ACCENTS: [Option<u32>; 8] = [
-        None,
-        Some(0xff5a1f),
-        Some(0x2438ff),
-        Some(0x00d296),
-        Some(0xffd02e),
-        Some(0xff6fae),
-        Some(0x7a4bff),
-        Some(0x3a3f47),
-    ];
-
     #[test]
     fn uses_the_main_look_and_the_looks_of_parts() {
         let mut tuning = Tuning::default();
@@ -462,7 +468,7 @@ mod tests {
     fn every_pair_of_text_and_ground_is_readable() {
         for kind in Kind::ALL {
             for dark in [false, true] {
-                for accent in ACCENTS {
+                for accent in std::iter::once(None).chain(ACCENTS.iter().map(|(c, _)| Some(*c))) {
                     let tuning = Tuning {
                         accent,
                         ..Tuning::default()

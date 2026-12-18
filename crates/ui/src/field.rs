@@ -1,15 +1,45 @@
 use gpui::{
-    App, Entity, Focusable as _, InteractiveElement as _, IntoElement, ParentElement as _, Styled,
-    Window, div, prelude::FluentBuilder as _, px, relative,
+    App, Entity, Focusable as _, Hsla, InteractiveElement as _, IntoElement, ParentElement as _,
+    Styled, Window, div, prelude::FluentBuilder as _, px, relative,
 };
 use gpui_base::{Input, input::InputState};
 
 use crate::{
     BODY,
     button::ring,
+    color::{WHITE, hex, legible, mix},
     kit::{black, frame, height, inner, shadow, white},
     look::{Kind, Part, skin},
+    theme::Palette,
 };
+
+/// 欄の地になりうる色。欄の字の色は、そのどれの上でも読める。
+fn grounds(kind: Kind, c: &Palette) -> Vec<Hsla> {
+    match kind {
+        Kind::Machine | Kind::Dot => vec![c.panel],
+        Kind::Morph => vec![c.yellow],
+        Kind::Cursor => vec![c.lift, c.background, c.base],
+        Kind::Margin => [c.lift, c.background, c.base]
+            .map(|ground| ground.blend(c.hover))
+            .to_vec(),
+    }
+}
+
+/// 欄に何も打っていないときの薄い字の色。欄の地の上で、明るさの比が4.5以上になる。
+pub(crate) fn hint(kind: Kind, c: &Palette) -> Hsla {
+    let grounds = grounds(kind, c);
+    let ink = match kind {
+        Kind::Machine => c.lcd,
+        Kind::Morph => c.on_pop,
+        Kind::Cursor | Kind::Margin => c.text,
+        Kind::Dot => hex(WHITE),
+    };
+    let mut color = mix(ink, grounds[0], 0.4);
+    for ground in grounds {
+        color = legible(color, ground, 4.6);
+    }
+    color
+}
 
 /// 1行の入力欄。元に戻す操作は欄の中だけに効く。
 ///
@@ -67,5 +97,41 @@ pub fn field(input: &Entity<InputState>, window: &Window, cx: &App) -> impl Styl
             } else {
                 frame(c.line, 3.)
             }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        color::contrast,
+        look::{ACCENTS, Tuning, apply},
+    };
+
+    #[test]
+    fn the_hint_is_readable_on_every_ground_of_every_look() {
+        let accents = std::iter::once(None).chain(ACCENTS.iter().map(|(color, _)| Some(*color)));
+        for accent in accents.collect::<Vec<_>>() {
+            for kind in Kind::ALL {
+                for dark in [false, true] {
+                    let tuning = Tuning {
+                        accent,
+                        ..Tuning::default()
+                    };
+                    let c = apply(kind, &tuning, dark).palette;
+                    let color = hint(kind, &c);
+                    for ground in grounds(kind, &c) {
+                        let ratio = contrast(color, ground);
+                        assert!(
+                            ratio >= 4.5,
+                            "探す欄の薄い字 {} {} {:?}：{ratio:.2}",
+                            kind.name(),
+                            if dark { "暗い" } else { "明るい" },
+                            accent
+                        );
+                    }
+                }
+            }
+        }
     }
 }
