@@ -4,3 +4,6 @@
 右クリックのメニューの連打、外の右クリックで開き直す # #318 「パソコン・縦書き」で、メニューの「貼り付け」を10回押したあと貼り付けが入らず揺れる。原因が分かったら外す
 打ち続けている間は「保存しています」のまま、止めると「保存済み」になる # #341 Safari で打つ間が 400ms を超え「保存済み」が混じって揺れる（safari 3、PR #338）。原因が分かったら外す
 変換の途中の Enter や Backspace は、本文の操作にしない # #372 Safari で screen.text() が gpui の二重借用（AppCell::borrow_mut）で panic して揺れる（PR #371 の safari 2）。原因が分かったら外す
+Shift+F10で本文のメニューが開き、矢印と Enter で選べる # #324 Safari で safaridriver の session が消え（invalid session id）、PR #447 の safari 1 で落ちた。この PR は入力を変えていない。原因が分かったら外す
+でたらめな操作：パソコン・横書きで、20回操作しても # #324 Safari で safaridriver の session が消え（invalid session id）、PR #447 の safari 1 で落ちた。この PR は入力を変えていない。原因が分かったら外す
+止まったとき：「ファイルに書き出す」で、題名に / があっても # #324 Safari で safaridriver の session が消え（invalid session id）、PR #447 の safari 3 で落ちた。この PR は保存を変えていない。原因が分かったら外す
