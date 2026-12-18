@@ -139,12 +139,13 @@ impl<K> Rename<K> {
     pub fn open<T: 'static>(
         key: K,
         before: String,
+        placeholder: impl Into<SharedString>,
         window: &mut Window,
         cx: &mut Context<T>,
         decide: impl Fn(&mut T, &mut Context<T>) + 'static,
     ) -> Self {
         let input = cx.new(|cx| {
-            let mut input = InputState::new(window, cx).placeholder(ui::UNTITLED);
+            let mut input = InputState::new(window, cx).placeholder(placeholder);
             input.set_value(before.clone(), window, cx);
             input
         });

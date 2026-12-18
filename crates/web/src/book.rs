@@ -250,6 +250,19 @@ impl Book {
         made.scene
     }
 
+    /// 章・話・場面の題名を変える。書けなければ偽。
+    #[must_use]
+    pub fn set_node_title(&self, node: NodeId, title: &str) -> bool {
+        let Ok(session) = &self.0.session else {
+            return false;
+        };
+        let set = session
+            .update(|work, now| work.set_title(node, title, now))
+            .is_ok();
+        self.0.written.set(self.0.written.get() || set);
+        set
+    }
+
     /// 作品の今の状態を読む。開けていなければ `None`。
     pub fn with_state<R>(&self, read: impl FnOnce(&State) -> R) -> Option<R> {
         let session = self.0.session.as_ref().ok()?;

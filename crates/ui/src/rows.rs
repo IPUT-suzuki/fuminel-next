@@ -48,6 +48,8 @@ pub struct Entry {
     pub fill: Option<f32>,
     /// 薄く出す（中身の無い話など）
     pub dim: bool,
+    /// 字数の右に置く部品（行の操作の「…」など）。押しを行に渡さないのは、部品の側で決める
+    pub trailing: Option<AnyElement>,
 }
 
 /// 行の高さの基準（大きさの倍率を掛ける前）。
@@ -88,9 +90,16 @@ impl Rows {
     }
 
     /// 押せない見出しの行。行と同じ高さで、字を下に寄せる。
-    pub fn heading(&self, label: SharedString, window: &Window, cx: &App) -> AnyElement {
+    pub fn heading(
+        &self,
+        label: SharedString,
+        trailing: Option<AnyElement>,
+        window: &Window,
+        cx: &App,
+    ) -> AnyElement {
         let skin = skin(Part::Row, cx);
         div()
+            .relative()
             .w_full()
             .h(Self::pitch(window, cx))
             .flex()
@@ -100,7 +109,24 @@ impl Rows {
             .text_size(kit::small_size(&skin))
             .text_color(skin.c.muted)
             .font_family(skin.kind.family())
-            .child(div().min_w_0().truncate().child(label))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .when(trailing.is_some(), |this| this.pr(px(40.)))
+                    .child(label),
+            )
+            .children(trailing.map(|trailing| {
+                // 字の高さに引きずられず、行の真ん中に置く
+                div()
+                    .absolute()
+                    .top_0()
+                    .bottom_0()
+                    .right(px(2.))
+                    .flex()
+                    .items_center()
+                    .child(trailing)
+            }))
             .into_any_element()
     }
 
@@ -180,6 +206,7 @@ impl Rows {
                     .child(entry.label),
             )
             .children(count)
+            .children(entry.trailing)
             .children(self.glide.as_ref().map(|glide| glide.slot(index)));
         let item = match kind {
             Kind::Machine => {

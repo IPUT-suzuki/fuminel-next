@@ -463,6 +463,7 @@ impl PartsPage {
                         count: count.map(SharedString::from),
                         indent,
                         fill,
+                        trailing: None,
                     },
                     window,
                     cx,

@@ -271,6 +271,7 @@ impl ShelfView {
         self.ops.rename = Some(Rename::open(
             name.to_owned(),
             before,
+            ui::UNTITLED,
             window,
             cx,
             |view: &mut Self, cx| view.finish_rename(cx),

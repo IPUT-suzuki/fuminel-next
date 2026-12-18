@@ -235,6 +235,83 @@ export const checkToc = async ({ check, checkSpeed, fast, server }) => {
       assert.deepEqual(screen.errors, [])
     }, options)
 
+    /** 行の「…」を押して、行の操作の窓が出るのを待つ。 */
+    const openRowMenu = async (screen, label) => {
+      let now = await screen.until((now) => rowOf(now, label)?.index !== undefined)
+      const at_ = rowOf(now, label).index
+      now = await screen.until((now) => now.spots?.[`row:${at_}:more`])
+      await at(screen).tap(now.spots[`row:${at_}:more`].x, now.spots[`row:${at_}:more`].y)
+      return screen.until((now) => now.rowMenu === label && now.spots['menu:rename'])
+    }
+    const tapSpot = async (screen, key) => {
+      const now = await screen.until((now) => now.spots?.[key])
+      await at(screen).tap(now.spots[key].x, now.spots[key].y)
+    }
+    const retitle = async (screen, text) => {
+      await screen.page.keyboard.press('Control+A') // 準備：前の題名を選ぶ
+      if (env.phone) await screen.commit(text)
+      else await screen.page.keyboard.type(text)
+    }
+
+    await check(`目次：${env.name}：行の「…」で題名を変えると、目次の名前が替わる`, async ({ context }) => {
+      const screen = await open(context)
+      await inWork(screen)
+      await seed(screen)
+      await show(screen)
+      // どの行にも「…」がある。章の見出しにも付く（章の外の見出しには付かない）
+      let now = await screen.until((now) => now.toc.length === LABELS.length)
+      for (const row of now.toc.filter((row) => row.kind !== 'outside')) {
+        assert.ok(now.spots[`row:${row.index}:more`], `「${row.label}」に「…」が無い`)
+      }
+      assert.ok(now.spots[`row:${rowOf(now, '序章').index}:more`].h >= (env.phone ? 28 : 30) - 0.5, '「…」が小さい')
+      // 「…」を押しても、場面は移らない
+      await openRowMenu(screen, '夕')
+      now = await screen.probe()
+      assert.equal(now.scene, '無題の話', '「…」で場面が移った')
+      await tapSpot(screen, 'menu:rename')
+      await screen.until((now) => now.rowRename && now.spots['rename:ok'])
+      await retitle(screen, '夕べの庭')
+      await tapSpot(screen, 'rename:ok')
+      now = await screen.until((now) => rowOf(now, '夕べの庭') && !now.rowRename && !now.rowMenu)
+      assert.equal(rowOf(now, '夕'), undefined, '前の名前が残っている')
+      assert.equal(now.toc.length, LABELS.length)
+      // 章の見出しも変えられる
+      await openRowMenu(screen, '序章')
+      await tapSpot(screen, 'menu:rename')
+      await screen.until((now) => now.rowRename && now.spots['rename:ok'])
+      await retitle(screen, '終わりの章')
+      await tapSpot(screen, 'rename:ok')
+      await screen.until((now) => rowOf(now, '終わりの章'))
+      // 閉じても変わらない（Esc。スマホは「閉じる」）
+      await openRowMenu(screen, '終わりの章')
+      await tapSpot(screen, 'menu:rename')
+      await screen.until((now) => now.rowRename && now.spots['rename:ok'])
+      await retitle(screen, '捨てる題名')
+      if (env.phone) await tapSpot(screen, 'rename-close')
+      else await screen.page.keyboard.press('Escape')
+      now = await screen.until((now) => !now.rowRename && !now.rowMenu)
+      assert.ok(rowOf(now, '終わりの章'), '閉じたのに題名が変わった')
+      assert.equal(rowOf(now, '捨てる題名'), undefined)
+      assert.deepEqual(screen.errors, [])
+    }, options)
+
+    if (!env.phone) {
+      await check(`目次：${env.name}：行の右クリックで、行の操作が出る`, async ({ context }) => {
+        const screen = await open(context)
+        await inWork(screen)
+        await seed(screen)
+        await show(screen)
+        const now = await screen.until((now) => rowOf(now, '朝の話')?.x !== undefined)
+        const row = rowOf(now, '朝の話')
+        await screen.page.mouse.click(row.x, row.y, { button: 'right' })
+        const menu = await screen.until((now) => now.rowMenu === '朝の話' && now.spots['menu:rename'])
+        assert.equal(menu.scene, '無題の話', '右クリックで場面が移った')
+        await screen.page.keyboard.press('Escape')
+        await screen.until((now) => !now.rowMenu)
+        assert.deepEqual(screen.errors, [])
+      }, options)
+    }
+
     await check(`目次：${env.name}：開き直すと、最後に書いた場面と位置から始まる`, async ({ context }) => {
       const screen = await open(context)
       await first(screen, 'ひとつめ')
