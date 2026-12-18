@@ -113,7 +113,7 @@ pub struct Screen {
     /// 「表示」のメニューの「ほかの設定」の場所（試験用）
     more_spot: Rc<Cell<Bounds<Pixels>>>,
     /// 「表示」のメニューの選択肢の場所（`view:<direction|size|theme>:<値>`）。試験の `viewSpots` が読む
-    view_spots: Rc<RefCell<HashMap<String, Rc<Cell<Bounds<Pixels>>>>>>,
+    view_spots: crate::shelf_ops::Spots,
     pub(crate) book: Book,
     fonts: Fonts,
     pub(crate) editor: Entity<EditorView>,
