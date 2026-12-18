@@ -8,6 +8,7 @@ import { checkFingerTools } from './finger-tools.mjs'
 import { inked as inkOf } from './picture.mjs'
 import { checkFling } from './fling.mjs'
 import { checkFonts } from './fonts.mjs'
+import { checkGraphics } from './graphics.mjs'
 import { checkLooks } from './looks.mjs'
 import { checkMisuse } from './misuse.mjs'
 import { checkPlaces } from './places.mjs'
@@ -3394,6 +3395,7 @@ await checkRecord({ check, server, PHONE, SAMPLE, asksKeyboard })
 await checkRandom({ check, server })
 await checkVersion({ check, server, SAMPLE })
 await checkRescue({ check, server })
+await checkGraphics({ check })
 await checkLooks({ check, server })
 await checkPlaces({ check, server })
 await checkShelf({ check, server })

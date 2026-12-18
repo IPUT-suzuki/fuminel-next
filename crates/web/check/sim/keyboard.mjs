@@ -40,7 +40,15 @@ for (const level of ['error', 'warn']) {
   console[level] = (...args) => { window.simLog.push(level + ': ' + args.map(String).join(' ')); original.apply(console, args) }
 }
 addEventListener('error', (event) => window.simLog.push('onerror: ' + event.message))
-addEventListener('unhandledrejection', (event) => window.simLog.push('rejection: ' + event.reason))`
+addEventListener('unhandledrejection', (event) => window.simLog.push('rejection: ' + event.reason))
+// このシミュレーターは、描画を失う（Mac 側の SimMetalHost が落ちる。#357）。失ったことは記録に残すだけにし、
+// アプリの「画面を描けません」の窓は出さない（本文が隠れる）。ここで確かめるのは入力だけ。main.js より先に受けるよう capture で付ける
+addEventListener('gpuigraphicslost', (event) => {
+  window.simGraphicsLost = event.detail?.phase ?? 'unknown'
+  window.simLog.push('graphics-lost: ' + window.simGraphicsLost)
+  event.preventDefault()
+  event.stopImmediatePropagation()
+}, true)`
 const server = createServer(async (request, response) => {
   const { pathname } = new URL(request.url, 'http://localhost')
   const name = pathname === '/' ? 'index.html' : pathname.slice(1)
@@ -197,11 +205,14 @@ try {
     mode: window.fuminel ? JSON.parse(window.fuminel.probe()).mode : null,
     readyState: document.readyState,
     log: (window.simLog ?? []).slice(-5),
+    lost: window.simGraphicsLost ?? null,
   })
   const ok = (r) => r.fuminel && r.loadingGone && r.textarea && r.canvas && r.text && r.mode === 'Writable'
   let last = null
   for (const end = Date.now() + 3 * 60 * 1000; Date.now() < end; await wait(100)) {
     last = await driver.execute(readiness)
+    // 起動の時点で失われた回は、3分待たずに落とす（#357）。画面を描けないので、入力も確かめられない
+    if (last.lost === 'init') throw new Error('シミュレーターの描画が起動の時点で失われた（#357、SimMetalHost）')
     if (ok(last)) break
   }
   if (!ok(last)) {
@@ -457,8 +468,17 @@ try {
   await driver.saveScreenshot(join(out, `failed-${label}.png`)).catch(() => {})
 } finally {
   await writeFile(join(out, `${label}.json`), JSON.stringify(rows, null, 2))
+  // 描画を失った所（init：起動の時点、open：窓を開いたあと一度も描く前、draw：描いたあと）。無ければ「なし」
+  const lost = await driver.execute(() => window.simGraphicsLost ?? null).catch(() => null)
+  console.log(`graphics-lost: ${lost ?? 'なし'}`)
+  // 描画を失っても、panic しないこと（#357）
+  const panics = await driver.execute(() => (window.simLog ?? []).filter((line) => /panicked/.test(line))).catch(() => [])
+  if (panics.length) {
+    failed = true
+    console.error(`panic した：${JSON.stringify(panics.slice(0, 3))}`)
+  }
   if (process.env.GITHUB_STEP_SUMMARY) {
-    const lines = [`### ${label}（${device.name}・iOS ${device.platformVersion}）`, '', `版：${Object.entries(versions).map(([key, value]) => `${key} ${value}`).join(' ／ ')}`, '', '| 手順 | 本文の末尾 | 入力先 | 画面のキーボード | 見えている高さ | 出来事 |', '|---|---|---|---|---|---|']
+    const lines = [`### ${label}（${device.name}・iOS ${device.platformVersion}）`, '', `版：${Object.entries(versions).map(([key, value]) => `${key} ${value}`).join(' ／ ')}`, '', `graphics-lost: ${lost ?? 'なし'}`, '', '| 手順 | 本文の末尾 | 入力先 | 画面のキーボード | 見えている高さ | 出来事 |', '|---|---|---|---|---|---|']
     for (const row of rows.filter((row) => row.step)) {
       const events = row.events.map((e) => `${e.type}:${e.key ?? e.pointer ?? e.target}`).join(' ')
       lines.push(`| ${row.step}${row.typed === undefined ? '' : row.typed ? '：入った' : '：入らない'} | ${JSON.stringify(row.text.slice(-12))} | ${row.active} | ${row.keyboard ? '出ている' : '出ていない'} | ${row.viewport}/${row.inner} | ${events} |`)
