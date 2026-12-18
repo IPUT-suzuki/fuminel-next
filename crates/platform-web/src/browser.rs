@@ -18,6 +18,12 @@ extern "C" {
     #[wasm_bindgen(catch, js_namespace = ["navigator", "storage"])]
     fn persist() -> Result<Promise, JsValue>;
 
+    #[wasm_bindgen(catch, js_namespace = ["navigator", "storage"])]
+    fn persisted() -> Result<Promise, JsValue>;
+
+    #[wasm_bindgen(catch, js_namespace = ["navigator", "storage"])]
+    fn estimate() -> Result<Promise, JsValue>;
+
     #[wasm_bindgen(catch, js_namespace = ["navigator", "locks"], js_name = request)]
     fn request_lock(name: &str, options: &JsValue, run: &Function) -> Result<Promise, JsValue>;
 
@@ -41,6 +47,27 @@ pub fn keep_data() {
             let _ = JsFuture::from(promise).await;
         });
     }
+}
+
+/// この端末の保存で、いま使っている量（バイト）。読めないブラウザでは `None`。
+pub async fn usage() -> Option<u64> {
+    let found = JsFuture::from(estimate().ok()?).await.ok()?;
+    let used = Reflect::get(&found, &"usage".into()).ok()?.as_f64()?;
+    (used >= 0.).then_some(used as u64)
+}
+
+/// ブラウザが、空きが足りなくても保存したものを消さないと約束しているか。読めないブラウザでは `None`。
+pub async fn is_kept() -> Option<bool> {
+    JsFuture::from(persisted().ok()?).await.ok()?.as_bool()
+}
+
+/// 消さないよう、利用者が自分で頼んだとき（「頼む」を押したとき）に呼ぶ。答えは「約束した」か「断った」。
+///
+/// Firefox は許可を求めるので、押した指の続きで `persist()` を呼ぶ。呼び出しは、この関数を呼んだ時点で済ませ、
+/// 返す先で答えを待つ。読めないブラウザでは `None`。
+pub fn ask_keep() -> impl std::future::Future<Output = Option<bool>> {
+    let promise = persist().ok();
+    async move { JsFuture::from(promise?).await.ok()?.as_bool() }
 }
 
 /// 戻らない時計の時刻。

@@ -778,17 +778,21 @@ export const checkSettings = async ({ check, server }) => {
       Screen.openShelf(context, url(), `${direction(env)};localStorage.setItem('fuminel-look', '${look}');${extra}`)
     /** 窓の中の項目を、見える所（窓の外へ出ない所）まで送る。パソコンはホイール、スマホは指。 */
     const bring = async (screen, key) => {
-      for (let step = 0; step < 14; step++) {
+      let seen
+      for (let step = 0; step < 16; step++) {
         const found = (await screen.probe()).settingsSpots?.[key]
-        if (found && found.y > 100 && found.y < (env.phone ? 600 : 500)) return found
-        if (env.phone) await drag(screen, 200, 560, 300)
+        seen = found
+        if (found && found.y > 140 && found.y < (env.phone ? 760 : 560)) return found
+        // 見える所より上にあれば戻し、下にあれば送る（見つからないときは下へ送る）
+        const up = found && found.y <= 140
+        if (env.phone) await drag(screen, 200, up ? 300 : 560, up ? 560 : 300)
         else {
           await screen.page.mouse.move(600, 380)
-          await screen.page.mouse.wheel(0, 160)
+          await screen.page.mouse.wheel(0, up ? -160 : 160)
           await screen.settle()
         }
       }
-      throw new Error(`${key} まで送れない：${Object.keys((await screen.probe()).settingsSpots ?? {})}`)
+      throw new Error(`${key} まで送れない：${JSON.stringify(seen)}`)
     }
     const pressAt = async (screen, key) => {
       await bring(screen, key)
@@ -816,9 +820,9 @@ export const checkSettings = async ({ check, server }) => {
         const before = await screen.probe()
         assert.equal(before.settingsSpots['settings:parts-reset'], undefined, '差し替えが無いのに「全部を全体と同じに戻す」が出ている')
         assert.deepEqual(before.partKinds, Array(13).fill('margin'))
-        await press(screen, `settings:part:${BOOK}`)
+        await pressAt(screen, `settings:part:${BOOK}`)
         await screen.until((now) => now.settingsSpots[`settings:part:${BOOK}:same`] && now.settingsSpots[`settings:part:${BOOK}:dot`])
-        await press(screen, `settings:part:${BOOK}:dot`)
+        await pressAt(screen, `settings:part:${BOOK}:dot`)
         const now = await screen.until((now) => now.tuning === 'book=dot')
         assert.equal(now.look, 'margin', '全体の見た目が替わった')
         assert.deepEqual(now.partKinds, [...Array(12).fill('margin'), 'dot'], '本の背だけが替わる')
@@ -830,7 +834,7 @@ export const checkSettings = async ({ check, server }) => {
         assert.equal((await screen.probe()).partKinds[BOOK], 'dot')
         // 戻す
         await toParts(screen)
-        await press(screen, 'settings:parts-reset')
+        await pressAt(screen, 'settings:parts-reset')
         const reset = await screen.until((now) => now.tuning === '' && !now.settingsSpots['settings:parts-reset'])
         assert.deepEqual(reset.partKinds, Array(13).fill('margin'))
         assert.deepEqual(screen.errors, [])
@@ -840,9 +844,9 @@ export const checkSettings = async ({ check, server }) => {
         const screen = await shelfOf(context)
         await shelfReady(screen)
         await toParts(screen)
-        await press(screen, `settings:part:${BOOK}`)
+        await pressAt(screen, `settings:part:${BOOK}`)
         await screen.until((now) => now.settingsSpots[`settings:part:${BOOK}:dot`])
-        await press(screen, `settings:part:${BOOK}:dot`)
+        await pressAt(screen, `settings:part:${BOOK}:dot`)
         await screen.until((now) => now.tuning === 'book=dot')
         await screen.page.reload()
         await screen.ready()
@@ -919,7 +923,7 @@ export const checkSettings = async ({ check, server }) => {
         await saveAs(screen, '夜の机')
         assert.match(await stored(screen), /夜の机/)
         // ほかの見た目と明るさにする
-        await press(screen, 'settings:look:margin')
+        await pressAt(screen, 'settings:look:margin')
         await screen.until((now) => now.look === 'margin')
         await pressAt(screen, 'settings:zoom:ふつう')
         await pressAt(screen, 'settings:theme:1')
@@ -1128,7 +1132,8 @@ export const checkSettings = async ({ check, server }) => {
       await fold(screen)
       const before = await screen.probe()
       assert.equal(before.focus, 'settings', '帯にたたんだ直後の焦点は窓にある')
-      for (const look of ['machine', 'morph', 'dot']) {
+      // スマホの帯は札を1列に並べて横に送るので、見えている2つを押す
+      for (const look of env.phone ? ['machine', 'morph'] : ['machine', 'morph', 'dot']) {
         await press(screen, `settings:look:${look}`)
         await screen.until((now) => now.look === look)
         await screen.settle()

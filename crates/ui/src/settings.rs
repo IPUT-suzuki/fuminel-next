@@ -47,11 +47,58 @@ pub fn categories(items: &[Setting]) -> Vec<&'static str> {
     found
 }
 
+/// 「部品ごとの見た目」の窓の見本。小さなカードの枠だけ。
+pub fn window_sample(cx: &App) -> Div {
+    let skin = skin(Part::Dialog, cx);
+    let card = div()
+        .w(px(110.))
+        .h(px(34.))
+        .bg(skin.c.lift)
+        .text_color(skin.c.text)
+        .text_size(kit::small_size(&skin))
+        .flex()
+        .items_center()
+        .justify_center()
+        .child("窓");
+    card_style(card, &skin)
+}
+
+/// 設定の窓の中の色。窓の中は、全体の見た目や行の差し替えの色を混ぜず、「窓」の見た目の色だけで描く。
+/// 色が混ざると、地と字が別の見た目の色になり、読めない組ができる。
+pub fn window_palette(cx: &App) -> &Palette {
+    skin(Part::Dialog, cx).c
+}
+
+/// 窓の中で、字が地の上に載る組（名前と字の色と地の色）。どれも比が4.5以上になる。試験が全部の見た目・色で見る。
+/// 選んだ分類（`tint`）の上に出る字は、分類の名前だけ。薄い字の「›」は、選んだ印の無いスマホの一覧にだけ出る。
+pub fn window_pairs(look: &crate::look::Look) -> Vec<(&'static str, gpui::Hsla, gpui::Hsla)> {
+    let c = look.skin(Part::Dialog).c;
+    vec![
+        ("text on lift", c.text, c.lift),
+        ("muted on lift", c.muted, c.lift),
+        ("text on base", c.text, c.base),
+        ("muted on base", c.muted, c.base),
+        ("text on background", c.text, c.background),
+        ("muted on background", c.muted, c.background),
+        ("text on tint", c.text, c.tint),
+        ("on_accent on accent", c.on_accent, c.accent),
+    ]
+}
+
 /// 「この端末の保存」の使っている量の字。1MB（1,000,000バイト）未満は「1MB未満」、1,000MB 未満は小数1桁の「12.3MB」、
 /// それ以上は小数1桁の「1.2GB」。丸めて 1,000.0MB になるときは「1.0GB」にする。
 pub fn used_text(bytes: u64) -> String {
-    let _ = bytes;
-    todo!("#470")
+    const MB: u64 = 1_000_000;
+    if bytes < MB {
+        return "1MB未満".to_owned();
+    }
+    // 小数1桁に丸めた十分の一MB。丸めて 1,000.0MB になるなら GB にする
+    let tenths = (bytes + MB / 20) / (MB / 10);
+    if tenths < 10_000 {
+        return format!("{}.{}MB", tenths / 10, tenths % 10);
+    }
+    let tenths = (bytes + 50 * MB) / (100 * MB);
+    format!("{}.{}GB", tenths / 10, tenths % 10)
 }
 
 /// 比べる前にそろえる。全角の英数字と記号を半角に、英字を小文字に、カタカナをひらがなにする。
@@ -172,7 +219,7 @@ pub fn category_row(
     cx: &App,
 ) -> Button {
     let skin = skin(Part::Row, cx);
-    let c = skin.c;
+    let c = window_palette(cx);
     let accent = c.accent;
     Button::new(id)
         .relative()
@@ -205,7 +252,7 @@ pub fn item_row(
     cx: &App,
 ) -> Div {
     let skin = skin(Part::Row, cx);
-    let c = skin.c;
+    let c = window_palette(cx);
     let text = div()
         .flex_1()
         .min_w_0()
@@ -274,6 +321,8 @@ pub fn look_tiles(
             Kind::Dot => shape.bg(own.key).border_2().border_color(own.text),
         };
         Button::new(SharedString::from(format!("look-tile-{}", kind.id())))
+            // 押しても焦点を移さない。見た目を替えたあとも、焦点は押す前の部品（探す欄など）に残り、続けてキーで操作できる（#346）
+            .focusable(false)
             .relative()
             .flex_col()
             .flex_none()
@@ -454,7 +503,7 @@ mod tests {
     }
 
     /// 設定の窓の字は、見た目・窓と行の差し替え・明るさ・色のどの組でも、使う地の上で読める（比が4.5以上）。
-    /// 窓の地は「窓」の見た目、行の字は「一覧の行」の見た目、左の列は全体の見た目の帯で描く。
+    /// 窓の中は「窓」の見た目の色だけで描くので、窓と一覧の行を別の見た目に差し替えた組も見る。
     #[test]
     fn the_window_text_is_readable_in_every_look_and_color() {
         use crate::{
@@ -473,21 +522,7 @@ mod tests {
                             };
                             tuning.parts[Part::Dialog.index()] = dialog;
                             tuning.parts[Part::Row.index()] = row;
-                            let look = apply(kind, &tuning, dark);
-                            let (window, rows) =
-                                (look.skin(Part::Dialog).c, look.skin(Part::Row).c);
-                            let main = &look.palette;
-                            let pairs = [
-                                ("窓の字と右の面", window.text, window.lift),
-                                ("行の字と右の面", rows.text, window.lift),
-                                ("行の薄い字と右の面", rows.muted, window.lift),
-                                ("全体の薄い字と右の面", main.muted, window.lift),
-                                ("窓の字と左の列", window.text, main.base),
-                                ("行の字と左の列", rows.text, main.base),
-                                ("行の薄い字と左の列", rows.muted, main.base),
-                                ("行の字と選んだ分類", rows.text, rows.tint),
-                            ];
-                            for (name, front, ground) in pairs {
+                            for (name, front, ground) in window_pairs(&apply(kind, &tuning, dark)) {
                                 let ratio = contrast(front, ground);
                                 if ratio < worst.0 {
                                     worst = (

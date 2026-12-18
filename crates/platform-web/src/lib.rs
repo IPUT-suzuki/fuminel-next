@@ -23,7 +23,7 @@ pub mod worker;
 mod works;
 
 #[cfg(target_family = "wasm")]
-pub use browser::keep_data;
+pub use browser::{ask_keep, is_kept, keep_data, usage};
 #[cfg(target_family = "wasm")]
 pub use session::{Closing, Session, ShelfSession};
 #[cfg(target_family = "wasm")]

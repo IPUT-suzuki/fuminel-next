@@ -59,7 +59,8 @@ pub use rows::{Entry, Rows, drop_mark, grabbed, plain_rows, rows};
 pub use saved::{Naming, SAVED_MAX, Saved, check_name, clean_name, decode_saved, encode_saved};
 pub use settings::{
     Group, Setting, categories, category_row, fold, item_row, look_tiles, search,
-    settings_backdrop, settings_card, settings_strip, used_text,
+    settings_backdrop, settings_card, settings_strip, used_text, window_pairs, window_palette,
+    window_sample,
 };
 pub use shelf::{
     Dims, Length, MANY, TITLE_LINES, TITLE_PITCH, Titling, UNTITLED, count_label, date_min, dims,

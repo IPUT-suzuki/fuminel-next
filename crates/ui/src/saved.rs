@@ -31,27 +31,62 @@ pub enum Naming {
 
 /// 端末に残す文字にする。
 pub fn encode_saved(items: &[Saved]) -> String {
-    let _ = items;
-    todo!("#470")
+    items
+        .iter()
+        .take(SAVED_MAX)
+        .map(|item| {
+            format!(
+                "{}\t{}\t{}",
+                item.kind.id(),
+                item.tuning.encode(),
+                clean_name(&item.name)
+            )
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
 }
 
 /// `encode_saved` の逆。読めない行（見た目の id が無い、区切りが足りない、名前が空）は飛ばし、`SAVED_MAX` 個より後ろは読まない。
 pub fn decode_saved(text: &str) -> Vec<Saved> {
-    let _ = text;
-    todo!("#470")
+    text.lines()
+        .filter_map(|line| {
+            let mut parts = line.splitn(3, '\t');
+            let (kind, tuning, name) = (parts.next()?, parts.next()?, parts.next()?);
+            let name = clean_name(name);
+            (!name.is_empty()).then_some(Saved {
+                name,
+                kind: Kind::from_id(kind)?,
+                tuning: Tuning::decode(tuning),
+            })
+        })
+        .take(SAVED_MAX)
+        .collect()
 }
 
 /// 名前をそろえる。タブ・改行・制御文字は空白にし、前後の空白を除く。
 pub fn clean_name(name: &str) -> String {
-    let _ = name;
-    todo!("#470")
+    name.chars()
+        .map(|char| if char.is_control() { ' ' } else { char })
+        .collect::<String>()
+        .trim()
+        .to_owned()
 }
 
 /// `name` を、残してある `items` のあとに足せるか。数の上限、空、同じ名前の順に見る。`except` は、名前を変えるときの、
 /// 変える相手の番号（自分の今の名前とは、同じでもよい）。
 pub fn check_name(items: &[Saved], name: &str, except: Option<usize>) -> Naming {
-    let _ = (items, name, except);
-    todo!("#470")
+    if except.is_none() && items.len() >= SAVED_MAX {
+        return Naming::Full;
+    }
+    let name = clean_name(name);
+    if name.is_empty() {
+        return Naming::Empty;
+    }
+    let taken = items
+        .iter()
+        .enumerate()
+        .any(|(at, item)| Some(at) != except && item.name == name);
+    if taken { Naming::Taken } else { Naming::Fine }
 }
 
 #[cfg(test)]

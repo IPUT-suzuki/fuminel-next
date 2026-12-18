@@ -13,6 +13,8 @@ const THEME: &str = "fuminel-theme";
 /// 見た目と調整。`www/main.js` と `www/boot.js` も、先に読む書体と読み込み中の色を決めるために読む
 pub const LOOK: &str = "fuminel-look";
 const TUNING: &str = "fuminel-tuning";
+/// 名前を付けて残した見た目の組み合わせ（`ui::Saved`）。1行に1つ
+const SAVED: &str = "fuminel-looks-saved";
 /// 本棚の形。まだ選んでいない端末には残さない
 const SHELF: &str = "fuminel-shelf";
 /// 本棚の表紙の大きさ
@@ -86,6 +88,21 @@ pub struct Settings {
     pub shelf_size: Density,
     /// 本棚の表紙に出す情報
     pub shelf_info: ShelfInfo,
+}
+
+/// 端末に残した見た目の組み合わせ。読めないブラウザでは空。
+pub fn load_saved() -> Vec<ui::Saved> {
+    storage()
+        .and_then(|storage| storage.get_item(SAVED).ok().flatten())
+        .map(|text| ui::decode_saved(&text))
+        .unwrap_or_default()
+}
+
+/// 見た目の組み合わせを端末に残す。
+pub fn store_saved(items: &[ui::Saved]) {
+    if let Some(storage) = storage() {
+        let _ = storage.set_item(SAVED, &ui::encode_saved(items));
+    }
 }
 
 /// 広い画面で、左の面を閉じておく選び方。値が無ければ開く。

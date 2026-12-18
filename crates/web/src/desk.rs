@@ -396,8 +396,13 @@ impl Desk {
 
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let in_work = matches!(self.place, Place::Work { .. });
+        let works = self
+            .library
+            .session()
+            .map(|session| session.read(|shelf| shelf.rows().len()));
         self.settings.update(cx, |settings, cx| {
             settings.set_in_work(in_work);
+            settings.set_works(works);
             settings.open(window, cx)
         });
     }
@@ -413,7 +418,7 @@ impl Desk {
         match event {
             SettingsEvent::Closed => {
                 if let Place::Work { screen, .. } = &self.place {
-                    screen.update(cx, |screen, cx| screen.focus_editor(window, cx));
+                    screen.update(cx, |screen, cx| screen.focus_after_settings(window, cx));
                 }
                 cx.notify();
             }
