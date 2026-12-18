@@ -32,7 +32,7 @@ export const THROUGH = [
   '文字・改行・削除・切り取り・貼り付け・元に戻す・やり直す',
   '打ち続けている間は「保存しています」のまま、止めると「保存済み」になる',
   '設定が、開き直しても残る',
-  '「書き始める」で書き、戻ると開いた本になる',
+  '「書き始める」で書き、戻ると最後に書いた本の1枚になる',
   '打つのをやめて0.5秒で保存し、閉じて開き直しても残る',
 ]
 
@@ -47,6 +47,7 @@ export const TESTS = [
   // ---- crates/web/check/ のファイル単位
   { file: `${WEB}shelf.mjs`, areas: ['本棚'] },
   { file: `${WEB}shelf-trash.mjs`, areas: ['本棚'] },
+  { file: `${WEB}shelf-display.mjs`, areas: ['本棚'] },
   { file: `${WEB}settings.mjs`, areas: ['設定'] },
   { file: `${WEB}export.mjs`, areas: ['本棚', '目次'] },
   { file: `${WEB}places.mjs`, name: /保存|読むだけ|タブ/, areas: ['本棚', '保存'] },
@@ -55,6 +56,7 @@ export const TESTS = [
   { file: `${WEB}looks.mjs`, areas: ['見た目'] },
   { file: `${WEB}record.mjs`, areas: ['記録'] },
   { file: `${WEB}rescue.mjs`, areas: ['保存'] },
+  { file: `${WEB}graphics.mjs`, areas: ['保存'] },
   { file: `${WEB}version.mjs`, areas: ['配信'] },
   { file: `${WEB}fling.mjs`, areas: ['送り'] },
   { file: `${WEB}finger-tools.mjs`, areas: ['入力'] },
@@ -95,7 +97,8 @@ export const TESTS = [
  * その試験ファイルの試験が入る領域（`TESTS` から数える）。どれにも合わないファイルは、全部の領域を回す。
  */
 export const SOURCES = [
-  { path: /^crates\/web\/check\/(export|finger-tools|fling|fonts|looks|misuse|places|record|rescue|settings|shelf|toc|version)\.mjs$/, areas: 'tests' },
+  // 画面の試験のファイルは、`TESTS` に載っていればその試験の領域。名前を1行に並べると、試験を足す PR どうしで毎回ぶつかる
+  { path: { test: (file) => file.startsWith(WEB) && !/\/(check|random)\.mjs$/.test(file) && TESTS.some((test) => test.file === file) }, areas: 'tests' },
   // 試験の道具・組み立て・でたらめな操作・check.mjs（領域が混ざる）は、決められない
   { path: /^crates\/web\/check\//, areas: null },
   { path: /^crates\/platform-web\/check\//, areas: ['保存'] },
@@ -104,7 +107,7 @@ export const SOURCES = [
   { path: /^crates\/fonts\//, areas: ['フォント', '組版', '配信'] },
   { path: /^assets\/fonts\//, areas: ['フォント', '組版'] },
   { path: /^deploy\//, areas: ['配信', 'フォント'] },
-  { path: /^crates\/web\/src\/(shelf_view|shelf_ops|address)\.rs$/, areas: ['本棚'] },
+  { path: /^crates\/web\/src\/(shelf_view|shelf_cover|shelf_ops|address)\.rs$/, areas: ['本棚'] },
   { path: /^crates\/web\/src\/(settings|settings_window)\.rs$/, areas: ['設定', '見た目'] },
   { path: /^crates\/web\/src\/export_window\.rs$/, areas: ['本棚', '目次'] },
   { path: /^crates\/web\/src\/looks\.rs$/, areas: ['見た目'] },
@@ -114,7 +117,7 @@ export const SOURCES = [
   { path: /^crates\/web\/www\/(record|times|viewport)\.js$/, areas: ['記録'] },
   { path: /^crates\/web\/www\/rescue\.js$/, areas: ['保存'] },
   { path: /^crates\/web\/www\/boot\.js$/, areas: ['配信'] },
-  { path: /^crates\/ui\/src\/(shelf|book)\.rs$/, areas: ['本棚', '見た目'] },
+  { path: /^crates\/ui\/src\/(shelf|book|cover|grid)\.rs$/, areas: ['本棚', '見た目'] },
   { path: /^crates\/ui\/src\/(look|swatch)\.rs$/, areas: ['見た目'] },
   // 上のどれにも合わない（tategaki・model・sync・app・crypto・ui の共通部分・web の共通部分・Cargo・workflow など）は全部
 ]

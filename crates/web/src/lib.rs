@@ -14,6 +14,8 @@ mod screen;
 mod settings;
 mod settings_window;
 mod sheet;
+mod shelf_cover;
+mod shelf_display;
 mod shelf_ops;
 mod shelf_view;
 mod side;
@@ -77,8 +79,11 @@ pub fn start(font: Vec<u8>, look_font: Vec<u8>, worker: String, ready: Function)
             OPENED.set(Some((app, desk.downgrade())));
             cx.new(|cx| ui::Root::new(desk, window, cx))
         });
+        // 開けなかった理由は、描く側が window の `gpuigraphicslost` で知らせる。ここでは記録だけ残す（#357）
         cx.spawn(async move |_| {
-            opening.await.expect("画面を開ける");
+            if let Err(error) = opening.await {
+                web_sys::console::error_1(&format!("画面を開けません：{error:#}").into());
+            }
         })
         .detach();
     });
@@ -103,7 +108,9 @@ pub fn start_parts(font: Vec<u8>, look_font: Vec<u8>, ready: Function) {
             cx.new(|cx| ui::Root::new(page, window, cx))
         });
         cx.spawn(async move |_| {
-            opening.await.expect("画面を開ける");
+            if let Err(error) = opening.await {
+                web_sys::console::error_1(&format!("画面を開けません：{error:#}").into());
+            }
         })
         .detach();
     });
@@ -152,6 +159,23 @@ pub fn text_length() -> usize {
 #[wasm_bindgen]
 pub fn has_unsaved() -> bool {
     with_desk(|desk, cx| desk.has_unsaved(cx)).unwrap_or(false)
+}
+
+/// 描けなくなったとき、開いている作品を、保存の間隔を待たずに保存へ回す（#357）。
+/// 本棚では何もしない。終わったかは `has_unsaved` で見る。
+#[wasm_bindgen]
+pub fn save_now() {
+    let Some((app, desk)) = OPENED.with_borrow(Clone::clone) else {
+        return;
+    };
+    let Some(desk) = desk.upgrade() else {
+        return;
+    };
+    app.update(|cx| {
+        if let Some(screen) = desk.read(cx).screen().cloned() {
+            screen.update(cx, |screen, cx| screen.save_now(cx));
+        }
+    });
 }
 
 /// 画面が使っている位置と高さ（`?viewport` の表示用）。「上端 高さ」の形で、全面を使っているときは空。
