@@ -122,6 +122,14 @@ fn others(body: &[Arc<model::Paragraph>]) -> HashSet<Version> {
     others.map(|variant| variant.version).collect()
 }
 
+/// 場面を離れるときに持ち出した、元に戻す控え（[`Editor::shelve`]）。
+#[derive(Debug)]
+pub struct Shelved {
+    history: History,
+    /// 持ち出したときの本文。戻すとき、同じ本文か確かめる
+    document: Document,
+}
+
 impl Editor {
     pub fn new(body: &[Arc<model::Paragraph>], typesetter: Typesetter) -> Self {
         let document = Document::new(&shown(body));
@@ -174,6 +182,26 @@ impl Editor {
         let at = at.filter(|at| self.document.paragraphs().iter().any(|p| p.id() == at.para));
         self.anchor = at.unwrap_or(start);
         self.head = self.anchor;
+    }
+
+    /// 場面を離れるとき、元に戻す控えと、そのときの本文を持ち出す。エディタの控えは空になる。
+    /// 別の本文を開いたあと、[`Self::resume`] で戻す。控えは保存しない。
+    pub fn shelve(&mut self) -> Shelved {
+        Shelved {
+            history: std::mem::take(&mut self.history),
+            document: self.document.clone(),
+        }
+    }
+
+    /// 持ち出した控えを戻す。開いている本文が、持ち出したときと同じときだけ戻して真を返す。
+    /// 離れている間にほかの端末や別の操作で変わっていたら、控えの位置がずれるので、捨てて偽を返す。
+    pub fn resume(&mut self, shelved: Shelved, body: &[Arc<model::Paragraph>]) -> bool {
+        let same =
+            shelved.document == Document::new(&shown(body)) && shelved.document == self.document;
+        if same {
+            self.history = shelved.history;
+        }
+        same
     }
 
     /// 今の位置。段落が1つも無ければ `None`。
