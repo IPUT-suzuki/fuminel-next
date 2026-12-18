@@ -1,4 +1,4 @@
-// 読み込み中の画面から、選んだ見た目と明るさにする。はじめての端末では、見た目は「余白」、明るさは OS に合わせる。
+// 読み込み中の画面から、選んだ見た目と明るさにする。はじめての端末では、見た目は「余白」、明るさは OS に合わせる（「明るい」「暗い」を選んだときだけ、その明るさ）。
 {
   let theme, look
   try {
@@ -8,7 +8,7 @@
     // 端末に残せないブラウザでは、毎回 OS に合わせる
   }
   document.documentElement.dataset.look = ['machine', 'morph', 'cursor', 'margin', 'dot'].includes(look) ? look : 'margin'
-  document.documentElement.dataset.theme = theme ?? (matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light')
+  document.documentElement.dataset.theme = theme === 'light' || theme === 'dark' ? theme : matchMedia('(prefers-color-scheme: dark)').matches ? 'dark' : 'light'
 }
 
 // index.html だけが、毎回確かめて読まれる。このファイルは ?v=<中身の SHA-256 の頭16文字> 付きで読まれ、2回目からは通信しない（#128）。

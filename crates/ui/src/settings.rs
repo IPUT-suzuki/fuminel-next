@@ -1,5 +1,7 @@
 //! 設定の窓の計算と部品。項目の表（分類・名前・説明・探す言葉）から、分類と検索の結果を出す。
 
+use std::rc::Rc;
+
 use gpui::{
     AnyElement, App, Div, FontWeight, InteractiveElement as _, ParentElement as _, SharedString,
     Styled, Window, div, prelude::FluentBuilder as _, px, relative,
@@ -10,7 +12,8 @@ use crate::{
     button::{ring, weight},
     dialog::card_style,
     kit::{self, height},
-    look::{Part, skin},
+    look::{Kind, Part, skin},
+    theme::Palette,
 };
 
 /// 項目の表の1行。
@@ -194,6 +197,96 @@ pub fn item_row(
         .when(!below, |this| this.items_center())
         .child(text)
         .child(div().flex_none().child(control))
+}
+
+/// 見た目の札。それぞれの見た目の地の色と、ボタンの形（色・角・影）を、今の明るさで描く。
+/// 押す前に、押した結果の形が分かるようにするため。`spot` は、試験が押す場所を測る見えない要素を返す。
+pub fn look_tiles(
+    selected: Kind,
+    on_pick: impl Fn(Kind, &mut Window, &mut App) + 'static,
+    spot: impl Fn(Kind) -> AnyElement,
+    window: &Window,
+    cx: &App,
+) -> Div {
+    let skin = skin(Part::Row, cx);
+    let c = skin.c;
+    let dark = c.dark;
+    let accent = c.accent;
+    let on_pick = Rc::new(on_pick);
+    let tiles = Kind::ALL.into_iter().map(|kind| {
+        let own = Palette::new(kind, dark, None);
+        let on_pick = on_pick.clone();
+        let chosen = kind == selected;
+        let shape = div().w(px(44.)).h(px(20.)).flex_none();
+        let shape = match kind {
+            Kind::Machine => shape
+                .bg(own.key)
+                .rounded(px(5.))
+                .border_1()
+                .border_color(own.line)
+                .shadow(vec![gpui::BoxShadow {
+                    color: own.panel,
+                    offset: gpui::point(px(0.), px(3.)),
+                    blur_radius: px(0.),
+                    spread_radius: px(0.),
+                    inset: false,
+                }]),
+            Kind::Morph => shape.bg(own.accent).rounded(px(10.)),
+            Kind::Cursor => shape
+                .bg(own.base)
+                .rounded(px(6.))
+                .border_2()
+                .border_color(own.accent),
+            Kind::Margin => shape.rounded(px(2.)).border_b_2().border_color(own.accent),
+            Kind::Dot => shape.bg(own.key).border_2().border_color(own.text),
+        };
+        Button::new(SharedString::from(format!("look-tile-{}", kind.id())))
+            .relative()
+            .flex_col()
+            .flex_none()
+            .w(px(112.))
+            .p(px(3.))
+            .gap(px(0.))
+            .cursor_pointer()
+            .rounded(px(10.))
+            .border_color(gpui::transparent_black())
+            .when(chosen, |this| this.border_color(c.text))
+            .border_3()
+            .on_click(move |_, window, cx| on_pick(kind, window, cx))
+            .child(
+                div()
+                    .w_full()
+                    .h(px(46.))
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .rounded_t(px(7.))
+                    .bg(own.background)
+                    .child(shape),
+            )
+            .child(
+                div()
+                    .w_full()
+                    .py(px(5.))
+                    .flex()
+                    .justify_center()
+                    .rounded_b(px(7.))
+                    .bg(c.lift)
+                    .text_color(c.text)
+                    .font_family(kind.family())
+                    .font_weight(FontWeight(kind.weight()))
+                    .text_size(px(13.))
+                    .child(kind.name()),
+            )
+            .child(spot(kind))
+    });
+    let _ = (window, accent);
+    div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .gap(px(8.))
+        .children(tiles)
 }
 
 #[cfg(test)]
