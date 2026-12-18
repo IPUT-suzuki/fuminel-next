@@ -491,7 +491,7 @@ impl Screen {
         }
     }
 
-    pub(crate) fn toast(&mut self, text: &'static str, cx: &mut Context<Self>) {
+    pub(crate) fn toast(&mut self, text: impl Into<SharedString>, cx: &mut Context<Self>) {
         let hide = cx.spawn(async move |screen, cx| {
             cx.background_executor().timer(TOAST).await;
             screen
