@@ -60,6 +60,7 @@ export const TESTS = [
   { file: `${WEB}misuse.mjs`, name: /新しい版/, areas: ['配信'] },
   { file: `${WEB}misuse.mjs`, name: /このタブで書く/, areas: ['保存'] },
   { file: `${WEB}misuse.mjs`, name: /読み込み中/, areas: ['本棚'] },
+  { file: `${WEB}misuse.mjs`, name: /開き直した直後は、カーソルが最後に書いた所/, areas: ['入力', '保存', '組版'] },
   { file: `${WEB}misuse.mjs`, name: /「表示」/, areas: ['見た目', '入力'] },
   { file: `${WEB}misuse.mjs`, areas: ['入力'] },
   { file: `${WEB}random.mjs`, areas: ['入力', '送り', '組版'] },

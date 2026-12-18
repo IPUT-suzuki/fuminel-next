@@ -624,3 +624,119 @@ fn the_first_scene_is_made_once_and_written_by_edits() {
     work.create_scene(ms(30)).unwrap();
     assert_eq!(work.scene(), Some(home), "後から作った場面に替わらない");
 }
+
+/// 保存したファイルだけを見て開き直した作品。
+fn reopened(desk: &Desk) -> Work<Fake> {
+    let mut work = Work::new(Fake::default(), 9, ms(0));
+    work.handle(opened(true, Some(&desk.file)), ms(0));
+    work
+}
+
+#[test]
+fn reopening_puts_the_cursor_at_the_end_of_the_scene_when_nothing_was_remembered() {
+    let mut desk = Desk::new();
+    desk.type_in("一二三", 10);
+    let second = desk
+        .work
+        .append_paragraph(desk.home, Content::default(), ms(11))
+        .unwrap();
+    desk.work
+        .replace(
+            desk.home,
+            Pos {
+                para: second,
+                byte: 0,
+            },
+            Pos {
+                para: second,
+                byte: 0,
+            },
+            "終わり",
+            ms(12),
+        )
+        .unwrap();
+    desk.work.save_now(ms(20));
+    desk.finish(20);
+    let work = reopened(&desk);
+    let at = work.resume(desk.home).unwrap();
+    assert_eq!(
+        at,
+        Pos {
+            para: second,
+            byte: "終わり".len()
+        }
+    );
+}
+
+#[test]
+fn reopening_puts_the_cursor_at_the_last_written_place() {
+    let mut desk = Desk::new();
+    desk.type_in("一二三四", 10);
+    let here = Pos {
+        para: desk.para,
+        byte: "一二".len(),
+    };
+    desk.work.remember(desk.home, here, ms(20)).unwrap();
+    desk.work.save_now(ms(30));
+    desk.finish(30);
+    assert_eq!(reopened(&desk).resume(desk.home), Some(here));
+}
+
+#[test]
+fn remembering_the_same_place_writes_nothing() {
+    let mut desk = Desk::new();
+    desk.type_in("一二三", 10);
+    let here = Pos {
+        para: desk.para,
+        byte: 3,
+    };
+    desk.work.remember(desk.home, here, ms(20)).unwrap();
+    desk.work.save_now(ms(30));
+    desk.finish(30);
+    desk.work.remember(desk.home, here, ms(40)).unwrap();
+    assert!(desk.work.is_saved(), "同じ所なら、保存するものが増えない");
+}
+
+#[test]
+fn reopening_falls_back_to_the_end_when_the_remembered_paragraph_is_gone() {
+    let mut desk = Desk::new();
+    desk.type_in("一二三", 10);
+    let gone = Pos {
+        para: ParaId(OpId {
+            device: 7,
+            seq: 99,
+            index: 0,
+        }),
+        byte: 3,
+    };
+    desk.work.remember(desk.home, gone, ms(20)).unwrap();
+    desk.work.save_now(ms(30));
+    desk.finish(30);
+    let end = Pos {
+        para: desk.para,
+        byte: "一二三".len(),
+    };
+    assert_eq!(reopened(&desk).resume(desk.home), Some(end));
+}
+
+#[test]
+fn a_remembered_byte_inside_a_character_or_past_the_end_is_pulled_back() {
+    let mut desk = Desk::new();
+    desk.type_in("一二", 10);
+    let at = |byte| Pos {
+        para: desk.para,
+        byte,
+    };
+    desk.work.remember(desk.home, at(4), ms(20)).unwrap();
+    assert_eq!(desk.work.resume(desk.home), Some(at(3)));
+    desk.work.remember(desk.home, at(100), ms(30)).unwrap();
+    assert_eq!(desk.work.resume(desk.home), Some(at(6)));
+}
+
+#[test]
+fn a_scene_without_paragraphs_has_no_place_to_resume() {
+    let mut work = Work::new(Fake::default(), 1, ms(0));
+    work.handle(opened(true, None), ms(0));
+    let home = work.create_scene(ms(0)).unwrap();
+    assert_eq!(work.resume(home), None);
+}

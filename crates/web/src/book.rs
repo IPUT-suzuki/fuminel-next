@@ -223,9 +223,25 @@ impl Book {
 }
 
 impl Inner {
+    /// 最後に書いた所を作品に残す。保存が済むたびに、前に残した所と違うときだけ書く（同じなら何も書かない）。
+    /// 間隔を空けると、書き終えた所が古いまま残ることがある（最後の保存が間隔の内に済むと、次の保存まで書かれない）。
+    fn remember(&self, session: &Session) {
+        let Some(spot) = self.last.get().filter(|_| self.written.get()) else {
+            return;
+        };
+        if session.read(|work| work.is_saved()) {
+            let _ = session.update(|work, now| work.remember(spot.home, spot.pos, now));
+        }
+    }
+
     /// 作品が変わったとき。本棚に、開いた時刻と、題名・字数を写す。写すかどうかは本棚が決める。
     fn note(&self) {
-        let (Ok(session), Some(shelf)) = (&self.session, self.library.session()) else {
+        let Ok(session) = &self.session else {
+            return;
+        };
+        let Some(shelf) = self.library.session() else {
+            // 本棚を開けていなくても、開き直したときの所は残す
+            self.remember(session);
             return;
         };
         let at = wall();
@@ -241,6 +257,8 @@ impl Inner {
         });
         // 保存が済んでいなければ、済んだときに写す
         self.leaving.set(force && !mirrored);
+        // 本棚への写しを先にする（作品に書くと、保存が済むまで写せない）
+        self.remember(session);
     }
 }
 
@@ -253,6 +271,11 @@ impl Manuscript for Book {
         self.0.written.set(true);
         self.0.last.set(Some(Spot { home, pos: end }));
         Some(end)
+    }
+
+    fn resume(&self) -> Option<Pos> {
+        let (session, home) = (self.0.session.as_ref().ok()?, self.0.home.get()?);
+        session.read(|work| work.resume(home))
     }
 
     fn read(&self, read: &mut dyn FnMut(&[Arc<model::Paragraph>])) {

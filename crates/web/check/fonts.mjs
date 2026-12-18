@@ -278,7 +278,7 @@ export const checkFonts = async ({ check, server, reopens, asks }) => {
     server.answer = parts(503)
     for (const { cut } of server.held) cut()
     await screen.page.keyboard.type('abc')
-    assert.equal(await screen.text(), `abc${RARE}`)
+    assert.equal(await screen.text(), `${RARE}abc`)
     await wait(1500) // 残す：何も起きないことを、時間をおいて見る間。通信が切れても、新しい版の案内を出さないこと
     assert.equal((await screen.probe()).notice, undefined)
     await screen.press('Backspace', 'Backspace', 'Backspace')
@@ -412,7 +412,7 @@ export const checkFonts = async ({ check, server, reopens, asks }) => {
     assert.match((await second.probe()).notice, renewal)
     await second.commit('続き')
     await reopens(second, () => pressRenew(second))
-    assert.equal(await second.text(), '続き鬱蒼')
+    assert.equal(await second.text(), '鬱蒼続き')
   }, { needs: ['clearCache'] })
 
   await check('新しい版：開くときに核が無ければ、読み込めなかったと出す', async ({ context }) => {

@@ -1030,7 +1030,7 @@ export const checkMisuse = async ({ check, server }) => {
       await screen.page.reload()
       await screen.ready()
       const mirror = () => screen.page.evaluate(() => document.querySelector('textarea').value)
-      // 開き直した直後は、カーソルが先頭にあり、前後の文が見える。何も押さずに見る
+      // 開き直した直後は、カーソルが最後に書いた所（ここでは貼った文の終わり）にある。何も押さずに見る
       await eventually(mirror, (value) => value === BODY, '開いた直後の入力欄に、本文が写っていない', 3000)
       assert.equal(await screen.text(), BODY)
       return screen
@@ -1041,7 +1041,7 @@ export const checkMisuse = async ({ check, server }) => {
       // 開いた直後に、変換の途中の文字を入れても、確定しても、本文のカーソルの所に入る
       await screen.compose('へんかん')
       await screen.commit('変換')
-      assert.equal(await screen.text(), `変換${BODY}`, '開いた直後の変換が、本文に入らない')
+      assert.equal(await screen.text(), `${BODY}変換`, '開いた直後の変換が、本文に入らない')
       await ordinary(screen, env)
     }, env.options)
 
@@ -1050,9 +1050,37 @@ export const checkMisuse = async ({ check, server }) => {
       const screen = await reopened(open)
       await screen.commit('変換')
       await screen.imeBackspace()
-      assert.equal(await screen.text(), `変${BODY}`, '開いた直後の消す操作が、本文に効かない')
+      assert.equal(await screen.text(), `${BODY}変`, '開いた直後の消す操作が、本文に効かない')
       await ordinary(screen, env)
     }, { ...env.options, needs: ['cdp'] })
+
+    // 開き直したときのカーソル（#323）。最後に書いた所に置き、そこを見せる。書き方と端末で、見える範囲が変わる
+    const ROWS = Array.from({ length: 300 }, (_, i) => `${i + 1}行目。`).join('\n')
+    await check(`開き直した直後は、カーソルが最後に書いた所（最初の画面に入らない奥）にあり、そこまで送られて見えている・${env.name}`, async ({ open }) => {
+      const screen = await open(init())
+      await screen.paste(ROWS)
+      // 場面の終わりでも先頭でもない、150段落目のはじめに最後に書く（1段落は1行なので、書く向きの「次の行」へ149回）
+      await screen.press('Control+Home', ...Array(149).fill(env.vertical ? 'ArrowLeft' : 'ArrowDown'))
+      await screen.commit('ここ')
+      const written = await screen.probe()
+      assert.ok(written.caretX !== undefined, '書いた所が見えていない（準備）')
+      // 書いた所を作品に残す保存まで済むのを待つ
+      await screen.saved()
+      await screen.quiet(1500)
+      await screen.saved()
+      const text = await screen.text()
+      assert.ok(text.includes('\nここ150行目。\n'), '150段落目に書けていない（準備）')
+      await screen.page.reload()
+      await screen.ready()
+      const now = await screen.until((now) => now.head !== undefined && now.caretX !== undefined)
+      assert.equal(await screen.text(), text)
+      assert.equal(now.head, written.head, '開き直したら、カーソルが最後に書いた所に無い')
+      assert.ok(now.position > 0, '最初の画面のまま（奥へ送られていない）')
+      const { height } = screen.page.viewportSize()
+      const inside = now.caretX > 0 && now.caretX < env.width && now.caretY > 0 && now.caretY < height
+      assert.ok(inside, `最後に書いた所が見えていない：(${now.caretX}, ${now.caretY})`)
+      await ordinary(screen, env)
+    }, env.options)
 
     await check(`変な操作：選んで、同じ文を入れても、増えも消えもしない。「元に戻す」で、1つずつ戻る・${env.name}`, async ({ open }) => {
       const screen = await open(init())
