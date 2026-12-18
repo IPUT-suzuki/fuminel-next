@@ -2,7 +2,8 @@
 
 use editor_view::Style;
 use gpui::App;
-use ui::{Kind, Tuning};
+use ui::{Kind, Theme, Tuning};
+use wasm_bindgen::{JsCast as _, closure::Closure};
 use web_sys::{HtmlElement, Storage};
 
 const DIRECTION: &str = "fuminel-direction";
@@ -15,6 +16,25 @@ const TUNING: &str = "fuminel-tuning";
 
 pub const SIZES: [(u8, &str); 3] = [(16, "小"), (18, "中"), (21, "大")];
 
+/// 明るさの選択肢。切り替えの値と名前。
+pub const THEMES: [(u8, &str); 3] = [(0, "明るい"), (1, "暗い"), (2, "端末に合わせる")];
+
+pub fn theme_value(theme: Theme) -> u8 {
+    match theme {
+        Theme::Light => 0,
+        Theme::Dark => 1,
+        Theme::System => 2,
+    }
+}
+
+pub fn theme_of(value: u8) -> Theme {
+    match value {
+        0 => Theme::Light,
+        1 => Theme::Dark,
+        _ => Theme::System,
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 pub struct Settings {
     /// スマホ（指で押す端末で、画面の短い辺が 600px より小さい）。ここだけで決める
@@ -22,7 +42,8 @@ pub struct Settings {
     /// 書き方。スマホでもパソコンでも端末に残し、値が無ければ縦書き
     pub vertical: bool,
     pub size: u8,
-    pub dark: bool,
+    /// 明るさの選び方。選ぶまでは OS に合わせる
+    pub theme: Theme,
     /// 見た目。値が無い、または壊れていれば、はじめの見た目
     pub look: Kind,
     /// 好みの調整。壊れた項目は、その項目だけ既定に戻る
@@ -35,9 +56,52 @@ fn storage() -> Option<Storage> {
 
 /// 読み込み中の画面と、止まったときの窓の色は、この印で決まる。
 fn page() -> Option<HtmlElement> {
-    use wasm_bindgen::JsCast as _;
     let root = web_sys::window()?.document()?.document_element()?;
     root.dyn_into().ok()
+}
+
+/// OS が今、暗い画面を望んでいるか。
+pub fn system_dark() -> bool {
+    web_sys::window()
+        .and_then(|window| {
+            window
+                .match_media("(prefers-color-scheme: dark)")
+                .ok()
+                .flatten()
+        })
+        .is_some_and(|query| query.matches())
+}
+
+/// OS の明暗の変化を聞く。手放すと聞くのをやめる。
+pub struct SystemWatch {
+    query: Option<web_sys::MediaQueryList>,
+    closure: Closure<dyn FnMut()>,
+}
+
+impl Drop for SystemWatch {
+    fn drop(&mut self) {
+        if let Some(query) = &self.query {
+            let _ = query.remove_event_listener_with_callback(
+                "change",
+                self.closure.as_ref().unchecked_ref(),
+            );
+        }
+    }
+}
+
+/// `prefers-color-scheme` が替わるたびに `run` を呼ぶ。
+pub fn watch_system(run: impl Fn() + 'static) -> SystemWatch {
+    let closure = Closure::<dyn FnMut()>::new(run);
+    let query = web_sys::window().and_then(|window| {
+        window
+            .match_media("(prefers-color-scheme: dark)")
+            .ok()
+            .flatten()
+    });
+    if let Some(query) = &query {
+        let _ = query.add_event_listener_with_callback("change", closure.as_ref().unchecked_ref());
+    }
+    SystemWatch { query, closure }
 }
 
 /// 指で押す端末で、窓ではなく画面の短い辺が 600px より小さければスマホ。横向きでも変わらない。
@@ -75,27 +139,33 @@ impl Settings {
             tuning: get(TUNING)
                 .map(|text| Tuning::decode(&text))
                 .unwrap_or_default(),
-            // はじめての端末では、OS の明暗に合わせて boot.js が決める
-            dark: page()
-                .and_then(|page| page.dataset().get("theme"))
-                .as_deref()
-                == Some("dark"),
+            theme: Theme::from_stored(get(THEME).as_deref()),
+        }
+    }
+
+    /// 画面が使う暗さ。「端末に合わせる」なら、OS の今の値。
+    pub fn dark(&self) -> bool {
+        self.theme.dark(system_dark())
+    }
+
+    /// 読み込み中の画面と止まったときの窓の色が読む印を、今の見た目と暗さにする。
+    fn show(&self) {
+        if let Some(page) = page() {
+            let shown = if self.dark() { "dark" } else { "light" };
+            let _ = page.dataset().set("theme", shown);
+            let _ = page.dataset().set("look", self.look.id());
         }
     }
 
     pub fn save(&self) {
-        let theme = if self.dark { "dark" } else { "light" };
+        self.show();
         let direction = if self.vertical {
             "vertical"
         } else {
             "horizontal"
         };
-        if let Some(page) = page() {
-            let _ = page.dataset().set("theme", theme);
-            let _ = page.dataset().set("look", self.look.id());
-        }
         if let Some(storage) = storage() {
-            let _ = storage.set_item(THEME, theme);
+            let _ = storage.set_item(THEME, self.theme.id());
             let _ = storage.set_item(DIRECTION, direction);
             let _ = storage.set_item(SIZE, &self.size.to_string());
             let _ = storage.set_item(LOOK, self.look.id());
@@ -120,6 +190,17 @@ pub fn get(cx: &App) -> Settings {
     *cx.global::<Settings>()
 }
 
+/// OS の明暗が替わったとき。「端末に合わせる」のときだけ、画面を替える。端末には何も書かない。
+pub fn follow_system(cx: &mut App) {
+    let settings = get(cx);
+    if settings.theme != Theme::System || ui::palette(cx).dark == settings.dark() {
+        return;
+    }
+    settings.show();
+    ui::set_look(settings.look, settings.tuning, settings.dark(), cx);
+    crate::looks::load_used(cx);
+}
+
 /// 設定を変える。変えるのは、窓も「表示」のメニューも、ここだけ。端末に残し、見た目・明るさ・調整が替わったら、
 /// 部品の見た目と、使う書体も替える。
 pub fn change(cx: &mut App, change: impl FnOnce(&mut Settings)) {
@@ -127,11 +208,11 @@ pub fn change(cx: &mut App, change: impl FnOnce(&mut Settings)) {
     change(&mut settings);
     settings.save();
     let now = ui::look(cx);
-    if ui::palette(cx).dark != settings.dark
+    if ui::palette(cx).dark != settings.dark()
         || now.kind != settings.look
         || now.tuning != settings.tuning
     {
-        ui::set_look(settings.look, settings.tuning, settings.dark, cx);
+        ui::set_look(settings.look, settings.tuning, settings.dark(), cx);
         crate::looks::load_used(cx);
     }
     cx.set_global(settings);

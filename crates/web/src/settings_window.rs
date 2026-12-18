@@ -19,23 +19,138 @@ use crate::{
     shelf_ops::measured,
 };
 
-/// 項目の表。1行足すと、分類と検索の両方に出る。部品は `control` が id で選ぶ。
-pub const ITEMS: [Setting; 2] = [
-    Setting {
-        id: "direction",
-        category: "書く画面",
-        name: "書き方",
-        about: "縦書きと横書き。どの作品も同じになります。",
-        words: &["たてがき", "よこがき", "向き"],
+/// 部品を名前のどこに置くか。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// パソコンは名前の右、スマホは下
+    Side,
+    /// いつも名前の下。幅いっぱい
+    Under,
+}
+
+/// 項目の表の1行。表の字（分類・名前・説明・探す言葉）と、部品を描く関数を1か所に持つ。
+#[derive(Clone, Copy)]
+pub struct Item {
+    pub setting: Setting,
+    place: Place,
+    /// 部品を描く
+    build: fn(&SettingsWindow, &Window, &App) -> AnyElement,
+    /// 部品の幅を等分して押す所（`settings:<id>:<値>`）にする、選択肢の値。札のように自分で場所を測るものは空
+    values: fn() -> Vec<String>,
+}
+
+/// 項目の表。1行足すと、分類と検索と部品の三つに出る。ほかを直さなくてよい。
+pub const ITEMS: &[Item] = &[
+    Item {
+        setting: Setting {
+            id: "direction",
+            category: "書く画面",
+            name: "書き方",
+            about: "縦書きと横書き。どの作品も同じになります。",
+            words: &["たてがき", "よこがき", "向き"],
+        },
+        place: Place::Side,
+        build: direction_control,
+        values: || vec!["1".into(), "0".into()],
     },
-    Setting {
-        id: "size",
-        category: "書く画面",
-        name: "文字の大きさ",
-        about: "",
-        words: &["字", "フォント", "サイズ"],
+    Item {
+        setting: Setting {
+            id: "size",
+            category: "書く画面",
+            name: "文字の大きさ",
+            about: "",
+            words: &["字", "フォント", "サイズ"],
+        },
+        place: Place::Side,
+        build: size_control,
+        values: || SIZES.iter().map(|(size, _)| size.to_string()).collect(),
+    },
+    Item {
+        setting: Setting {
+            id: "look",
+            category: "見た目",
+            name: "見た目の種類",
+            about: "",
+            words: &[
+                "テーマ",
+                "スタイル",
+                "機材",
+                "変形",
+                "動くカーソル",
+                "余白",
+                "ドット",
+            ],
+        },
+        place: Place::Under,
+        build: look_control,
+        values: Vec::new,
+    },
+    Item {
+        setting: Setting {
+            id: "theme",
+            category: "見た目",
+            name: "明るさ",
+            about: "「端末に合わせる」では、端末の明暗が替わるとその場で替わります。",
+            words: &["ダーク", "ライト", "暗い", "明るい", "夜"],
+        },
+        place: Place::Under,
+        build: theme_control,
+        values: || {
+            settings::THEMES
+                .iter()
+                .map(|(value, _)| value.to_string())
+                .collect()
+        },
     },
 ];
+
+fn direction_control(_: &SettingsWindow, window: &Window, cx: &App) -> AnyElement {
+    ui::segments(
+        "set-direction",
+        &[(1, "縦書き"), (0, "横書き")],
+        u8::from(settings::get(cx).vertical),
+        |value, _, cx| settings::change(cx, |settings| settings.vertical = value == 1),
+        window,
+        cx,
+    )
+    .into_any_element()
+}
+
+fn size_control(_: &SettingsWindow, window: &Window, cx: &App) -> AnyElement {
+    ui::segments(
+        "set-size",
+        &SIZES,
+        settings::get(cx).size,
+        |value, _, cx| settings::change(cx, |settings| settings.size = value),
+        window,
+        cx,
+    )
+    .into_any_element()
+}
+
+fn look_control(win: &SettingsWindow, window: &Window, cx: &App) -> AnyElement {
+    ui::look_tiles(
+        settings::get(cx).look,
+        |kind, _, cx| settings::change(cx, |settings| settings.look = kind),
+        |kind| win.spot(format!("settings:look:{}", kind.id())),
+        window,
+        cx,
+    )
+    .into_any_element()
+}
+
+fn theme_control(win: &SettingsWindow, window: &Window, cx: &App) -> AnyElement {
+    ui::segments_spotted(
+        "set-theme",
+        &settings::THEMES,
+        settings::theme_value(settings::get(cx).theme),
+        |value, _, cx| settings::change(cx, |settings| settings.theme = settings::theme_of(value)),
+        |index| Some(win.spot(format!("settings:theme:{}", settings::THEMES[index].0))),
+        window,
+        cx,
+    )
+    .into_any_element()
+}
 
 /// 「書く画面」の見本の文。
 const SAMPLE: &str = "今日は朝から静かに雨が降っていた。窓の外を見ながら、物語の続きを考える。";
@@ -166,7 +281,11 @@ impl SettingsWindow {
     }
 
     fn items(&self) -> Vec<Setting> {
-        ITEMS.iter().chain(&self.extra).copied().collect()
+        ITEMS
+            .iter()
+            .map(|item| item.setting)
+            .chain(self.extra.iter().copied())
+            .collect()
     }
 
     fn spot(&self, key: impl Into<String>) -> AnyElement {
@@ -189,57 +308,37 @@ impl SettingsWindow {
 
     // --- 項目の部品 ---
 
-    /// 項目の部品。第2は、名前の下に置くか。
+    /// 項目の部品。`below` は、名前の下に置くか。
     fn control(&self, item: &Setting, below: bool, window: &Window, cx: &App) -> AnyElement {
-        let settings = settings::get(cx);
-        let wrapped = |control: AnyElement| {
-            div()
-                .relative()
-                .when(below, |this| this.w_full())
-                .when(!below, |this| this.w(px(190.)))
-                .child(control)
-                .child(self.spot(format!("settings:{}", item.id)))
-                .into_any_element()
-        };
-        match item.id {
-            "direction" => wrapped(
-                ui::segments(
-                    "set-direction",
-                    &[(1, "縦書き"), (0, "横書き")],
-                    u8::from(settings.vertical),
-                    |value, _, cx| settings::change(cx, |settings| settings.vertical = value == 1),
-                    window,
-                    cx,
-                )
-                .into_any_element(),
-            ),
-            "size" => wrapped(
-                ui::segments(
-                    "set-size",
-                    &SIZES,
-                    settings.size,
-                    |value, _, cx| settings::change(cx, |settings| settings.size = value),
-                    window,
-                    cx,
-                )
-                .into_any_element(),
-            ),
+        let Some(row) = ITEMS.iter().find(|row| row.setting.id == item.id) else {
             // 試験のための仮の項目：効かないスイッチ
-            _ => {
-                let id: &'static str = item.id;
-                div()
-                    .relative()
-                    .child(ui::switch(id, false, window, cx))
-                    .child(self.spot(format!("settings:{}", item.id)))
-                    .into_any_element()
-            }
-        }
+            let id: &'static str = item.id;
+            return div()
+                .relative()
+                .child(ui::switch(id, false, window, cx))
+                .child(self.spot(format!("settings:{}", item.id)))
+                .into_any_element();
+        };
+        div()
+            .relative()
+            .when(below, |this| this.w_full())
+            .when(!below, |this| this.w(px(190.)))
+            .child((row.build)(self, window, cx))
+            .child(self.spot(format!("settings:{}", item.id)))
+            .into_any_element()
     }
 
     fn item_row(&self, item: &Setting, window: &Window, cx: &App) -> AnyElement {
-        let below = ui::is_narrow(window);
+        let place = ITEMS
+            .iter()
+            .find(|row| row.setting.id == item.id)
+            .map(|row| row.place);
+        let below = match place {
+            Some(Place::Under) => true,
+            Some(Place::Side) => ui::is_narrow(window),
+            None => false,
+        };
         let control = self.control(item, below, window, cx);
-        let below = below && matches!(item.id, "direction" | "size");
         ui::item_row(item.name, item.about, control, below, cx)
             .relative()
             .child(self.spot(format!("settings:item:{}", item.id)))
@@ -606,7 +705,7 @@ impl SettingsWindow {
 
     // --- 試験 ---
 
-    pub fn probe(&self, cx: &App, set: &dyn Fn(&str, JsValue)) {
+    pub fn probe(&self, _cx: &App, set: &dyn Fn(&str, JsValue)) {
         set("settingsOpen", self.open.into());
         let items = self.items();
         let categories = ui::categories(&items);
@@ -657,16 +756,11 @@ impl SettingsWindow {
                 }
             }
             // 選択肢ごとの場所は、部品の幅を等分して出す
-            let settings = settings::get(cx);
-            let choices: [(&str, Vec<String>); 2] = [
-                ("direction", vec!["1".into(), "0".into()]),
-                (
-                    "size",
-                    SIZES.iter().map(|(size, _)| size.to_string()).collect(),
-                ),
-            ];
-            let _ = settings;
+            let choices = ITEMS.iter().map(|row| (row.setting.id, (row.values)()));
             for (id, values) in choices {
+                if values.is_empty() {
+                    continue;
+                }
                 let cell = self.spots.borrow().get(&format!("settings:{id}")).cloned();
                 if let Some(at) = cell
                     .map(|cell| cell.get())

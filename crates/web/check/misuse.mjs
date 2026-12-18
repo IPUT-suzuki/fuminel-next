@@ -164,18 +164,21 @@ export const toolSpot = (now, env, index) => {
   return [now.toolsX + 4 + left + width(LABELS[index]) / 2, now.toolsY + 4 + height / 2]
 }
 
-/** 「表示」のメニューの項目。メニューは、帯の右端から同じ距離に出る。 */
+/**
+ * 「表示」のメニューの項目。メニューは、帯の右端から同じ距離に出る（幅 270px）。
+ * 場所は、画面が `probe` の `viewSpots` で教えるものと同じ（`view:<direction|size|theme>:<値>`）。
+ */
 const item = (env, name) => {
   const right = env.width
-  const [direction, size, theme] = env.phone ? [109, 191, 275] : [101, 174, 247]
+  const [direction, size, theme] = env.phone ? [105, 182, 259] : [98, 167, 236]
   const spots = {
-    縦書き: [right - 191, direction],
-    横書き: [right - 83, direction],
-    小: [right - 209, size],
-    中: [right - 136, size],
-    大: [right - 65, size],
-    明るい: [right - 191, theme],
-    暗い: [right - 83, theme],
+    縦書き: [right - 210, direction],
+    横書き: [right - 84, direction],
+    小: [right - 231, size],
+    中: [right - 147, size],
+    大: [right - 62, size],
+    明るい: [right - 241, theme],
+    暗い: [right - 176, theme],
   }
   return spots[name]
 }

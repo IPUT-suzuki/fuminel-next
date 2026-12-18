@@ -2,6 +2,7 @@
 
 use std::{
     cell::{Cell, RefCell},
+    collections::HashMap,
     rc::Rc,
     time::Duration,
 };
@@ -110,6 +111,8 @@ pub struct Screen {
     _settings: Subscription,
     /// 「表示」のメニューの「ほかの設定」の場所（試験用）
     more_spot: Rc<Cell<Bounds<Pixels>>>,
+    /// 「表示」のメニューの選択肢の場所（`view:<direction|size|theme>:<値>`）。試験の `viewSpots` が読む
+    view_spots: Rc<RefCell<HashMap<String, Rc<Cell<Bounds<Pixels>>>>>>,
     book: Book,
     fonts: Fonts,
     editor: Entity<EditorView>,
@@ -209,6 +212,7 @@ impl Screen {
         Self {
             _settings: observed,
             more_spot: Rc::default(),
+            view_spots: Rc::default(),
             book,
             fonts,
             editor,
@@ -894,8 +898,13 @@ impl Screen {
         let opened = screen.clone();
         let settings = settings::get(cx);
         let more_spot = self.more_spot.clone();
+        let view_spots = self.view_spots.clone();
         if !self.menu_open {
             more_spot.set(Bounds::default());
+            view_spots
+                .borrow()
+                .values()
+                .for_each(|at| at.set(Bounds::default()));
         }
         ui::Popover::new("view-menu")
             .anchor(gpui::Anchor::TopRight)
@@ -922,27 +931,41 @@ impl Screen {
                         });
                     }
                 };
-                let direction = ui::segments(
+                let spots = |id: &'static str, values: Vec<u8>| {
+                    let cells = view_spots.clone();
+                    move |index: usize| {
+                        let key = format!("view:{id}:{}", values[index]);
+                        let cell = cells.borrow_mut().entry(key).or_default().clone();
+                        Some(crate::shelf_ops::measured(cell))
+                    }
+                };
+                let direction = ui::segments_spotted(
                     "direction",
                     &[(1, "縦書き"), (0, "横書き")],
                     u8::from(settings.vertical),
                     choose(|settings, value| settings.vertical = value == 1),
+                    spots("direction", vec![1, 0]),
                     window,
                     cx,
                 );
-                let size = ui::segments(
+                let size = ui::segments_spotted(
                     "size",
                     &SIZES,
                     settings.size,
                     choose(|settings, value| settings.size = value),
+                    spots("size", SIZES.iter().map(|(size, _)| *size).collect()),
                     window,
                     cx,
                 );
-                let theme = ui::segments(
+                let theme = ui::segments_spotted(
                     "theme",
-                    &[(0, "明るい"), (1, "暗い")],
-                    u8::from(settings.dark),
-                    choose(|settings, value| settings.dark = value == 1),
+                    &settings::THEMES,
+                    settings::theme_value(settings.theme),
+                    choose(|settings, value| settings.theme = settings::theme_of(value)),
+                    spots(
+                        "theme",
+                        settings::THEMES.iter().map(|(value, _)| *value).collect(),
+                    ),
                     window,
                     cx,
                 );
@@ -953,7 +976,7 @@ impl Screen {
                         .child(choices)
                 };
                 ui::menu(cx)
-                    .w(px(248.))
+                    .w(px(270.))
                     .flex()
                     .flex_col()
                     .gap(px(12.))
@@ -1174,6 +1197,17 @@ impl Screen {
         set("count", (editor.character_count() as f64).into());
         set("vertical", editor.style().vertical.into());
         set("phone", settings::get(cx).phone.into());
+        let spots = js_sys::Object::new();
+        for (key, cell) in self.view_spots.borrow().iter() {
+            let at = cell.get();
+            if at.size.width > px(0.) {
+                let part = js_sys::Object::new();
+                let _ = js_sys::Reflect::set(&part, &"x".into(), &f32::from(at.center().x).into());
+                let _ = js_sys::Reflect::set(&part, &"y".into(), &f32::from(at.center().y).into());
+                let _ = js_sys::Reflect::set(&spots, &key.as_str().into(), &part);
+            }
+        }
+        set("viewSpots", spots.into());
         let more = self.more_spot.get();
         if more.size.width > px(0.) {
             set("viewMoreX", f32::from(more.center().x).into());
@@ -1184,7 +1218,8 @@ impl Screen {
             set("roomTop", f32::from(room.top).into());
             set("roomHeight", f32::from(room.height).into());
         }
-        set("dark", settings::get(cx).dark.into());
+        set("dark", ui::palette(cx).dark.into());
+        set("theme", settings::get(cx).theme.id().into());
         set("departing", self.departing.into());
         set("name", self.book.name().into());
         let button = self.shelf_button.get();

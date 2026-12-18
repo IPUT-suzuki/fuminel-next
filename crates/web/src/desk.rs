@@ -57,6 +57,7 @@ pub struct Desk {
     /// 左の帯の幅（試験用）
     rail_width: Rc<Cell<Pixels>>,
     _history: address::Listener,
+    _system: crate::settings::SystemWatch,
 }
 
 /// gpui の外から届く知らせを、画面を借りてから渡す。
@@ -87,12 +88,16 @@ impl Desk {
         crate::mark("screen");
         // 本棚から始めたときも、選んだ見た目で出す
         let settings = crate::settings::Settings::load();
-        ui::set_look(settings.look, settings.tuning, settings.dark, cx);
+        ui::set_look(settings.look, settings.tuning, settings.dark(), cx);
         cx.set_global(settings);
         crate::looks::load_used(cx);
         let changed = outside(window, cx, |desk: &mut Self, (), window, cx| {
             desk.on_shelf_changed(window, cx);
         });
+        let system = outside(window, cx, |_: &mut Self, (), _, cx| {
+            crate::settings::follow_system(cx);
+        });
+        let system = crate::settings::watch_system(move || system(()));
         let library = Library::new(worker, move || changed(()));
         let history = outside(window, cx, |desk: &mut Self, work, window, cx| {
             desk.go(work, false, window, cx);
@@ -124,6 +129,7 @@ impl Desk {
             rail_settings: Rc::default(),
             rail_width: Rc::default(),
             _history: history,
+            _system: system,
         };
         desk.show_when_ready(window, cx);
         desk
@@ -432,7 +438,8 @@ impl Desk {
         let now = crate::settings::get(cx);
         set("look", now.look.id().into());
         set("tuning", now.tuning.encode().into());
-        set("dark", now.dark.into());
+        set("dark", ui::palette(cx).dark.into());
+        set("theme", now.theme.id().into());
         self.settings.read(cx).probe(cx, set);
     }
 

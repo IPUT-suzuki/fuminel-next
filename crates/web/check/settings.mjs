@@ -170,6 +170,133 @@ export const checkSettings = async ({ check, server }) => {
       }, options)
     }
 
+    const LOOKS = ['machine', 'morph', 'cursor', 'margin', 'dot']
+    const toLooks = async (screen) => {
+      await openWindow(screen)
+      await press(screen, 'settings:cat:見た目')
+      await screen.until((now) => now.settingsSpots['settings:look:machine'])
+    }
+
+    if (!env.phone) {
+      await check(`設定：${kind}：見た目の札を押すと、窓と後ろの画面がその見た目になり、開き直しても残る`, async ({ context }) => {
+        const screen = await workOf(context)
+        await screen.until((now) => now.place === 'work')
+        await toLooks(screen)
+        await press(screen, 'settings:look:machine')
+        await screen.until((now) => now.look === 'machine')
+        assert.equal(await screen.page.evaluate(() => document.documentElement.dataset.look), 'machine')
+        await closeWindow(screen)
+        assert.equal((await screen.probe()).look, 'machine', '閉じても、後ろの画面はその見た目のまま')
+        assert.equal(await screen.page.evaluate(() => localStorage.getItem('fuminel-look')), 'machine', '端末に残っていない')
+        assert.deepEqual(screen.errors, [])
+      }, options)
+
+      await check(`設定：${kind}：見た目の札を続けて10回押すと、最後に押したものになり、止まったあとは替わらない`, async ({ context }) => {
+        const screen = await workOf(context)
+        await screen.until((now) => now.place === 'work')
+        await toLooks(screen)
+        const order = [0, 1, 2, 3, 4, 3, 1, 0, 4, 1]
+        const now = await screen.probe()
+        const taps = order.map((index) => spot(now, `settings:look:${LOOKS[index]}`))
+        for (const tap of taps) {
+          await at(screen).tap(tap.x, tap.y)
+          await wait(60) // 残す：連打の間隔が、この試験の入力
+        }
+        const last = LOOKS[order.at(-1)]
+        await screen.until((now) => now.look === last)
+        await screen.settle()
+        // 止まったあとに、遅れて別の見た目へ替わらないこと
+        assert.equal((await screen.probe()).look, last)
+        assert.deepEqual(screen.errors, [])
+      }, options)
+    } else {
+      await check(`設定：${kind}：見た目の札を押すと窓がその見た目になり、閉じると本棚もその見た目になっている`, async ({ context }) => {
+        const screen = await shelfOf(context)
+        await shelfReady(screen)
+        await toLooks(screen)
+        await press(screen, 'settings:look:dot')
+        await screen.until((now) => now.look === 'dot')
+        await closeWindow(screen)
+        const now = await screen.probe()
+        assert.equal(now.look, 'dot')
+        assert.equal(await screen.page.evaluate(() => document.documentElement.dataset.look), 'dot')
+        assert.deepEqual(screen.errors, [])
+      }, options)
+    }
+
+    if (!env.phone) {
+      const dark = { ...options, colorScheme: 'dark' }
+      await check(`設定：${kind}：明るさを「端末に合わせる」にすると、OS の明暗を替えたときにその場で替わる`, async ({ context }) => {
+        const screen = await workOf(context)
+        await screen.until((now) => now.place === 'work')
+        await toLooks(screen)
+        await press(screen, 'settings:theme:1')
+        await screen.until((now) => now.theme === 'dark' && now.dark === true)
+        await screen.page.emulateMedia({ colorScheme: 'light' })
+        await screen.settle()
+        assert.equal((await screen.probe()).dark, true, '「暗い」を選んだのに、OS に付いていった')
+        await press(screen, 'settings:theme:2')
+        await screen.until((now) => now.theme === 'system' && now.dark === false)
+        await screen.page.emulateMedia({ colorScheme: 'dark' })
+        await screen.until((now) => now.dark === true)
+        assert.equal(await screen.page.evaluate(() => document.documentElement.dataset.theme), 'dark')
+        await screen.page.emulateMedia({ colorScheme: 'light' })
+        await screen.until((now) => now.dark === false)
+        assert.deepEqual(screen.errors, [])
+      }, options)
+
+      await check(`設定：${kind}：「端末に合わせる」で開き直すと、読み込み中の画面も OS の色になり、「暗い」なら OS が明るくても暗い`, async ({ context }) => {
+        const screen = await workOf(context)
+        await screen.until((now) => now.place === 'work')
+        const reloaded = async (theme) => {
+          await screen.page.evaluate((theme) => localStorage.setItem('fuminel-theme', theme), theme)
+          await screen.page.reload()
+          return screen.page.evaluate(() => document.documentElement.dataset.theme)
+        }
+        assert.equal(await reloaded('system'), 'dark')
+        assert.equal(await reloaded('light'), 'light')
+        assert.equal(await reloaded('dark'), 'dark')
+        await screen.page.emulateMedia({ colorScheme: 'light' })
+        assert.equal(await reloaded('system'), 'light')
+        await screen.ready()
+        assert.equal((await screen.probe()).theme, 'system')
+      }, dark)
+
+      await check(`設定：${kind}：明るさを選ばずに文字の大きさを替えても、OS の明暗を替えると付いていく`, async ({ context }) => {
+        const screen = await workOf(context)
+        await screen.until((now) => now.place === 'work')
+        await openWindow(screen)
+        await press(screen, 'settings:size:21')
+        await screen.until((now) => now.size === 21)
+        assert.equal((await screen.probe()).theme, 'system')
+        await screen.page.emulateMedia({ colorScheme: 'dark' })
+        await screen.until((now) => now.dark === true)
+        assert.equal(await screen.page.evaluate(() => localStorage.getItem('fuminel-theme')), 'system')
+        assert.deepEqual(screen.errors, [])
+      }, options)
+    } else {
+      await check(`設定：${kind}：「表示」のメニューの明るさの3つが押せて、窓の明るさも同じになる`, async ({ context }) => {
+        const screen = await workOf(context)
+        await screen.until((now) => now.place === 'work')
+        await at(screen).tap(...env.view)
+        await screen.settle()
+        for (const [value, theme] of [[1, 'dark'], [2, 'system'], [0, 'light']]) {
+          const now = await screen.until((now) => now.viewSpots?.[`view:theme:${value}`])
+          const choice = now.viewSpots[`view:theme:${value}`]
+          await at(screen).tap(choice.x, choice.y)
+          await screen.until((now) => now.theme === theme)
+        }
+        const menu = await screen.until((now) => now.viewMoreX)
+        await at(screen).tap(menu.viewMoreX, menu.viewMoreY)
+        await screen.until((now) => now.settingsOpen)
+        await press(screen, 'settings:cat:見た目')
+        await screen.until((now) => now.settingsSpots['settings:theme:0'])
+        await press(screen, 'settings:theme:1')
+        await screen.until((now) => now.theme === 'dark' && now.dark === true)
+        assert.deepEqual(screen.errors, [])
+      }, options)
+    }
+
     await check(`設定：${kind}：${env.phone ? '窓を閉じたあとに打つと、前のカーソルの所に入る' : '字を選んだまま窓を開け閉めすると選んだ所が残り、打つと置き換わる'}`, async ({ context }) => {
       const screen = await workOf(context)
       await screen.until((now) => now.place === 'work')
@@ -240,7 +367,7 @@ export const checkSettings = async ({ check, server }) => {
         await screen.page.mouse.move(first.x, first.y)
         await screen.page.mouse.wheel(0, 2000)
       }
-      await screen.until((now) => now.settingsSpots['settings:cat:仮の分類 11']?.y < 640)
+      await screen.until((now) => now.settingsSpots['settings:cat:仮の分類 11']?.y < 700)
       await press(screen, 'settings:cat:仮の分類 11')
       await screen.until((now) => now.settingsCategory === '仮の分類 11' && now.settingsSpots['settings:item:fake59'])
       assert.deepEqual(screen.errors, [])
