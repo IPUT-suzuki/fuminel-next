@@ -117,3 +117,15 @@ pub fn seed_tree(tree: JsValue) -> bool {
 pub fn crash() {
     panic!("試験のために止める");
 }
+
+/// 設定の窓に、試験のための仮の項目を足す。名前は「仮の項目 n」、分類は「仮の分類 k」で、部品は効かないスイッチ。
+/// 窓の外には何も変えない。
+#[wasm_bindgen]
+pub fn seed_settings(items: usize, categories: usize) {
+    let Some(window) = with_desk(|desk, _| desk.settings_window()) else {
+        return;
+    };
+    if let Some((app, _)) = crate::OPENED.with_borrow(Clone::clone) {
+        app.update(|cx| window.update(cx, |window, cx| window.seed(items, categories, cx)));
+    }
+}

@@ -1,6 +1,10 @@
 //! 書く画面。上の帯、知らせ、本文、窓を並べ、作品の状態の変化を映す。
 
-use std::{cell::RefCell, rc::Rc, time::Duration};
+use std::{
+    cell::{Cell, RefCell},
+    rc::Rc,
+    time::Duration,
+};
 
 use app::{Access, Carry, Problem, StorageError};
 use editor_view::{EditorEvent, EditorView, Mode};
@@ -19,7 +23,7 @@ use wasm_bindgen::JsValue;
 use crate::{
     book::{Book, Library},
     messages,
-    settings::{SIZES, Settings},
+    settings::{self, SIZES, Settings},
     side::{Side, Toc},
 };
 
@@ -58,6 +62,8 @@ enum Rescue {
 pub enum ScreenEvent {
     /// 利用者が「本棚へ」を押した
     ToShelf,
+    /// 「表示」の「ほかの設定」が押された
+    OpenSettings,
     /// 閉じる流れ（[`Screen::leave`]）が済んだ。書いたものは、全部端末に残っている
     Left,
     /// 閉じる流れをやめて、作品に残る。保存できなかったときなど
@@ -101,6 +107,10 @@ struct TitleField {
 }
 
 pub struct Screen {
+    /// 設定が替わったら、本文の組み方を合わせる
+    _settings: Subscription,
+    /// 「表示」のメニューの「ほかの設定」の場所（試験用）
+    more_spot: Rc<Cell<Bounds<Pixels>>>,
     pub(crate) book: Book,
     fonts: Fonts,
     pub(crate) editor: Entity<EditorView>,
@@ -111,7 +121,6 @@ pub struct Screen {
     pub(crate) toc: Toc,
     /// 面を閉じた直後に、連打の続きの押しを本文に届けない（#319）
     pub(crate) carry: Carry,
-    settings: Settings,
     /// 作品を開けるか、開けないと分かったら1度だけ呼ぶ
     ready: Option<Function>,
     opened: bool,
@@ -176,8 +185,7 @@ impl Screen {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
-        let settings = Settings::load();
-        ui::set_look(settings.look, settings.tuning, settings.dark, cx);
+        let settings = settings::get(cx);
         // 題名用・数字用の書体は、画面が出たあとに読む
         crate::looks::load_used(cx);
         let changed = Self::from_outside(window, cx, |screen, (), window, cx| {
@@ -200,7 +208,13 @@ impl Screen {
         editor.update(cx, |editor, cx| editor.focus(window, cx));
         // 保存の機能が無いブラウザでは、開く前に分かる
         cx.on_next_frame(window, Self::on_work_changed);
+        let observed = cx.observe_global_in::<Settings>(window, |screen, window, cx| {
+            screen.sync_layout(window, cx);
+            cx.notify();
+        });
         Self {
+            _settings: observed,
+            more_spot: Rc::default(),
             book,
             fonts,
             editor,
@@ -208,7 +222,6 @@ impl Screen {
             side_auto: true,
             toc: Toc::new(),
             carry: Carry::new(),
-            settings,
             ready,
             opened: false,
             menu_open: false,
@@ -478,34 +491,20 @@ impl Screen {
     fn change_settings(
         &mut self,
         change: impl FnOnce(&mut Settings),
-        window: &mut Window,
+        _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        change(&mut self.settings);
-        self.settings.save();
-        let now = ui::look(cx);
-        if ui::palette(cx).dark != self.settings.dark
-            || now.kind != self.settings.look
-            || now.tuning != self.settings.tuning
-        {
-            ui::set_look(
-                self.settings.look,
-                self.settings.tuning,
-                self.settings.dark,
-                cx,
-            );
-            crate::looks::load_used(cx);
-        }
-        self.sync_layout(window, cx);
-        cx.notify();
+        // 本文と見た目への反映は、`observe_global_in` が受ける
+        settings::change(cx, change);
     }
 
     /// 向きと、キーボードに隠れた高さを、本文の部品に伝える。画面が横長になったときも、ここで替わる。
     fn sync_layout(&self, window: &Window, cx: &mut Context<Self>) {
         let whole = window.viewport_size();
-        let style = self.settings.style(whole.width > whole.height);
+        let settings = settings::get(cx);
+        let style = settings.style(whole.width > whole.height);
         // スマホで縦書きのときだけ、キーボードに隠れたぶんを、左の引きと右の拡大に分ける
-        let split = self.settings.phone && self.settings.vertical;
+        let split = settings.phone && settings.vertical;
         let hidden = self.room.map(|room| room.hidden).filter(|_| split);
         self.editor.update(cx, |editor, cx| {
             editor.set_style(style, cx);
@@ -911,7 +910,11 @@ impl Screen {
             .child("表示");
         let screen = cx.weak_entity();
         let opened = screen.clone();
-        let settings = self.settings;
+        let settings = settings::get(cx);
+        let more_spot = self.more_spot.clone();
+        if !self.menu_open {
+            more_spot.set(Bounds::default());
+        }
         ui::Popover::new("view-menu")
             .anchor(gpui::Anchor::TopRight)
             .offset(px(4.))
@@ -975,6 +978,19 @@ impl Screen {
                     .child(group("書き方", direction.into_any_element()))
                     .child(group("文字の大きさ", size.into_any_element()))
                     .child(group("明るさ", theme.into_any_element()))
+                    .child({
+                        let screen = screen.clone();
+                        ui::button("view-more", window, cx)
+                            .on_click(move |_, _, cx| {
+                                let _ = screen.update(cx, |screen, cx| {
+                                    screen.menu_open = false;
+                                    cx.emit(ScreenEvent::OpenSettings);
+                                    cx.notify();
+                                });
+                            })
+                            .child(crate::shelf_ops::measured(more_spot.clone()))
+                            .child("ほかの設定 ›")
+                    })
             })
     }
 
@@ -1176,13 +1192,18 @@ impl Screen {
         set("titleH", f64::from(height).into());
         set("count", (editor.character_count() as f64).into());
         set("vertical", editor.style().vertical.into());
-        set("phone", self.settings.phone.into());
-        set("size", self.settings.size.into());
+        set("phone", settings::get(cx).phone.into());
+        let more = self.more_spot.get();
+        if more.size.width > px(0.) {
+            set("viewMoreX", f32::from(more.center().x).into());
+            set("viewMoreY", f32::from(more.center().y).into());
+        }
+        set("size", settings::get(cx).size.into());
         if let Some(room) = self.room {
             set("roomTop", f32::from(room.top).into());
             set("roomHeight", f32::from(room.height).into());
         }
-        set("dark", self.settings.dark.into());
+        set("dark", settings::get(cx).dark.into());
         set("departing", self.departing.into());
         set("name", self.book.name().into());
         self.probe_side(set);

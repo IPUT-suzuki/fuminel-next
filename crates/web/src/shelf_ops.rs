@@ -54,7 +54,7 @@ pub struct Ops {
 }
 
 /// 描いた場所を `cell` に書く、見えない要素。
-fn measured(cell: Rc<Cell<Bounds<Pixels>>>) -> AnyElement {
+pub(crate) fn measured(cell: Rc<Cell<Bounds<Pixels>>>) -> AnyElement {
     gpui::canvas(move |at, _, _| cell.set(at), |_, (), _, _| {})
         .absolute()
         .top_0()
