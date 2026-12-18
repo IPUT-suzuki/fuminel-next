@@ -6,6 +6,7 @@ mod book;
 mod check;
 mod desk;
 mod export_window;
+mod grab;
 mod import_window;
 mod looks;
 mod messages;

@@ -417,7 +417,7 @@ export const checkToc = async ({ check, checkSpeed, fast, server }) => {
       assert.deepEqual(screen.errors, [])
     }, options)
 
-    await check(`目次：${env.name}：「別の章へ」で選んだ章の最後に動く`, async ({ context }) => {
+    await check(`目次：${env.name}：「別の章へ」は、行き先が1つなら窓を挟まずすぐ動く`, async ({ context }) => {
       const screen = await open(context)
       await inWork(screen)
       await seed(screen)
@@ -425,11 +425,26 @@ export const checkToc = async ({ check, checkSpeed, fast, server }) => {
       await screen.until((now) => now.toc.length === LABELS.length)
       await openRowMenu(screen, '章の外の話')
       await tapSpot(screen, 'menu:to-chapter')
-      await screen.until((now) => now.rowTargets && now.spots['target:0'])
-      await tapSpot(screen, 'target:0')
-      const now = await screen.until((now) => !now.rowTargets && !now.rowMenu && labelsOf(now).length === 6)
+      const now = await screen.until((now) => !now.rowTargets && !now.rowMenu && labelsOf(now).length === 6 && now.toast)
       assert.deepEqual(labelsOf(now), ['無題の話', '序章', '朝の話', '場面 1', '夕', '章の外の話'])
       assert.equal(now.toast, '「章の外の話」を「序章」へ動かしました。')
+      assert.deepEqual(screen.errors, [])
+    }, options)
+
+    await check(`目次：${env.name}：「別の章へ」は、行き先が2つ以上なら窓で選ぶ`, async ({ context }) => {
+      const screen = await open(context)
+      await inWork(screen)
+      await seed(screen, SPLIT)
+      await show(screen)
+      await screen.until((now) => now.toc.length === SPLIT_LABELS.length)
+      await openRowMenu(screen, '昼の話')
+      await tapSpot(screen, 'menu:to-chapter')
+      const asking = await screen.until((now) => now.rowTargets && now.spots['target:0'] && now.spots['target:1'])
+      assert.equal(asking.spots['target:2'], undefined, '行き先が3つ出ている')
+      assert.deepEqual(labelsOf(asking), SPLIT_LABELS, '窓を出しただけで並びが替わった')
+      await tapSpot(screen, 'target:0')
+      const now = await screen.until((now) => !now.rowTargets && !now.rowMenu && labelsOf(now).join() !== SPLIT_LABELS.join())
+      assert.ok(now.toast, '動かした知らせが出ていない')
       assert.deepEqual(screen.errors, [])
     }, options)
 
@@ -687,20 +702,26 @@ export const checkToc = async ({ check, checkSpeed, fast, server }) => {
       const screen = await open(context)
       await inWork(screen)
       await seed(screen, thousand())
-      await show(screen)
+      const opened = await show(screen)
+      // 最初から見えていた行の、いちばん下
+      const seen = Math.max(...opened.toc.map((row) => row.index))
       const held = await grab(screen, '場面0-0-0')
       const list = (await screen.until((now) => now.spots?.['toc:list'])).spots['toc:list']
       const bottom = list.y + list.h / 2
       const x = list.x - 40
       await held.move(x, bottom - 6)
       // 端に着いている間、目次が自動で送られ、見えていなかった行が出る
-      const far = await screen.until((now) => now.drag?.label === '場面0-0-0' && now.toc.some((row) => row.index >= 40))
+      const far = await screen.until((now) => now.drag?.label === '場面0-0-0' && now.toc.some((row) => row.index > seen + 12))
       assert.equal(far.scene, '無題の話')
-      // 見える場面の間に動かして置く
-      const pair = far.toc
-        .map((row, i) => [row, far.toc[i + 1]])
-        .find(([a, b]) => b && a.kind === 'scene' && b.kind === 'scene' && b.index === a.index + 1 && a.label.slice(0, -1) === b.label.slice(0, -1) && a.index >= 40)
-      assert.ok(pair, `置く先の隣り合う場面が見えない ${JSON.stringify(far.toc.map((row) => row.label))}`)
+      // 端から離すと送りが止まる。止まってから、見える場面の間に動かして置く
+      await held.move(x, list.y)
+      await screen.quiet(300)
+      const still = await screen.probe()
+      assert.ok(still.toc.some((row) => row.index > seen + 12), '端から離したら、見えていた所が消えた')
+      const pair = still.toc
+        .map((row, i) => [row, still.toc[i + 1]])
+        .find(([a, b]) => b && a.kind === 'scene' && b.kind === 'scene' && b.index === a.index + 1 && a.label.slice(0, -1) === b.label.slice(0, -1) && a.index > seen)
+      assert.ok(pair, `置く先の隣り合う場面が見えない ${JSON.stringify(still.toc.map((row) => row.label))}`)
       const [upper, lower] = pair
       await held.move(x, (upper.y + lower.y) / 2)
       await screen.until((now) => now.drag?.line === lower.index)
@@ -709,7 +730,7 @@ export const checkToc = async ({ check, checkSpeed, fast, server }) => {
       const order = dropped.toc.map((row) => row.label)
       const at0 = order.indexOf('場面0-0-0')
       assert.deepEqual(order.slice(at0 - 1, at0 + 2), [upper.label, '場面0-0-0', lower.label], '見えていなかった所に置けていない')
-      assert.equal(dropped.tocLines, far.tocLines, '行の数が替わった')
+      assert.equal(dropped.tocLines, still.tocLines, '行の数が替わった')
       assert.deepEqual(screen.errors, [])
     }, options)
 
@@ -736,12 +757,14 @@ export const checkToc = async ({ check, checkSpeed, fast, server }) => {
       await first(screen, 'ひとつめ')
       await seed(screen, SPLIT)
       await pick(screen, '朝2')
-      await screen.until((now) => now.barName === '朝2')
-      await at(screen).tap(...env.title)
+      const bar = await screen.until((now) => now.barName === '朝2' && now.titleW > 0)
+      // 目次の面が開いていると帯の名前は右へ寄るので、決まった座標ではなく、描いた位置を押す
+      await at(screen).tap(bar.titleX + 20, bar.titleY + bar.titleH / 2)
       const editing = await screen.until((now) => now.titleField !== undefined && now.titleField !== null)
       assert.equal(editing.titleField, '朝2', '欄に、今の場面の名前が入っていない')
       await retitle(screen, '朝の二')
-      await at(screen).tap(...BLANK)
+      // 欄の外を押して確かめる。目次を開いたパソコンでは、BLANK が「＋章」に当たるので、本文の側の空きを押す
+      await at(screen).tap(...(env.phone ? BLANK : [700, 560]))
       await screen.until((now) => now.titleField === null || now.titleField === undefined)
       const now = await show(screen)
       assert.ok(rowOf(now, '朝の二'), '目次の行の名前が替わっていない')
@@ -756,7 +779,8 @@ export const checkToc = async ({ check, checkSpeed, fast, server }) => {
       await first(screen, 'ひとつめ')
       await seed(screen, SPLIT)
       await pick(screen, '朝2')
-      await at(screen).tap(...env.title)
+      const bar = await screen.until((now) => now.barName === '朝2' && now.titleW > 0)
+      await at(screen).tap(bar.titleX + 20, bar.titleY + bar.titleH / 2)
       await screen.until((now) => now.titleField === '朝2')
       await retitle(screen, '朝の二')
       // 欄を開いたまま、目次の行を押す。スマホは、上の帯の「目次」から面を開く

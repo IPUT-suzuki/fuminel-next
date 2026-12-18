@@ -339,6 +339,40 @@ export class Screen {
     return env.touch(this, type, points, options)
   }
 
+  /** パソコンはマウス、スマホは指で、`spot`（`x`・`y`）を軽く押す。 */
+  #press(spot, phone) {
+    return phone
+      ? Promise.all([this.touch('touchStart', [[spot.x, spot.y]]), this.touch('touchEnd')])
+      : this.page.mouse.click(spot.x, spot.y)
+  }
+
+  /**
+   * 目次の上の「…」から「題名を変える」の窓を開き、欄の字を全部選ぶ（作品の題名は、帯でなく目次から直す。#468）。
+   * 目次が閉じていれば開く。スマホでは、目次が全面に開いたままになる（`closeSide` で閉じる）。
+   */
+  async openWorkTitle(phone = false) {
+    let now = await this.until((now) => now.place === 'work')
+    // 窓が開いたままなら、欄の字を選び直すだけ
+    if (now.workRename) return this.press('Control+a')
+    if (now.side !== 'toc') {
+      now = await this.until((now) => (phone ? now.spots?.['bar:toc'] : now.railTocX !== undefined))
+      await this.#press(phone ? now.spots['bar:toc'] : { x: now.railTocX, y: now.railTocY }, phone)
+    }
+    now = await this.until((now) => now.side === 'toc' && now.spots?.['side:more'])
+    await this.#press(now.spots['side:more'], phone)
+    now = await this.until((now) => now.workMenu && now.spots?.['menu:work-rename'])
+    await this.#press(now.spots['menu:work-rename'], phone)
+    await this.until((now) => now.workRename && now.spots?.['rename:ok'])
+    await this.press('Control+a')
+  }
+
+  /** 目次の面を閉じる。パソコンは左の帯の「目次」をもう一度、スマホは面の「閉じる」。 */
+  async closeSide(phone = false) {
+    const now = await this.until((now) => now.side === 'toc' && (phone ? now.spots?.['side:close'] : now.railTocX !== undefined))
+    await this.#press(phone ? now.spots['side:close'] : { x: now.railTocX, y: now.railTocY }, phone)
+    await this.until((now) => now.side !== 'toc')
+  }
+
   /**
    * ソフトキーボードの消す操作。キーはどれか分からない印（`Unidentified`・229）で届き、消すのはブラウザが入力欄にする。
    * 入力欄の中身を見て決めるので、写しが空だと、何も消えない。ブラウザの変換の仕組み（CDP）が使える環境だけ。

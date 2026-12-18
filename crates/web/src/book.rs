@@ -316,6 +316,12 @@ impl Book {
         session.read(|work| work.view().map(read))
     }
 
+    /// 節の題名。節が無ければ `None`。
+    pub fn node_title(&self, node: NodeId) -> Option<String> {
+        self.with_state(|state| state.nodes.get(&node).map(|found| found.title.clone()))
+            .flatten()
+    }
+
     pub fn title(&self) -> String {
         let title = |session: &Session| {
             session.read(|work| work.view().map(|view| view.work.title.clone()))

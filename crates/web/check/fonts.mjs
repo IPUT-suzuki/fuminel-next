@@ -2,7 +2,7 @@
 import assert from 'node:assert/strict'
 import { setTimeout as wait } from 'node:timers/promises'
 import { slack } from '../../../scripts/browser/suite.mjs'
-import { channel, eventually, faulty, launch, TITLE_AT, tell, trackTimers } from './browser.mjs'
+import { channel, eventually, faulty, launch, tell, trackTimers } from './browser.mjs'
 import { difference as differenceOf } from './picture.mjs'
 
 /** 核に無い字（第2水準・人名用・異体字）を、7個の部品から使う。 */
@@ -80,10 +80,9 @@ const forget = async (screen) => {
   await screen.cdp.send('Network.clearBrowserCache')
 }
 
+/** 目次の「題名を変える」の窓で、題名を打つ（確定は呼び出し側が Enter で行う）。 */
 const setTitle = async (screen, title) => {
-  await screen.page.mouse.click(...TITLE_AT)
-  await screen.settle()
-  await screen.press('Control+a')
+  await screen.openWorkTitle()
   await screen.commit(title)
 }
 
@@ -324,7 +323,10 @@ export const checkFonts = async ({ check, server, reopens, asks }) => {
 
     deploy(server, html)
     await setTitle(screen, '灯台守の鱻')
-    assert.notEqual((await screen.probe()).title, '灯台守の鱻')
+    // 題名の窓は画面に覆いかぶさるので、確かめて閉じてから「開き直す」を押す
+    await screen.press('Enter')
+    await screen.until((now) => !now.workRename)
+    assert.equal((await screen.probe()).title, '灯台守の鱻')
     await reopens(screen, () => pressRenew(screen))
     assert.equal(await isNew(screen), true)
     assert.equal(await screen.text(), '前の文。鬱蒼たる竈')
