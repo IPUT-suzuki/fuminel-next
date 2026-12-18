@@ -92,6 +92,10 @@ pub(crate) struct Key {
     pub(crate) kind: ui::Kind,
     /// 本棚の形
     pub(crate) form: ShelfForm,
+    /// 表紙の大きさ
+    pub(crate) size: ui::Density,
+    /// 表紙に出す情報
+    pub(crate) info: ui::ShelfInfo,
     /// 題名用の書体が届いたか（届くと題名を組み直す）
     titled: bool,
 }
@@ -108,7 +112,7 @@ pub struct ShelfView {
     sort: Sort,
     menu_open: bool,
     scroll: UniformListScrollHandle,
-    plan: Option<Rc<Plan>>,
+    pub(crate) plan: Option<Rc<Plan>>,
     /// 前に `fonts.prepare` を頼んだときの作品
     prepared: Vec<Row>,
     /// 本ごとの、描いた場所（試験用）。表紙の格子の、最後に書いた本の1枚は `lead:<名前>`
@@ -126,6 +130,8 @@ pub struct ShelfView {
     clear_bounds: Rc<Cell<Bounds<Pixels>>>,
     /// 作品の操作・作品のゴミ箱の窓と知らせ（#342）
     pub(crate) ops: Ops,
+    /// 設定が変わったら描き直す（「表示」の窓で選んだ大きさ・形・出す情報を、すぐ本棚に出す）
+    pub(crate) _settings: Option<Subscription>,
 }
 
 impl ShelfView {
@@ -150,6 +156,7 @@ impl ShelfView {
             sort_items: Default::default(),
             clear_bounds: Rc::default(),
             ops: Ops::default(),
+            _settings: None,
         }
     }
 
@@ -237,6 +244,8 @@ impl ShelfView {
             narrow,
             kind,
             form: settings::get(cx).shelf_form(),
+            size: settings::get(cx).shelf_size,
+            info: settings::get(cx).shelf_info,
             titled: kind
                 .title_family()
                 .is_some_and(|_| ui::is_loaded(kind, ui::Role::Title)),
@@ -416,6 +425,7 @@ impl ShelfView {
             set("clearY", f32::from(clear.center().y).into());
         }
         self.probe_ops(set);
+        self.probe_display(set);
         set("sort", self.sort.name().into());
         set("query", self.query.as_str().into());
         let none = plan.is_some_and(|plan| plan.shown.is_empty() && !plan.key.rows.is_empty());
@@ -434,7 +444,7 @@ fn build(key: Key, width: f32) -> Plan {
     let mut shown = filter(&key.rows, &key.query);
     sort(&mut shown, key.sort);
     let open = key.query.is_empty() && key.sort == Sort::Recent && !shown.is_empty();
-    let grid = ui::grid(width, key.narrow);
+    let grid = ui::grid(width, key.narrow, key.size);
     if key.form == ShelfForm::Cover {
         // 表紙の格子：段ごとに、列の数だけ
         let lines = (0..grid.rows(shown.len()))
@@ -606,6 +616,8 @@ impl ShelfView {
             .child(self.ops.spot("import-open"))
             .child("読み込む");
         let tools = (many && !narrow).then(|| self.render_tools(window, cx));
+        let display =
+            (usable && has_works && !narrow).then(|| self.render_display_button(window, cx));
         // スマホの上の帯では、ゴミ箱と設定は印だけにする
         let trash = narrow.then(|| {
             ui::button("trash-open", window, cx)
@@ -652,6 +664,7 @@ impl ShelfView {
                     .child("本棚"),
             )
             .children(tools)
+            .children(display)
             .children(trash)
             .children(settings)
             .when(usable && has_works, |this| this.child(import).child(new))
@@ -900,14 +913,19 @@ impl Render for ShelfView {
             ui::notice(messages::NEW_VERSION, cx).child(button)
         });
         let bar = self.render_bar(many, usable, has_works, window, cx);
-        let narrow_tools = (many && narrow).then(|| {
+        let narrow_tools = (narrow && usable && has_works).then(|| {
+            let tools = many.then(|| self.render_tools(window, cx));
+            let display = self.render_display_button(window, cx);
             div()
                 .flex_none()
                 .flex()
+                .items_center()
+                .gap(px(8.))
                 .pt(px(2.))
                 .px(px(14.))
                 .pb(px(8.))
-                .child(self.render_tools(window, cx))
+                .children(tools)
+                .child(display)
         });
         let ground = match kind {
             ui::Kind::Machine | ui::Kind::Dot => colors.base,
@@ -949,7 +967,8 @@ impl Render for ShelfView {
                 .into_any_element()
         };
         let focus = self.keep_focus(window, cx);
-        let overlays = self.render_ops(window, cx);
+        let mut overlays = self.render_ops(window, cx);
+        overlays.extend(self.render_display(window, cx));
         div()
             .relative()
             .size_full()

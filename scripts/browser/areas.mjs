@@ -47,6 +47,7 @@ export const TESTS = [
   // ---- crates/web/check/ のファイル単位
   { file: `${WEB}shelf.mjs`, areas: ['本棚'] },
   { file: `${WEB}shelf-trash.mjs`, areas: ['本棚'] },
+  { file: `${WEB}shelf-display.mjs`, areas: ['本棚'] },
   { file: `${WEB}settings.mjs`, areas: ['設定'] },
   { file: `${WEB}export.mjs`, areas: ['本棚', '目次'] },
   { file: `${WEB}import.mjs`, areas: ['本棚', '目次'] },
