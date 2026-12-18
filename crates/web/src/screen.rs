@@ -116,7 +116,7 @@ pub struct Screen {
     /// 「表示」のメニューの「ほかの設定」の場所（試験用）
     more_spot: Rc<Cell<Bounds<Pixels>>>,
     /// 「表示」のメニューの選択肢の場所（`view:<direction|size|theme>:<値>`）。試験の `viewSpots` が読む
-    view_spots: crate::shelf_ops::Spots,
+    view_spots: crate::sheet::Spots,
     pub(crate) book: Book,
     fonts: Fonts,
     pub(crate) editor: Entity<EditorView>,
@@ -969,7 +969,7 @@ impl Screen {
                     move |index: usize| {
                         let key = format!("view:{id}:{}", values[index]);
                         let cell = cells.borrow_mut().entry(key).or_default().clone();
-                        Some(crate::shelf_ops::measured(cell))
+                        Some(crate::sheet::measured(cell))
                     }
                 };
                 let direction = ui::segments_spotted(
