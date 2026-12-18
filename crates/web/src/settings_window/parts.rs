@@ -59,11 +59,24 @@ fn part_sample(
             cx,
         )
         .into_any_element(),
-        Part::Row => ui::item_row("一覧の行", "", div().into_any_element(), false, cx)
+        Part::Row => {
+            // 行の見た目の色で描く（窓の色ではなく）。差し替えると、地・字・線・薄い字が替わる
+            let c = ui::skin(Part::Row, cx).c;
+            ui::item_row_in(
+                "一覧の行",
+                "保存済み",
+                div().into_any_element(),
+                false,
+                c,
+                cx,
+            )
             .w(px(180.))
             .py(px(4.))
-            .border_b_0()
-            .into_any_element(),
+            .px(px(8.))
+            .bg(c.lift)
+            .text_color(c.text)
+            .into_any_element()
+        }
         Part::Field => ui::field(&win.sample, window, cx)
             .w(px(160.))
             .into_any_element(),
@@ -277,11 +290,17 @@ pub(super) fn probe_parts(cx: &App) -> JsValue {
         let own = tuning.parts[at].map_or(JsValue::NULL, |kind| kind.id().into());
         let _ = Reflect::set(&item, &"id".into(), &part.id().into());
         let _ = Reflect::set(&item, &"own".into(), &own);
-        let _ = Reflect::set(
-            &item,
-            &"sample".into(),
-            &ui::skin(part, cx).kind.id().into(),
-        );
+        let skin = ui::skin(part, cx);
+        let _ = Reflect::set(&item, &"sample".into(), &skin.kind.id().into());
+        // 見本の色。見た目の名前だけでなく、色が見本に届いているかを試験が見る
+        let hex = |color: gpui::Hsla| {
+            let gpui::Rgba { r, g, b, .. } = gpui::Rgba::from(color);
+            let byte = |v: f32| (v * 255.0).round() as u32;
+            format!("{:06x}", (byte(r) << 16) | (byte(g) << 8) | byte(b))
+        };
+        let _ = Reflect::set(&item, &"ground".into(), &hex(skin.c.lift).into());
+        let _ = Reflect::set(&item, &"ink".into(), &hex(skin.c.text).into());
+        let _ = Reflect::set(&item, &"line".into(), &hex(skin.c.line).into());
         list.push(&item);
     }
     list.into()

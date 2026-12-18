@@ -885,6 +885,27 @@ export const checkSettings = async ({ check, server }) => {
       }, options)
     }
 
+    if (!env.phone) {
+      await check(`設定：${kind}：部品ごとの見た目で「一覧の行」を替えると、見本の色が行の見た目になり、窓の色は替わらない`, async ({ context }) => {
+        const screen = await shelfOf(context)
+        await shelfReady(screen)
+        await toParts(screen)
+        const ROW = 3
+        const before = await screen.probe()
+        await pressAt(screen, `settings:part:${ROW}`)
+        await screen.until((now) => now.settingsSpots[`settings:part:${ROW}:machine`])
+        await pressAt(screen, `settings:part:${ROW}:machine`)
+        const now = await screen.until((now) => now.settingsParts[ROW].own === 'machine' && now)
+        const [was, is] = [before.settingsParts[ROW], now.settingsParts[ROW]]
+        assert.equal(is.sample, 'machine')
+        for (const key of ['ground', 'ink', 'line']) assert.notEqual(is[key], was[key], `行の見本の${key}が替わっていない（${is[key]}）`)
+        // 窓の見本（ほかの部品）は、行を替えても替わらない
+        assert.deepEqual(now.settingsParts[11], before.settingsParts[11], '窓の見本が替わった')
+        assert.deepEqual(now.settingsParts[0], before.settingsParts[0], 'ボタンの見本が替わった')
+        assert.deepEqual(screen.errors, [])
+      }, options)
+    }
+
     // 組み合わせ
     const toSaved = async (screen) => {
       await toCategoryOf(screen, '見た目')
@@ -939,6 +960,37 @@ export const checkSettings = async ({ check, server }) => {
         await screen.ready()
         await toSaved(screen)
         assert.deepEqual((await screen.probe()).settingsSaved, ['夜の机'])
+        assert.deepEqual(screen.errors, [])
+      }, options)
+
+      await check(`設定：${kind}：残した組み合わせの行に Tab で着き、Enter で呼べ、押しても焦点は窓に残る`, async ({ context }) => {
+        const screen = await shelfOf(context)
+        await shelfReady(screen)
+        await toCategoryOf(screen, '見た目')
+        await pressAt(screen, 'settings:look:dot')
+        await screen.until((now) => now.look === 'dot')
+        await saveAs(screen, '甲')
+        await pressAt(screen, 'settings:look:machine')
+        await screen.until((now) => now.look === 'machine')
+        // 探す欄から Tab で進み、残した行に着くまで（行の手前に、ほかの部品が30ほどある）
+        const reach = async () => {
+          for (let step = 0; step < 80; step++) {
+            await screen.press('Tab')
+            const now = await screen.probe()
+            if (now.settingsSavedFocus === 0) return now
+          }
+          throw new Error('Tab で残した行に着けない')
+        }
+        await screen.press('Shift+Tab', 'Tab') // 窓の先頭へ
+        await reach()
+        await screen.press('Enter')
+        const now = await screen.until((now) => now.look === 'dot' && now)
+        assert.equal(now.focus, 'settings', `Enter で呼んだあと、焦点が窓から別の所へ移った（${now.focus}）`)
+        assert.equal(now.settingsSavedFocus, 0, 'Enter で呼んだあと、焦点が行から離れた')
+        await pressAt(screen, 'settings:look:machine')
+        await screen.until((now) => now.look === 'machine')
+        await screen.press('Space')
+        await screen.until((now) => now.look === 'dot')
         assert.deepEqual(screen.errors, [])
       }, options)
 

@@ -46,16 +46,23 @@ pub fn encode_saved(items: &[Saved]) -> String {
         .join("\n")
 }
 
-/// `encode_saved` の逆。読めない行（見た目の id が無い、区切りが足りない、名前が空）は飛ばし、`SAVED_MAX` 個より後ろは読まない。
+/// `encode_saved` の逆。読めない行（見た目の id が無い、区切りが足りない、名前が空）と、前に同じ名前の行がある行は飛ばし、
+/// `SAVED_MAX` 個より後ろは読まない。名前が同じ行は、窓で付けられない（`Naming::Taken`）ため、壊れた保存の中にだけある。
 pub fn decode_saved(text: &str) -> Vec<Saved> {
+    let mut seen = std::collections::HashSet::new();
     text.lines()
         .filter_map(|line| {
             let mut parts = line.splitn(3, '\t');
             let (kind, tuning, name) = (parts.next()?, parts.next()?, parts.next()?);
             let name = clean_name(name);
-            (!name.is_empty()).then_some(Saved {
+            if name.is_empty() || seen.contains(&name) {
+                return None;
+            }
+            let kind = Kind::from_id(kind)?;
+            seen.insert(name.clone());
+            Some(Saved {
                 name,
-                kind: Kind::from_id(kind)?,
+                kind,
                 tuning: Tuning::decode(tuning),
             })
         })
@@ -131,6 +138,18 @@ mod tests {
         );
         let names: Vec<String> = decode_saved(&text).into_iter().map(|s| s.name).collect();
         assert_eq!(names, ["残る", "残る2"]);
+    }
+
+    #[test]
+    fn a_line_with_a_name_already_read_is_skipped() {
+        let text = "machine\t\t夜\nmorph\t\t夜\nmorph\t\t朝";
+        let read = decode_saved(text);
+        assert_eq!(
+            read.iter()
+                .map(|s| (s.name.as_str(), s.kind))
+                .collect::<Vec<_>>(),
+            [("夜", Kind::Machine), ("朝", Kind::Morph)]
+        );
     }
 
     #[test]

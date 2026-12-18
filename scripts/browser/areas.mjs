@@ -109,7 +109,7 @@ export const SOURCES = [
   { path: /^assets\/fonts\//, areas: ['フォント', '組版'] },
   { path: /^deploy\//, areas: ['配信', 'フォント'] },
   { path: /^crates\/web\/src\/(shelf_view|shelf_cover|shelf_ops|address)\.rs$/, areas: ['本棚'] },
-  { path: /^crates\/web\/src\/(settings|settings_window|typefaces)\.rs$/, areas: ['設定', '見た目'] },
+  { path: /^crates\/web\/src\/((settings|typefaces)\.rs|settings_window(\/[^/]+)?\.rs)$/, areas: ['設定', '見た目'] },
   { path: /^crates\/web\/src\/(export|import)_window\.rs$/, areas: ['本棚', '目次'] },
   { path: /^crates\/web\/src\/looks\.rs$/, areas: ['見た目'] },
   { path: /^crates\/ui\/src\/(settings|saved|brightness)\.rs$/, areas: ['設定', '見た目'] },

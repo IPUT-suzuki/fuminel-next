@@ -686,36 +686,41 @@ impl Render for Desk {
             }
         };
         let rail = wide.then(|| self.render_rail(window, cx));
-        // 試験用：窓を描くたびに数え、そのとき焦点のある部品の名前を控える
-        let mut holders = self.settings.read(cx).focus_holders(cx);
-        if let Place::Work { screen, .. } = &self.place {
-            holders.push(("editor", screen.read(cx).editor_focus(cx)));
+        // 試験用：設定の窓が開いている間だけ、描くたびに数え、そのとき焦点のある部品の名前を控える。
+        // 閉じている間は、毎コマの計測も、焦点の持ち主の一覧を作ることもしない
+        let measure = self.settings.read(cx).is_open().then(|| {
+            let mut holders = self.settings.read(cx).focus_holders(cx);
+            if let Place::Work { screen, .. } = &self.place {
+                holders.push(("editor", screen.read(cx).editor_focus(cx)));
+            }
+            canvas(
+                |_, _, _| (),
+                move |_, (), window, cx| {
+                    DRAWS.set(DRAWS.get().wrapping_add(1));
+                    let held = holders
+                        .iter()
+                        .find(|(_, handle)| handle.contains_focused(window, cx))
+                        .map(|(name, _)| *name);
+                    // どれでもない焦点は「other」、焦点が無ければ空
+                    let held = held.or_else(|| window.focused(cx).map(|_| "other"));
+                    if held.is_none() && HELD.get().is_some() {
+                        LOST.set(LOST.get().wrapping_add(1));
+                    }
+                    HELD.set(held);
+                },
+            )
+            .absolute()
+            .size_0()
+        });
+        if measure.is_none() {
+            HELD.set(None);
         }
         div()
             .relative()
             .size_full()
             .bg(colors.background)
             .flex()
-            .child(
-                canvas(
-                    |_, _, _| (),
-                    move |_, (), window, cx| {
-                        DRAWS.set(DRAWS.get().wrapping_add(1));
-                        let held = holders
-                            .iter()
-                            .find(|(_, handle)| handle.contains_focused(window, cx))
-                            .map(|(name, _)| *name);
-                        // どれでもない焦点は「other」、焦点が無ければ空
-                        let held = held.or_else(|| window.focused(cx).map(|_| "other"));
-                        if held.is_none() && HELD.get().is_some() {
-                            LOST.set(LOST.get().wrapping_add(1));
-                        }
-                        HELD.set(held);
-                    },
-                )
-                .absolute()
-                .size_0(),
-            )
+            .children(measure)
             .font_weight(FontWeight::NORMAL)
             // 場所を替える前から続く連打の押しは、新しい画面に届けない。本棚の行を連打して作品を開くと、残りの押しが
             // 本文の単語・段落を選び、次に打った字がそれを置き換えてしまう（#319）。根元の capture で止めると、

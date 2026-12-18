@@ -438,8 +438,10 @@ fn saved_control(win: &SettingsWindow, window: &Window, cx: &App) -> AnyElement 
         let same = item.kind == now.look && item.tuning == now.tuning;
         let (kind, tuning) = (item.kind, item.tuning);
         let dot = ui::apply(kind, &tuning, c.dark).palette.accent;
-        let (press, view) = (win.me.clone(), win.me.clone());
-        let more = sheet::more_button(
+        let view = win.me.clone();
+        // 描く前に `render` が、行の数だけ用意してある
+        let handle = win.saved_handles.borrow()[at].clone().tab_stop(true);
+        let more = sheet::more_button_in(
             SharedString::from(format!("settings-saved-more-{at}")),
             format!("settings:saved-more:{at}"),
             move |cx| {
@@ -452,9 +454,9 @@ fn saved_control(win: &SettingsWindow, window: &Window, cx: &App) -> AnyElement 
             &win.spots,
             narrow,
             c.muted,
+            c.hover,
             cx,
         );
-        let _ = press;
         div()
             .id(("settings-saved", at))
             .relative()
@@ -464,6 +466,10 @@ fn saved_control(win: &SettingsWindow, window: &Window, cx: &App) -> AnyElement 
             .items_center()
             .gap(px(8.))
             .cursor_pointer()
+            // Tab で着き、Enter・Space で呼べる。マウスで押したときは焦点を移さない（#346）
+            .track_focus(&handle)
+            .focus_visible(move |style| style.bg(c.tint))
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(move |_, _, cx| {
                 settings::change(cx, |settings| {
                     settings.look = kind;
@@ -784,6 +790,10 @@ pub struct SettingsWindow {
     deep_scroll: ScrollHandle,
     /// 探す欄に焦点があるまま描いた。変換を受ける仕組みは、焦点が着いた次の絵から効く
     search_focused: Cell<bool>,
+    /// 焦点が着いている、残した組み合わせの行の番号（試験が読む）
+    saved_focus: Cell<Option<usize>>,
+    /// 残した組み合わせの行ごとの焦点（Tab で着く）
+    saved_handles: RefCell<Vec<FocusHandle>>,
     /// 一段深い面「部品ごとの見た目」で、札を開いている部品の番号
     parts_open: Option<usize>,
     /// 部品の見本の「入力欄」。見本は押せない
@@ -852,6 +862,8 @@ impl SettingsWindow {
             license: false,
             deep_scroll: ScrollHandle::new(),
             search_focused: Cell::new(false),
+            saved_focus: Cell::new(None),
+            saved_handles: RefCell::new(Vec::new()),
             parts_open: None,
             sample,
             saved: Vec::new(),
@@ -1923,6 +1935,12 @@ impl SettingsWindow {
             "settingsSavedMark",
             mark.map_or(JsValue::NULL, |at| (at as f64).into()),
         );
+        set(
+            "settingsSavedFocus",
+            self.saved_focus
+                .get()
+                .map_or(JsValue::NULL, |at| (at as f64).into()),
+        );
         let full = self.saved.len() >= ui::SAVED_MAX;
         set("settingsSaveFull", full.into());
         set(
@@ -2074,9 +2092,19 @@ impl Render for SettingsWindow {
         // 窓が出ている間は、焦点を窓の中に置く（Esc を受けるため）
         let search = gpui::Focusable::focus_handle(self.input.read(cx), cx);
         self.search_focused.set(search.is_focused(window));
+        {
+            let mut handles = self.saved_handles.borrow_mut();
+            while handles.len() < self.saved.len() {
+                handles.push(cx.focus_handle());
+            }
+            self.saved_focus
+                .set(handles.iter().position(|handle| handle.is_focused(window)));
+        }
+        // 毎回の描画で下ろす。残すと、次に焦点が外れたときに窓へ戻せず、Esc で閉じられなくなる
+        let fresh_focus = self.fresh_focus.take();
         if std::mem::take(&mut self.focus_input) {
             window.focus(&search, cx);
-        } else if !self.focus.contains_focused(window, cx) && !self.fresh_focus.take() {
+        } else if !self.focus.contains_focused(window, cx) && !fresh_focus {
             window.focus(&self.focus, cx);
         }
         // もう出ていない所を、試験が押さないようにする

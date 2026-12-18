@@ -386,7 +386,30 @@ pub fn more_button(
     color: gpui::Hsla,
     cx: &App,
 ) -> AnyElement {
-    let colors = ui::palette(cx).clone();
+    more_button_in(
+        id,
+        key,
+        press,
+        spots,
+        narrow,
+        color,
+        ui::palette(cx).hover,
+        cx,
+    )
+}
+
+/// `more_button`。押したときの下地の色を指定する（窓の中は、窓の色に合わせる）。
+#[allow(clippy::too_many_arguments)]
+pub fn more_button_in(
+    id: SharedString,
+    key: String,
+    press: impl Fn(&mut App) + 'static,
+    spots: &Spots,
+    narrow: bool,
+    color: gpui::Hsla,
+    hover: gpui::Hsla,
+    cx: &App,
+) -> AnyElement {
     let square = ui::book_kind(cx) == ui::Kind::Dot;
     div()
         .id(id)
@@ -401,7 +424,7 @@ pub fn more_button(
         // 下の行・背に重ねるので、押しを渡さない
         .block_mouse_except_scroll()
         .cursor_pointer()
-        .hover(move |style| style.bg(colors.hover))
+        .hover(move |style| style.bg(hover))
         .on_click(move |_, _, cx| press(cx))
         .child(ui::more_dots(color, square))
         .child(spot(spots, key))

@@ -79,6 +79,8 @@ pub fn window_pairs(look: &crate::look::Look) -> Vec<(&'static str, gpui::Hsla, 
     let c = look.skin(Part::Dialog).c;
     vec![
         ("text on lift", c.text, c.lift),
+        // 見た目の札の名前と、選んだ札の枠（どちらも窓の地の上）
+        ("look tile label on lift", c.text, c.lift),
         ("muted on lift", c.muted, c.lift),
         ("text on base", c.text, c.base),
         ("muted on base", c.muted, c.base),
@@ -255,8 +257,19 @@ pub fn item_row(
     below: bool,
     cx: &App,
 ) -> Div {
+    item_row_in(name, about, control, below, window_palette(cx), cx)
+}
+
+/// 項目の行を、与えた色で描く。窓の中は `item_row`（窓の色）。部品の見本は、行の見た目の色で描く。
+pub fn item_row_in(
+    name: &'static str,
+    about: &'static str,
+    control: AnyElement,
+    below: bool,
+    c: &Palette,
+    cx: &App,
+) -> Div {
     let skin = skin(Part::Row, cx);
-    let c = window_palette(cx);
     let text = div()
         .flex_1()
         .min_w_0()
@@ -292,8 +305,8 @@ pub fn look_tiles(
     window: &Window,
     cx: &App,
 ) -> Stateful<Div> {
-    let skin = skin(Part::Row, cx);
-    let c = skin.c;
+    // 窓の中に出るので、窓の色で描く（行の差し替えの色を混ぜない）
+    let c = window_palette(cx);
     let dark = c.dark;
     let accent = c.accent;
     let on_pick = Rc::new(on_pick);
