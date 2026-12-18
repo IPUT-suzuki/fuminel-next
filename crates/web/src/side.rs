@@ -10,20 +10,35 @@ use std::{
     sync::Arc,
 };
 
-use app::{Counts, Seat, TocLine, fill, longest, toc_lines, tree_rows};
+use app::{Add, Counts, Seat, TocLine, fill, longest, toc_lines, tree_rows};
 use editor_view::Viewpoint;
 use gpui::{
-    AnyElement, App, Bounds, Context, InteractiveElement as _, IntoElement, MouseButton,
-    ParentElement as _, Pixels, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
-    Styled as _, UniformListScrollHandle, Window, canvas, div, prelude::FluentBuilder as _, px,
-    uniform_list,
+    AnyElement, App, Bounds, Context, FocusHandle, InteractiveElement as _, IntoElement,
+    KeyDownEvent, MouseButton, ParentElement as _, Pixels, ScrollStrategy, SharedString,
+    StatefulInteractiveElement as _, Styled as _, UniformListScrollHandle, Window, canvas, div,
+    prelude::FluentBuilder as _, px, uniform_list,
 };
 use js_sys::{Array, Object, Reflect};
 use model::{Node, NodeId, State};
-use ui::{Entry, Rows};
+use ui::{Entry, Icon, Rows};
 use wasm_bindgen::JsValue;
 
-use crate::screen::{Screen, ScreenEvent, with_commas};
+use crate::{
+    screen::{Screen, ScreenEvent, with_commas},
+    sheet::{self, Rename, Spots},
+};
+
+/// 行の操作を開いている行。
+#[derive(Clone)]
+pub(crate) struct RowRef {
+    node: NodeId,
+    /// 行に出している名前（題名を変える窓の見出しと、空の欄の薄い字）
+    label: String,
+    /// 今の題名
+    title: String,
+    /// ロックしている行
+    locked: bool,
+}
 
 /// 左の面の中身。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -49,8 +64,20 @@ pub(crate) struct Toc {
     pub(crate) shelf: Rc<Cell<Bounds<Pixels>>>,
     /// 作品の操作の「書き出す」
     pub(crate) export: Rc<Cell<Bounds<Pixels>>>,
+    pub(crate) import: Rc<Cell<Bounds<Pixels>>>,
     /// 狭い画面の、上の帯の「目次」
     pub(crate) opener: Rc<Cell<Bounds<Pixels>>>,
+    /// 下の「＋話」「＋場面」「＋章」
+    pub(crate) adders: [Rc<Cell<Bounds<Pixels>>>; 3],
+    /// 行の操作の窓の押す所と、行の「…」の場所（試験用）
+    spots: Spots,
+    /// 行の操作の窓
+    menu: Option<RowRef>,
+    /// 題名を変える窓
+    rename: Option<Rename<NodeId>>,
+    focus: Option<FocusHandle>,
+    /// 窓を閉じたら、パソコンは本文に焦点を戻す
+    refocus: bool,
 }
 
 impl Toc {
@@ -66,7 +93,14 @@ impl Toc {
             close: Rc::default(),
             shelf: Rc::default(),
             export: Rc::default(),
+            import: Rc::default(),
             opener: Rc::default(),
+            adders: Default::default(),
+            spots: Spots::default(),
+            menu: None,
+            rename: None,
+            focus: None,
+            refocus: false,
         }
     }
 
@@ -184,6 +218,13 @@ impl Screen {
         cx.notify();
     }
 
+    /// 目次の上の「読み込む」。変換の途中の文字を本文に入れてから、窓を開く。
+    fn open_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor
+            .update(cx, |editor, cx| editor.take_in(window, cx));
+        cx.emit(ScreenEvent::OpenImport);
+    }
+
     /// 目次の上の「書き出す」。変換の途中の文字を本文に入れてから、窓を開く。
     fn open_export(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         self.editor
@@ -208,6 +249,11 @@ impl Screen {
 
     /// `scene` の執筆に移る。
     pub(crate) fn go(&mut self, scene: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        self.go_with(scene, true, window, cx);
+    }
+
+    /// `scene` の執筆に移る。`close` が偽なら、狭い画面でも面を開けたままにする。
+    fn go_with(&mut self, scene: NodeId, close: bool, window: &mut Window, cx: &mut Context<Self>) {
         let narrow = ui::is_narrow(window);
         if self.book.scene_node() != Some(scene) {
             // 変換の途中の文字は、今の場面に入れる
@@ -220,15 +266,217 @@ impl Screen {
             self.editor.update(cx, |editor, cx| {
                 editor.open_at_viewpoint(seat.as_ref(), window, cx)
             });
+            self.sync_lock(window, cx);
         }
-        if narrow {
+        if narrow && close {
             // 面が閉じたあとの、連打の続きの押しは本文に届けない（#319）
             self.carry.moved();
             self.side = None;
-        } else {
+        } else if !narrow {
             self.focus_editor(window, cx);
         }
         cx.notify();
+    }
+
+    /// 「＋話」「＋場面」「＋章」。今の場面の近くに足して、足した場面を開く。
+    pub(crate) fn add_place(&mut self, add: Add, window: &mut Window, cx: &mut Context<Self>) {
+        // 変換の途中の文字は、今の場面に入れる
+        self.editor
+            .update(cx, |editor, cx| editor.take_in(window, cx));
+        let Some(scene) = self.book.add(add) else {
+            return self.toast("足せませんでした。もう一度お試しください。", cx);
+        };
+        self.refresh_toc();
+        // スマホでは面を開いたままにする。続けて足す・題名を変えるため
+        self.go_with(scene, false, window, cx);
+        self.toast(
+            match add {
+                Add::Episode => "話を足しました",
+                Add::Scene => "場面を足しました",
+                Add::Chapter => "章を足しました",
+            },
+            cx,
+        );
+    }
+
+    fn render_adders(&self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let ids = ["toc-add-episode", "toc-add-scene", "toc-add-chapter"];
+        let all = [
+            (Add::Episode, "話"),
+            (Add::Scene, "場面"),
+            (Add::Chapter, "章"),
+        ];
+        let buttons = all.into_iter().enumerate().map(|(at, (add, name))| {
+            ui::button(ids[at], window, cx)
+                .relative()
+                .px(px(8.))
+                .on_click(
+                    cx.listener(move |screen, _, window, cx| screen.add_place(add, window, cx)),
+                )
+                .child(measured(self.toc.adders[at].clone()))
+                .child(Icon::Plus.shown(ui::ink(false, cx), 16., cx))
+                .child(name)
+        });
+        div()
+            .flex_none()
+            .flex()
+            .gap(px(4.))
+            .p(px(8.))
+            .children(buttons)
+            .into_any_element()
+    }
+
+    // --- 行の操作 ---
+
+    fn open_row_menu(&mut self, row: RowRef, cx: &mut Context<Self>) {
+        self.toast = None;
+        self.toc.menu = Some(row);
+        cx.notify();
+    }
+
+    fn open_row_rename(&mut self, row: RowRef, window: &mut Window, cx: &mut Context<Self>) {
+        self.toc.menu = None;
+        self.toc.rename = Some(Rename::open(
+            row.node,
+            row.title,
+            row.label,
+            window,
+            cx,
+            |screen: &mut Self, cx| screen.finish_row_rename(cx),
+        ));
+        cx.notify();
+    }
+
+    /// 行をロックする・外す。
+    fn toggle_row_lock(&mut self, row: RowRef, window: &mut Window, cx: &mut Context<Self>) {
+        self.toc.menu = None;
+        self.toc.refocus = true;
+        // 変換の途中の文字は、ロックの前に今の場面へ入れる
+        self.editor
+            .update(cx, |editor, cx| editor.take_in(window, cx));
+        if self.book.set_node_locked(row.node, !row.locked) {
+            self.refresh_toc();
+            self.sync_lock(window, cx);
+        } else {
+            self.toast("ロックを変えられませんでした。もう一度お試しください。", cx);
+        }
+        cx.notify();
+    }
+
+    /// 題名の窓で決めた。変えていなければ閉じるだけ。
+    fn finish_row_rename(&mut self, cx: &mut Context<Self>) {
+        let Some(rename) = self.toc.rename.take() else {
+            return;
+        };
+        self.toc.refocus = true;
+        let title = rename.value(cx);
+        if title != rename.before {
+            if self.book.set_node_title(rename.key, &title) {
+                self.refresh_toc();
+            } else {
+                self.toast("題名を変えられませんでした。もう一度お試しください。", cx);
+            }
+        }
+        cx.notify();
+    }
+
+    /// Esc。いちばん上の窓を1つだけ閉じる。閉じたら真。
+    fn close_row_top(&mut self, cx: &mut Context<Self>) -> bool {
+        if self
+            .toc
+            .rename
+            .as_ref()
+            .is_some_and(|rename| rename.composing(cx))
+        {
+            return false;
+        }
+        let closed = self.toc.rename.take().is_some() || self.toc.menu.take().is_some();
+        if closed {
+            self.toc.refocus = true;
+            cx.notify();
+        }
+        closed
+    }
+
+    fn row_window_open(&self) -> bool {
+        self.toc.menu.is_some() || self.toc.rename.is_some()
+    }
+
+    /// 行の操作の窓と、題名を変える窓。出していなければ `None`。
+    pub(crate) fn render_row_sheets(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        if !self.row_window_open() {
+            if std::mem::take(&mut self.toc.refocus) && !ui::is_narrow(window) {
+                self.focus_editor(window, cx);
+            }
+            sheet::forget(&self.toc.spots);
+            return None;
+        }
+        let open = self.row_window_open();
+        let field = self.toc.rename.is_some();
+        let focus = sheet::keep_focus(&mut self.toc.focus, open, field, window, cx);
+        let spots = self.toc.spots.clone();
+        let close = |screen: &mut Self, cx: &mut Context<Self>| {
+            screen.toc.menu = None;
+            screen.toc.rename = None;
+            screen.toc.refocus = true;
+            cx.notify();
+        };
+        let layer = if let Some(rename) = &self.toc.rename {
+            let cancel: Rc<dyn Fn(&mut App)> = Rc::new(sheet::act(cx, close));
+            let ok = sheet::act(cx, |screen: &mut Self, cx| screen.finish_row_rename(cx));
+            let card = sheet::rename_card(&rename.input, cancel.clone(), ok, &spots, window, cx);
+            sheet::sheet("row-rename-sheet", card, move |cx| cancel(cx), cx)
+        } else {
+            let row = self.toc.menu.clone()?;
+            let head = sheet::head(
+                row.label.clone(),
+                "row-menu-close",
+                sheet::act(cx, close),
+                &spots,
+                window,
+                cx,
+            );
+            let target = row.clone();
+            let rename = ui::menu_item("題名を変える", "", false, true, window, cx)
+                .relative()
+                .child(sheet::spot(&spots, "menu:rename"))
+                .on_click(cx.listener(move |screen, _, window, cx| {
+                    screen.open_row_rename(row.clone(), window, cx)
+                }))
+                .into_any_element();
+            let name = if target.locked {
+                "ロックを外す"
+            } else {
+                "ロックする"
+            };
+            let lock = ui::menu_item(name, "", false, true, window, cx)
+                .relative()
+                .child(sheet::spot(&spots, "menu:lock"))
+                .on_click(cx.listener(move |screen, _, window, cx| {
+                    screen.toggle_row_lock(target.clone(), window, cx)
+                }))
+                .into_any_element();
+            let card = sheet::menu_card(head, vec![rename, lock], cx);
+            sheet::sheet("row-menu-sheet", card, sheet::act(cx, close), cx)
+        };
+        Some(
+            div()
+                .id("row-sheets")
+                .absolute()
+                .inset_0()
+                .track_focus(&focus)
+                .on_key_down(cx.listener(|screen, event: &KeyDownEvent, _, cx| {
+                    if event.keystroke.key == "escape" && screen.close_row_top(cx) {
+                        cx.stop_propagation();
+                    }
+                }))
+                .child(layer)
+                .into_any_element(),
+        )
     }
 
     // --- 描く ---
@@ -251,10 +499,14 @@ impl Screen {
         }
         let (lines, longest) = (self.toc.lines.clone(), self.toc.longest);
         let (view, seen) = (cx.weak_entity(), self.toc.seen.clone());
+        let spots = self.toc.spots.clone();
         let list = uniform_list("toc-rows", lines.len(), move |range, window, cx| {
             let rows = ui::plain_rows(current, cx);
-            let draw =
-                |at: usize| Self::toc_row(&rows, &lines[at], at, longest, &view, &seen, window, cx);
+            let draw = |at: usize| {
+                Self::toc_row(
+                    &rows, &lines[at], at, longest, &view, &seen, &spots, window, cx,
+                )
+            };
             range.map(draw).collect()
         })
         .track_scroll(&self.toc.scroll)
@@ -284,6 +536,15 @@ impl Screen {
                     .child(title),
             )
             .child(
+                ui::button("side-import", window, cx)
+                    .relative()
+                    .flex_none()
+                    .px(px(8.))
+                    .on_click(cx.listener(|screen, _, window, cx| screen.open_import(window, cx)))
+                    .child(measured(self.toc.import.clone()))
+                    .child("読み込む"),
+            )
+            .child(
                 ui::button("side-export", window, cx)
                     .relative()
                     .flex_none()
@@ -299,6 +560,7 @@ impl Screen {
             .px(px(6.))
             .child(forget)
             .child(list);
+        let adders = self.render_adders(window, cx);
         let panel = div()
             .id("toc-panel")
             .flex()
@@ -338,6 +600,7 @@ impl Screen {
                 .child(top)
                 .child(heading)
                 .child(body)
+                .child(adders)
                 .into_any_element()
         } else {
             panel
@@ -349,6 +612,7 @@ impl Screen {
                 .border_color(colors.line)
                 .child(heading)
                 .child(body)
+                .child(adders)
                 .into_any_element()
         })
     }
@@ -361,10 +625,34 @@ impl Screen {
         longest: usize,
         view: &gpui::WeakEntity<Self>,
         seen: &Rc<RefCell<BTreeMap<usize, Bounds<Pixels>>>>,
+        spots: &Spots,
         window: &mut Window,
         cx: &mut App,
     ) -> AnyElement {
         let label: SharedString = line.label().into();
+        let row_ref = line.rename_target().map(|(node, title)| RowRef {
+            node,
+            label: line.label(),
+            title: title.to_owned(),
+            locked: line.locked(),
+        });
+        // 行の右端の「…」。押しを行（場面を移る）に渡さない
+        let more = row_ref.clone().map(|row| {
+            let view = view.clone();
+            let press = move |cx: &mut App| {
+                let row = row.clone();
+                let _ = view.update(cx, |screen, cx| screen.open_row_menu(row, cx));
+            };
+            sheet::more_button(
+                SharedString::from(format!("toc-more-{at}")),
+                format!("row:{at}:more"),
+                press,
+                spots,
+                ui::is_narrow(window),
+                ui::palette(cx).muted,
+                cx,
+            )
+        });
         let spot = {
             let seen = seen.clone();
             canvas(
@@ -378,11 +666,13 @@ impl Screen {
         };
         let (count, indent, dim, tick) = match line {
             TocLine::Chapter { .. } | TocLine::Outside => {
-                let heading = rows.heading(label, window, cx);
+                let heading = rows.heading(label, line.locked(), more, window, cx);
                 return div()
+                    .id(("toc-item", at))
                     .relative()
                     .child(heading)
                     .child(spot)
+                    .when_some(row_ref, |this, row| Self::on_right_click(this, row, view))
                     .into_any_element();
             }
             TocLine::Episode { first, .. } => (None, false, first.is_none(), None),
@@ -405,6 +695,8 @@ impl Screen {
             indent,
             fill: tick,
             dim,
+            locked: line.locked(),
+            trailing: more,
         };
         let row = rows.row(at, entry, window, cx);
         let target = line.target();
@@ -419,7 +711,22 @@ impl Screen {
             })
             .child(row)
             .child(spot)
+            .when_some(row_ref, |this, row| Self::on_right_click(this, row, view))
             .into_any_element()
+    }
+
+    /// パソコンは、行の右クリックでも行の操作を開く。
+    fn on_right_click(
+        item: gpui::Stateful<gpui::Div>,
+        row: RowRef,
+        view: &gpui::WeakEntity<Self>,
+    ) -> gpui::Stateful<gpui::Div> {
+        let view = view.clone();
+        item.on_mouse_down(MouseButton::Right, move |_, _, cx| {
+            cx.stop_propagation();
+            let row = row.clone();
+            let _ = view.update(cx, |screen, cx| screen.open_row_menu(row, cx));
+        })
     }
 
     // --- 試験 ---
@@ -473,6 +780,7 @@ impl Screen {
                         .map_or(JsValue::NULL, |n| (n as f64).into()),
                 );
                 put("current", (current == Some(*at)).into());
+                put("locked", line.locked().into());
                 put("index", (*at as f64).into());
                 put("x", f32::from(bounds.center().x).into());
                 put("y", f32::from(bounds.center().y).into());
@@ -486,7 +794,11 @@ impl Screen {
             ("side:close", &self.toc.close),
             ("side:shelf", &self.toc.shelf),
             ("side:export", &self.toc.export),
+            ("side:import", &self.toc.import),
             ("bar:toc", &self.toc.opener),
+            ("toc:add-episode", &self.toc.adders[0]),
+            ("toc:add-scene", &self.toc.adders[1]),
+            ("toc:add-chapter", &self.toc.adders[2]),
         ] {
             let bounds = cell.get();
             // 面の中のボタンは、面を閉じたら出さない（前の場所が残らないように）
@@ -503,6 +815,37 @@ impl Screen {
                 let _ = Reflect::set(&spots, &key.into(), &at);
             }
         }
+        let put_spot = |key: &str, bounds: Bounds<Pixels>| {
+            let at = Object::new();
+            let put = |key: &str, value: Pixels| {
+                let _ = Reflect::set(&at, &key.into(), &f32::from(value).into());
+            };
+            put("x", bounds.center().x);
+            put("y", bounds.center().y);
+            put("w", bounds.size.width);
+            put("h", bounds.size.height);
+            let _ = Reflect::set(&spots, &key.into(), &at);
+        };
+        // 行の「…」は、今見えている行のものだけ。窓の押す所は、出ている間だけ
+        let seen = self.toc.seen.borrow();
+        for (key, cell) in self.toc.spots.borrow().iter() {
+            let bounds = cell.get();
+            let visible = match key
+                .strip_prefix("row:")
+                .and_then(|k| k.strip_suffix(":more"))
+            {
+                Some(at) => at.parse().is_ok_and(|at: usize| seen.contains_key(&at)),
+                None => true,
+            };
+            if self.side.is_some() && visible && bounds.size.width > px(0.) {
+                put_spot(key, bounds);
+            }
+        }
         set("spots", spots.into());
+        set(
+            "rowMenu",
+            self.toc.menu.as_ref().map(|row| row.label.as_str()).into(),
+        );
+        set("rowRename", self.toc.rename.is_some().into());
     }
 }

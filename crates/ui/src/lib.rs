@@ -12,6 +12,7 @@ mod dialog;
 mod field;
 mod fontset;
 mod glide;
+mod grid;
 mod icon;
 mod kit;
 mod look;
@@ -35,13 +36,16 @@ pub use brightness::Theme;
 pub use button::{button, danger, filled, hint, hinted, ink, outlined, quiet};
 pub use choice::{segments, segments_spotted};
 pub use color::{contrast, hex};
-pub use cover::{COVER_LINES, Cover, cover, cover_height, phrases, wrap as wrap_title};
+pub use cover::{
+    COVER_LINES, Cover, Lead, cover, cover_button, cover_height, lead, phrases, wrap as wrap_title,
+};
 pub use dialog::dialog;
 pub use field::field;
 pub use fontset::{
     Role, is_loaded, number_font, register as register_font, set_body_font, title_bytes, title_font,
 };
 pub use glide::{Glide, Mark};
+pub use grid::{Density, GRID_MIN, Grid, ShelfInfo, grid, lead_height, visible_covers};
 pub use icon::Icon;
 pub use look::{Corner, Kind, Look, Motion, Part, Size, Skin, Tuning, apply, look, skin};
 pub use motion::{Pace, Tween, ease_out, eased, lerp, reduced_motion, starts};

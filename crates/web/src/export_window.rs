@@ -18,7 +18,7 @@ use wasm_bindgen::{JsCast as _, JsValue};
 
 use crate::{
     book::{Book, Library},
-    shelf_ops::{Spots, measured},
+    sheet::{Spots, measured},
 };
 
 /// 作品を開いて読めるようになるのを待つ上限と、見る間隔。

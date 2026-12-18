@@ -6,6 +6,10 @@ use app::{Problem, StorageError};
 pub const NEW_VERSION: &str =
     "新しい版があります。開き直すと、四角で出ている字も読めるようになります。";
 
+/// ロックした場面を開いているときの知らせ。
+pub const LOCKED: &str =
+    "この場面はロックしています。書くときは、目次の「…」からロックを外してください。";
+
 /// 上の帯のすぐ下に出す知らせ。
 pub fn notice(problem: &Problem) -> Option<&'static str> {
     Some(match problem {

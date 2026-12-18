@@ -9,6 +9,7 @@ use gpui_base::Button;
 use crate::{
     button::{ring, weight},
     glide::{Glide, Mark},
+    icon::Icon,
     kit::{self, black, height, inner},
     look::{Kind, Part, skin},
     motion::{Pace, eased, lerp},
@@ -48,6 +49,10 @@ pub struct Entry {
     pub fill: Option<f32>,
     /// 薄く出す（中身の無い話など）
     pub dim: bool,
+    /// ロックしている行。字数の左に鍵を出す
+    pub locked: bool,
+    /// 字数の右に置く部品（行の操作の「…」など）。押しを行に渡さないのは、部品の側で決める
+    pub trailing: Option<AnyElement>,
 }
 
 /// 行の高さの基準（大きさの倍率を掛ける前）。
@@ -88,9 +93,17 @@ impl Rows {
     }
 
     /// 押せない見出しの行。行と同じ高さで、字を下に寄せる。
-    pub fn heading(&self, label: SharedString, window: &Window, cx: &App) -> AnyElement {
+    pub fn heading(
+        &self,
+        label: SharedString,
+        locked: bool,
+        trailing: Option<AnyElement>,
+        window: &Window,
+        cx: &App,
+    ) -> AnyElement {
         let skin = skin(Part::Row, cx);
         div()
+            .relative()
             .w_full()
             .h(Self::pitch(window, cx))
             .flex()
@@ -100,7 +113,28 @@ impl Rows {
             .text_size(kit::small_size(&skin))
             .text_color(skin.c.muted)
             .font_family(skin.kind.family())
-            .child(div().min_w_0().truncate().child(label))
+            .child(
+                div()
+                    .min_w_0()
+                    .truncate()
+                    .when(trailing.is_some(), |this| {
+                        this.pr(px(if locked { 62. } else { 40. }))
+                    })
+                    .child(label),
+            )
+            .children(trailing.map(|trailing| {
+                // 字は行の下に寄っているので、部品も下に寄せる
+                div()
+                    .absolute()
+                    .bottom_0()
+                    .right(px(2.))
+                    .flex()
+                    .items_center()
+                    .when(locked, |this| {
+                        this.child(Icon::Lock.shown(skin.c.muted, 14. * skin.zm, cx))
+                    })
+                    .child(trailing)
+            }))
             .into_any_element()
     }
 
@@ -138,9 +172,21 @@ impl Rows {
                 _ => 16.,
             };
         }
+        let has_count = entry.count.is_some();
+        let muted = if (kind == Kind::Cursor && on) || (kind == Kind::Morph && on) {
+            text
+        } else {
+            c.muted
+        };
+        let lock = entry.locked.then(|| {
+            div()
+                .flex_none()
+                .ml_auto()
+                .child(Icon::Lock.shown(muted, 14. * skin.zm, cx))
+        });
         let count = entry.count.map(|count| {
             div()
-                .ml_auto()
+                .when(!entry.locked, |this| this.ml_auto())
                 .flex_none()
                 .font_family(crate::fontset::number_font(kind))
                 .text_size(kit::small_size(&skin))
@@ -152,6 +198,13 @@ impl Rows {
                     c.muted
                 })
                 .child(count)
+        });
+        // 字数が無い行は、字数の代わりに部品を右端へ寄せる
+        let trailing = entry.trailing.map(|trailing| {
+            div()
+                .flex_none()
+                .when(!has_count && !entry.locked, |this| this.ml_auto())
+                .child(trailing)
         });
         let label_font = crate::fontset::title_font(kind, &entry.label);
         let shape = SharedString::from(format!("{}-shape", entry.id));
@@ -179,7 +232,9 @@ impl Rows {
                     .font_family(label_font)
                     .child(entry.label),
             )
+            .children(lock)
             .children(count)
+            .children(trailing)
             .children(self.glide.as_ref().map(|glide| glide.slot(index)));
         let item = match kind {
             Kind::Machine => {

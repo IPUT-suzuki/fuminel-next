@@ -50,6 +50,16 @@ impl TocLine {
         }
     }
 
+    /// 題名を変える相手の節と、今の題名（空なら空）。「章に入っていない話」の見出しは変えられない。
+    pub fn rename_target(&self) -> Option<(NodeId, &str)> {
+        match self {
+            Self::Chapter { node, title, .. }
+            | Self::Episode { node, title, .. }
+            | Self::Scene { node, title, .. } => Some((*node, title)),
+            Self::Outside => None,
+        }
+    }
+
     /// 行に出す名前。名前が空のときは「無題の章」「無題の話」、話の中の番号のある場面は「場面 2」、
     /// 番号の無い場面は「無題の場面」。
     pub fn label(&self) -> String {
@@ -76,6 +86,16 @@ impl TocLine {
                 None if node != scene => named(title, "無題の話"),
                 None => named(title, "無題の場面"),
             },
+        }
+    }
+
+    /// ロックしているか。話・章は、下の場面の全部がロックしているとき（ゴミ箱の場面も数える）。
+    pub fn locked(&self) -> bool {
+        match self {
+            Self::Chapter { locked, .. }
+            | Self::Episode { locked, .. }
+            | Self::Scene { locked, .. } => *locked,
+            Self::Outside => false,
         }
     }
 
@@ -195,6 +215,85 @@ pub fn opening_scene(state: &State, remembered: Option<NodeId>) -> Option<NodeId
             .find(|row| row.kind == Kind::Scene)
             .map(|row| row.node)
     })
+}
+
+/// 目次の下の「＋話」「＋場面」「＋章」のどれを押したか。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Add {
+    Episode,
+    Scene,
+    Chapter,
+}
+
+/// [`insert_place`] の結果。作る節の種類と、置く所。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Insert {
+    /// 作る節。今の場面が無いときの「＋場面」は話になる
+    pub kind: Kind,
+    pub parent: Option<NodeId>,
+    /// 同じ親の下で、すぐ前に置く節。無ければ先頭
+    pub after: Option<NodeId>,
+}
+
+/// 足す節を置く所を決める。`current` は今の場面。無いか、ゴミ箱にあるときは、いちばん上の最後に作る
+/// （章は、どの場合も、いちばん上）。すぐ前の節は、ゴミ箱に無い節から選ぶ。
+pub fn insert_place(state: &State, current: Option<NodeId>, add: Add) -> Insert {
+    let last_top = || {
+        tree_rows(state)
+            .iter()
+            .rfind(|row| row.depth == 0)
+            .map(|row| row.node)
+    };
+    let scene = current.filter(|node| state.nodes.contains_key(node) && !state.is_trashed(*node));
+    let Some(scene) = scene else {
+        let kind = if add == Add::Chapter {
+            Kind::Chapter
+        } else {
+            Kind::Episode
+        };
+        return Insert {
+            kind,
+            parent: None,
+            after: last_top(),
+        };
+    };
+    let parent = state.nodes[&scene].parent;
+    let parent_episode = parent.filter(|up| state.nodes[up].kind == Kind::Episode);
+    match add {
+        Add::Scene => Insert {
+            kind: Kind::Scene,
+            parent: parent_episode.or(parent),
+            after: Some(scene),
+        },
+        Add::Episode => match parent_episode {
+            Some(episode) => Insert {
+                kind: Kind::Episode,
+                parent: state.nodes[&episode].parent,
+                after: Some(episode),
+            },
+            None => Insert {
+                kind: Kind::Episode,
+                parent,
+                after: Some(scene),
+            },
+        },
+        Add::Chapter => {
+            let mut up = Some(scene);
+            let mut chapter = None;
+            while let Some(node) = up {
+                if state.nodes[&node].kind == Kind::Chapter {
+                    chapter = Some(node);
+                    break;
+                }
+                up = state.nodes[&node].parent;
+            }
+            Insert {
+                kind: Kind::Chapter,
+                parent: None,
+                after: chapter.or_else(last_top),
+            }
+        }
+    }
 }
 
 /// 試験と写真のために作る木の1節。`kind` は章・話・場面。

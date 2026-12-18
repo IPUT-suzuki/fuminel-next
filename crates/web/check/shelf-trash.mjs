@@ -49,7 +49,8 @@ export const checkShelfTrash = async ({ check, server }) => {
 
     await check(`本棚：${env.name}：ドットの見た目でも、「…」が本の中にあり、次の段に隠れず押せる（#351）`, async ({ context }) => {
       const screen = await shelfOf(context, 'dot')
-      const now = await fill(screen, 6)
+      // 表紙の格子は縦に長いので、スマホは、2段（4冊）が送らずに見える数にする
+      const now = await fill(screen, env.phone ? 4 : 6)
       for (const book of now.books) {
         const spot = now.spots[`more:${book.name}`]
         assert.ok(spot, `「${book.name}」の「…」が出ていない`)

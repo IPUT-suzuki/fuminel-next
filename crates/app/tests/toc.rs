@@ -3,7 +3,8 @@
 use std::time::Duration;
 
 use app::{
-    Counts, Event, Storage, TocLine, Work, fill, longest, opening_scene, toc_lines, tree_rows,
+    Add, Counts, Event, Insert, Storage, TocLine, Work, fill, insert_place, longest, opening_scene,
+    toc_lines, tree_rows,
 };
 use model::{Kind, NodeId};
 use sync::Save;
@@ -409,4 +410,161 @@ fn a_seeded_tree_has_the_shape_and_counts_it_was_given() {
     );
     let counts: Vec<_> = found.iter().filter_map(TocLine::characters).collect();
     assert_eq!(counts, [5, 7, 3]);
+}
+
+fn place(work: &Work<Fake>, current: Option<NodeId>, add: Add) -> Insert {
+    insert_place(work.view().unwrap(), current, add)
+}
+
+fn at(kind: Kind, parent: Option<NodeId>, after: Option<NodeId>) -> Insert {
+    Insert {
+        kind,
+        parent,
+        after,
+    }
+}
+
+/// 章 > 話（場面 2つ）と、章の外の話。
+fn built() -> (Work<Fake>, NodeId, NodeId, NodeId, NodeId, NodeId) {
+    let mut work = fresh();
+    let chapter = make(&mut work, Kind::Chapter, None, None, "章").node;
+    let episode = make(&mut work, Kind::Episode, Some(chapter), None, "話");
+    let first = episode.scene.unwrap();
+    let second = make(
+        &mut work,
+        Kind::Scene,
+        Some(episode.node),
+        Some(first),
+        "二",
+    )
+    .node;
+    let outside = make(&mut work, Kind::Episode, None, Some(chapter), "外");
+    (work, chapter, episode.node, first, second, outside.node)
+}
+
+#[test]
+fn adding_in_an_episode_follows_the_current_scene() {
+    let (work, chapter, episode, first, _, _) = built();
+    let found = place(&work, Some(first), Add::Scene);
+    assert_eq!(found, at(Kind::Scene, Some(episode), Some(first)));
+    let found = place(&work, Some(first), Add::Episode);
+    assert_eq!(found, at(Kind::Episode, Some(chapter), Some(episode)));
+    let found = place(&work, Some(first), Add::Chapter);
+    assert_eq!(found, at(Kind::Chapter, None, Some(chapter)));
+}
+
+#[test]
+fn adding_after_a_bare_episode_scene_puts_a_second_scene_in_it() {
+    let mut work = fresh();
+    let episode = make(&mut work, Kind::Episode, None, None, "");
+    let scene = episode.scene.unwrap();
+    let found = place(&work, Some(scene), Add::Scene);
+    assert_eq!(found, at(Kind::Scene, Some(episode.node), Some(scene)));
+}
+
+#[test]
+fn a_top_level_scene_gets_siblings_at_the_top() {
+    let mut work = fresh();
+    let scene = make(&mut work, Kind::Scene, None, None, "").node;
+    assert_eq!(
+        place(&work, Some(scene), Add::Scene),
+        at(Kind::Scene, None, Some(scene))
+    );
+    assert_eq!(
+        place(&work, Some(scene), Add::Episode),
+        at(Kind::Episode, None, Some(scene))
+    );
+}
+
+#[test]
+fn a_chapter_is_added_after_the_chapter_of_the_current_scene() {
+    let (work, _, _, _, _, outside) = built();
+    // 章の外の話の場面では、上に章が無いので、いちばん上の最後
+    let scene = work.view().unwrap().nodes.iter().find_map(|(id, node)| {
+        (node.parent == Some(outside) && node.kind == Kind::Scene).then_some(*id)
+    });
+    assert_eq!(
+        place(&work, scene, Add::Chapter),
+        at(Kind::Chapter, None, Some(outside))
+    );
+}
+
+#[test]
+fn a_work_without_chapters_gets_a_chapter_at_the_end() {
+    let mut work = fresh();
+    let one = make(&mut work, Kind::Episode, None, None, "一");
+    let last = make(&mut work, Kind::Episode, None, Some(one.node), "二");
+    assert_eq!(
+        place(&work, last.scene, Add::Chapter),
+        at(Kind::Chapter, None, Some(last.node))
+    );
+}
+
+#[test]
+fn trashed_nodes_are_never_the_previous_one() {
+    let (mut work, _, _, _, _, outside) = built();
+    work.trash(outside, NOW).unwrap();
+    let top = tree_rows(work.view().unwrap())
+        .iter()
+        .rfind(|row| row.depth == 0)
+        .map(|row| row.node);
+    assert_ne!(top, Some(outside));
+    assert_eq!(
+        place(&work, None, Add::Episode),
+        at(Kind::Episode, None, top)
+    );
+}
+
+#[test]
+fn without_a_current_scene_episodes_go_last_and_scenes_become_episodes() {
+    let (mut work, chapter, _, first, _, outside) = built();
+    for add in [Add::Episode, Add::Scene] {
+        assert_eq!(
+            place(&work, None, add),
+            at(Kind::Episode, None, Some(outside))
+        );
+    }
+    assert_eq!(
+        place(&work, None, Add::Chapter),
+        at(Kind::Chapter, None, Some(outside))
+    );
+    // 今の場面がゴミ箱の中にあるときも、無いときと同じ
+    work.trash(chapter, NOW).unwrap();
+    assert_eq!(
+        place(&work, Some(first), Add::Scene),
+        at(Kind::Episode, None, Some(outside))
+    );
+}
+
+#[test]
+fn a_scene_added_after_a_trashed_neighbour_stays_before_it_when_restored() {
+    let (mut work, _, episode, first, second, _) = built();
+    work.trash(second, NOW).unwrap();
+    let found = place(&work, Some(first), Add::Scene);
+    assert_eq!(found, at(Kind::Scene, Some(episode), Some(first)));
+    let made = work
+        .create(found.kind, found.parent, found.after, "", NOW)
+        .unwrap();
+    work.restore(second, NOW).unwrap();
+    let order: Vec<_> = tree_rows(work.view().unwrap())
+        .iter()
+        .map(|row| row.node)
+        .collect();
+    let index = |node| order.iter().position(|n| *n == node).unwrap();
+    assert!(index(first) < index(made.node) && index(made.node) < index(second));
+}
+
+#[test]
+fn rename_target_is_the_node_and_its_own_title() {
+    let mut work = fresh();
+    let chapter = make(&mut work, Kind::Chapter, None, None, "序章");
+    let episode = make(&mut work, Kind::Episode, Some(chapter.node), None, "");
+    make(&mut work, Kind::Scene, Some(episode.node), None, "朝");
+    make(&mut work, Kind::Scene, Some(episode.node), None, "夕");
+    let found = lines(&work);
+    let targets: Vec<_> = found.iter().map(TocLine::rename_target).collect();
+    assert!(targets.iter().all(Option::is_some));
+    assert_eq!(targets[0], Some((chapter.node, "序章")));
+    assert!(targets.iter().flatten().any(|(_, title)| *title == "夕"));
+    assert_eq!(TocLine::Outside.rename_target(), None);
 }

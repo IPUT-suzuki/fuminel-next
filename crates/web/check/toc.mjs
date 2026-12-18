@@ -185,6 +185,173 @@ export const checkToc = async ({ check, checkSpeed, fast, server }) => {
       }, options)
     }
 
+    /** 足す印（`toc:add-…`）を押す。面は開いておく。 */
+    const add = async (screen, name) => {
+      const now = await screen.until((now) => now.side === 'toc' && now.spots?.[`toc:add-${name}`])
+      const spot = now.spots[`toc:add-${name}`]
+      await at(screen).tap(spot.x, spot.y)
+    }
+
+    await check(`目次：${env.name}：「＋話」「＋場面」「＋章」で足した場面が開く${env.phone ? '、面は開いたまま' : ''}`, async ({ context }) => {
+      const screen = await open(context)
+      await first(screen, 'ひとつめ')
+      await show(screen)
+      // 今の場面は、題名の無い話の場面1つ。「＋場面」で、その話の中に2つ目ができる
+      await add(screen, 'scene')
+      let now = await screen.until((now) => now.scene === '場面 2')
+      assert.equal(await screen.text(), '', '足した場面に、前の場面の本文が残っている')
+      assert.deepEqual([now.tocLines, now.toast], [3, '場面を足しました'])
+      // 「＋話」は話の後ろ、「＋章」は作品の最後。どちらも、足した場面に移る
+      await add(screen, 'episode')
+      now = await screen.until((now) => now.tocLines === 4)
+      assert.deepEqual([now.scene, now.toast], ['無題の話', '話を足しました'])
+      await add(screen, 'chapter')
+      now = await screen.until((now) => now.tocLines === 6)
+      assert.deepEqual([now.scene, now.toast], ['無題の話', '章を足しました'])
+      // 章と、その中の話の2行が最後に増え、今の行の印は1つだけ
+      assert.deepEqual(now.toc.slice(-2).map((row) => row.kind), ['chapter', 'scene'])
+      assert.equal(now.toc.filter((row) => row.current).length, 1, '今の行の印が1つではない')
+      assert.equal(now.toc.at(-1).current, true, '足した場面が今の行になっていない')
+      assert.equal(now.side, 'toc', env.phone ? 'スマホで面が閉じた' : '面が閉じた')
+      // 元の場面の本文は残っている
+      assert.equal(await pick(screen, '場面 1'), 'ひとつめ')
+      assert.deepEqual(screen.errors, [])
+    }, options)
+
+    await check(`目次：${env.name}：「＋話」の連打で、押した数だけ増える`, async ({ context }) => {
+      const screen = await open(context)
+      await inWork(screen)
+      const now = await show(screen)
+      const spot = await screen.until((now) => now.spots?.['toc:add-episode'])
+      assert.equal(now.tocLines, 1)
+      await at(screen).mash([spot.spots['toc:add-episode'].x, spot.spots['toc:add-episode'].y], 5)
+      const after = await screen.until((now) => now.tocLines === 6)
+      await screen.quiet(300)
+      const last = await screen.probe()
+      assert.equal(last.tocLines, 6, '押した数と増えた数が違う')
+      assert.equal(last.toc.filter((row) => row.current).length, 1)
+      assert.equal(last.toc.at(-1).current, true, '最後に足した場面が開いていない')
+      assert.equal(after.side, 'toc')
+      assert.deepEqual(screen.errors, [])
+    }, options)
+
+    /** 行の「…」を押して、行の操作の窓が出るのを待つ。 */
+    const openRowMenu = async (screen, label) => {
+      let now = await screen.until((now) => rowOf(now, label)?.index !== undefined)
+      const at_ = rowOf(now, label).index
+      now = await screen.until((now) => now.spots?.[`row:${at_}:more`])
+      await at(screen).tap(now.spots[`row:${at_}:more`].x, now.spots[`row:${at_}:more`].y)
+      return screen.until((now) => now.rowMenu === label && now.spots['menu:rename'])
+    }
+    const tapSpot = async (screen, key) => {
+      const now = await screen.until((now) => now.spots?.[key])
+      await at(screen).tap(now.spots[key].x, now.spots[key].y)
+    }
+    const retitle = async (screen, text) => {
+      await screen.page.keyboard.press('Control+A') // 準備：前の題名を選ぶ
+      if (env.phone) await screen.commit(text)
+      else await screen.page.keyboard.type(text)
+    }
+
+    await check(`目次：${env.name}：行の「…」で題名を変えると、目次の名前が替わる`, async ({ context }) => {
+      const screen = await open(context)
+      await inWork(screen)
+      await seed(screen)
+      await show(screen)
+      // どの行にも「…」がある。章の見出しにも付く（章の外の見出しには付かない）
+      let now = await screen.until((now) => now.toc.length === LABELS.length)
+      for (const row of now.toc.filter((row) => row.kind !== 'outside')) {
+        assert.ok(now.spots[`row:${row.index}:more`], `「${row.label}」に「…」が無い`)
+      }
+      assert.ok(now.spots[`row:${rowOf(now, '序章').index}:more`].h >= (env.phone ? 28 : 30) - 0.5, '「…」が小さい')
+      // 「…」を押しても、場面は移らない
+      await openRowMenu(screen, '夕')
+      now = await screen.probe()
+      assert.equal(now.scene, '無題の話', '「…」で場面が移った')
+      await tapSpot(screen, 'menu:rename')
+      await screen.until((now) => now.rowRename && now.spots['rename:ok'])
+      await retitle(screen, '夕べの庭')
+      await tapSpot(screen, 'rename:ok')
+      now = await screen.until((now) => rowOf(now, '夕べの庭') && !now.rowRename && !now.rowMenu)
+      assert.equal(rowOf(now, '夕'), undefined, '前の名前が残っている')
+      assert.equal(now.toc.length, LABELS.length)
+      // 章の見出しも変えられる
+      await openRowMenu(screen, '序章')
+      await tapSpot(screen, 'menu:rename')
+      await screen.until((now) => now.rowRename && now.spots['rename:ok'])
+      await retitle(screen, '終わりの章')
+      await tapSpot(screen, 'rename:ok')
+      await screen.until((now) => rowOf(now, '終わりの章'))
+      // 閉じても変わらない（Esc。スマホは「閉じる」）
+      await openRowMenu(screen, '終わりの章')
+      await tapSpot(screen, 'menu:rename')
+      await screen.until((now) => now.rowRename && now.spots['rename:ok'])
+      await retitle(screen, '捨てる題名')
+      if (env.phone) await tapSpot(screen, 'rename-close')
+      else await screen.page.keyboard.press('Escape')
+      now = await screen.until((now) => !now.rowRename && !now.rowMenu)
+      assert.ok(rowOf(now, '終わりの章'), '閉じたのに題名が変わった')
+      assert.equal(rowOf(now, '捨てる題名'), undefined)
+      assert.deepEqual(screen.errors, [])
+    }, options)
+
+    if (!env.phone) {
+      await check(`目次：${env.name}：行の右クリックで、行の操作が出る`, async ({ context }) => {
+        const screen = await open(context)
+        await inWork(screen)
+        await seed(screen)
+        await show(screen)
+        const now = await screen.until((now) => rowOf(now, '朝の話')?.x !== undefined)
+        const row = rowOf(now, '朝の話')
+        await screen.page.mouse.click(row.x, row.y, { button: 'right' })
+        const menu = await screen.until((now) => now.rowMenu === '朝の話' && now.spots['menu:rename'])
+        assert.equal(menu.scene, '無題の話', '右クリックで場面が移った')
+        await screen.page.keyboard.press('Escape')
+        await screen.until((now) => !now.rowMenu)
+        assert.deepEqual(screen.errors, [])
+      }, options)
+    }
+
+    await check(`目次：${env.name}：ロックした場面は${env.phone ? '、キーボードから' : ''}打っても変わらず、外すと打てる`, async ({ context }) => {
+      const screen = await open(context)
+      await first(screen, 'ひとつめ')
+      await show(screen)
+      await openRowMenu(screen, '無題の話')
+      await tapSpot(screen, 'menu:lock')
+      let now = await screen.until((now) => now.mode === 'ReadOnly' && rowOf(now, '無題の話')?.locked === true)
+      assert.match(now.notice, /ロックしています/, '知らせが出ていない')
+      assert.equal(now.status, '読むだけ')
+      // 打っても本文は変わらない
+      await write(screen, 'ふたつめ')
+      await screen.quiet(300)
+      assert.equal(await screen.text(), 'ひとつめ', 'ロックした場面が書き換わった')
+      // 外すと、元のモードに戻って打てる
+      await openRowMenu(screen, '無題の話')
+      await tapSpot(screen, 'menu:lock')
+      now = await screen.until((now) => now.mode === 'Writable' && rowOf(now, '無題の話')?.locked === false)
+      assert.ok(!now.notice, '知らせが残っている')
+      if (!env.phone) await screen.press('Control+End')
+      await write(screen, 'ふたつめ')
+      await screen.until(async () => (await screen.text()).includes('ふたつめ'))
+      assert.deepEqual(screen.errors, [])
+    }, options)
+
+    if (!env.phone) {
+      await check(`目次：${env.name}：章のロックで、下の場面の全部に鍵が付く`, async ({ context }) => {
+        const screen = await open(context)
+        await inWork(screen)
+        await seed(screen)
+        await show(screen)
+        await openRowMenu(screen, '序章')
+        await tapSpot(screen, 'menu:lock')
+        const now = await screen.until((now) => rowOf(now, '序章')?.locked === true)
+        const locked = now.toc.filter((row) => row.locked).map((row) => row.label)
+        assert.deepEqual(locked, ['序章', '朝の話', '場面 1', '夕'], '章の下の全部に鍵が付いていない')
+        assert.equal(now.mode, 'Writable', '今の場面はロックしていないのに書けない')
+        assert.deepEqual(screen.errors, [])
+      }, options)
+    }
+
     await check(`目次：${env.name}：開き直すと、最後に書いた場面と位置から始まる`, async ({ context }) => {
       const screen = await open(context)
       await first(screen, 'ひとつめ')
