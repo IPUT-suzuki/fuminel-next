@@ -2,7 +2,7 @@
 
 use editor_view::Style;
 use gpui::App;
-use ui::{Kind, Theme, Tuning};
+use ui::{Density, Kind, ShelfInfo, Theme, Tuning};
 use wasm_bindgen::{JsCast as _, closure::Closure};
 use web_sys::{HtmlElement, Storage};
 
@@ -15,6 +15,10 @@ pub const LOOK: &str = "fuminel-look";
 const TUNING: &str = "fuminel-tuning";
 /// 本棚の形。まだ選んでいない端末には残さない
 const SHELF: &str = "fuminel-shelf";
+/// 本棚の表紙の大きさ
+const SHELF_SIZE: &str = "fuminel-shelf-size";
+/// 本棚に出す情報。出すものの名前を `,` でつなぐ。無ければ全部
+const SHELF_INFO: &str = "fuminel-shelf-info";
 
 /// 本棚の形。選びが無い端末は、表紙の格子（#391）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -78,6 +82,10 @@ pub struct Settings {
     pub tuning: Tuning,
     /// 本棚の形。選んでいなければ `None`（表紙の格子で出す。[`Settings::shelf_form`]）
     pub shelf: Option<ShelfForm>,
+    /// 本棚の表紙の大きさ
+    pub shelf_size: Density,
+    /// 本棚の表紙に出す情報
+    pub shelf_info: ShelfInfo,
 }
 
 /// 広い画面で、左の面を閉じておく選び方。値が無ければ開く。
@@ -186,6 +194,11 @@ impl Settings {
                 .map(|text| Tuning::decode(&text))
                 .unwrap_or_default(),
             shelf: get(SHELF).as_deref().and_then(ShelfForm::from_id),
+            shelf_size: get(SHELF_SIZE)
+                .as_deref()
+                .and_then(Density::from_id)
+                .unwrap_or_default(),
+            shelf_info: get(SHELF_INFO).map_or(ShelfInfo::DEFAULT, |text| ShelfInfo::decode(&text)),
             theme: Theme::from_stored(get(THEME).as_deref()),
         }
     }
@@ -217,6 +230,8 @@ impl Settings {
             let _ = storage.set_item(SIZE, &self.size.to_string());
             let _ = storage.set_item(LOOK, self.look.id());
             let _ = storage.set_item(TUNING, &self.tuning.encode());
+            let _ = storage.set_item(SHELF_SIZE, self.shelf_size.id());
+            let _ = storage.set_item(SHELF_INFO, &self.shelf_info.encode());
             if let Some(shelf) = self.shelf {
                 let _ = storage.set_item(SHELF, shelf.id());
             }

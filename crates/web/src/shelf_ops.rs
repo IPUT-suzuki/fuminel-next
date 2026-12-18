@@ -45,6 +45,8 @@ pub struct Ops {
     menu: Option<String>,
     rename: Option<Rename>,
     trash: bool,
+    /// 「表示」の窓を開いているか（#412）
+    pub(crate) display: bool,
     /// 完全に消すか確かめている作品（名前、題名）
     confirm: Option<(String, String)>,
     /// 完全に消すよう頼んだ作品の題名。結果の知らせに使う
@@ -90,7 +92,11 @@ impl Ops {
     }
 
     fn open_window(&self) -> bool {
-        self.menu.is_some() || self.rename.is_some() || self.trash || self.confirm.is_some()
+        self.menu.is_some()
+            || self.rename.is_some()
+            || self.trash
+            || self.display
+            || self.confirm.is_some()
     }
 }
 
@@ -224,6 +230,9 @@ impl ShelfView {
         let ops = &mut self.ops;
         let closed = if ops.confirm.is_some() {
             ops.confirm = None;
+            true
+        } else if ops.display {
+            ops.display = false;
             true
         } else if ops.rename.is_some() {
             ops.rename = None;

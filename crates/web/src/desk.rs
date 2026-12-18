@@ -155,7 +155,12 @@ impl Desk {
         cx: &mut Context<Self>,
     ) -> Place {
         library.open();
-        let view = cx.new(|_| ShelfView::new(library.clone(), fonts.clone()));
+        let view = cx.new(|cx| {
+            let mut view = ShelfView::new(library.clone(), fonts.clone());
+            view._settings =
+                Some(cx.observe_global::<crate::settings::Settings>(|_, cx| cx.notify()));
+            view
+        });
         let subscription = cx.subscribe_in(&view, window, Self::on_shelf_event);
         Place::Shelf {
             view,

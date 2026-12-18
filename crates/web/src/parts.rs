@@ -733,6 +733,7 @@ impl PartsPage {
                             title: title.to_owned(),
                             count: ui::count_label(count),
                             date: meta.then(|| "12月8日".to_owned()),
+                            excerpt: None,
                             width: 156.,
                             marks: ui::Marks::default(),
                         };
