@@ -5,7 +5,7 @@ use gpui::{
     MouseDownEvent, Pixels, Point, ScrollEvent, ScrollSource, Subscription, Task, Window, px,
 };
 use model::clean;
-use tategaki::{Affinity, Edit, Editor, Movement, Pos, Typesetter};
+use tategaki::{Affinity, Edit, Editor, Movement, Pos, Typesetter, Viewpoint};
 use web_time::Instant;
 
 use crate::{
@@ -453,6 +453,33 @@ impl EditorView {
         let at = self.manuscript.resume();
         self.manuscript.read(&mut |body| editor.open_at(body, at));
         self.want(Follow::Center);
+        self.count = count(&self.text());
+        window.notify_text_input_changed(&self.focus);
+        cx.emit(EditorEvent::Edited);
+        cx.notify();
+    }
+
+    /// 今の位置（カーソルと表示の先頭）。場面を離れるときに覚える。
+    pub fn viewpoint(&self) -> Option<Viewpoint> {
+        self.editor.viewpoint()
+    }
+
+    /// 別の場面の本文を開く。`at` があればその位置から、無ければ [`Self::open`] と同じにする。
+    pub fn open_at_viewpoint(
+        &mut self,
+        at: Option<&Viewpoint>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(at) = at else {
+            return self.open(window, cx);
+        };
+        self.drop_bar();
+        let editor = &mut self.editor;
+        self.manuscript
+            .read(&mut |body| editor.open_at_viewpoint(body, at));
+        // 表示の先頭は戻した。カーソルが見えない所にあるときだけ、真ん中に置き直す
+        self.want(Follow::Edge);
         self.count = count(&self.text());
         window.notify_text_input_changed(&self.focus);
         cx.emit(EditorEvent::Edited);

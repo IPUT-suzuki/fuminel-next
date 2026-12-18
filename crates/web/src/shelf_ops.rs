@@ -317,6 +317,7 @@ impl ShelfView {
             .session()
             .is_some_and(|session| session.update(|shelf, now| shelf.erase(name, now)).is_ok());
         if asked {
+            crate::spots::forget(name);
             self.ops.asked.insert(name.to_owned(), title);
         } else {
             let title = ui::shown_title(&title).to_owned();

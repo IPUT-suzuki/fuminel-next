@@ -4,14 +4,14 @@
 //! 作品の画面より長く生きて、作品を替えても同じものを使う。
 
 use std::{
-    cell::{Cell, OnceCell},
+    cell::{Cell, OnceCell, RefCell},
     rc::{Rc, Weak},
     sync::Arc,
 };
 
-use app::{Access, Problem, Spot, StorageError};
+use app::{Access, Problem, Seat, Spot, Spots, StorageError};
 use editor_view::Manuscript;
-use model::{Edit, Home, Op, Pos, WorkField};
+use model::{Edit, Home, NodeId, Op, Part, Pos, State, WorkField};
 use platform_web::{Closing, Session, ShelfSession};
 
 pub(crate) const DEVICE: model::DeviceId = 1;
@@ -80,6 +80,8 @@ struct Inner {
     session: Result<Session, StorageError>,
     library: Library,
     home: Cell<Option<Home>>,
+    /// この端末で、場面ごとに書いていた位置と、最後に書いていた場面
+    spots: RefCell<Spots>,
     /// 最後に書いた所。本棚に、文の続きを写すときに使う
     last: Cell<Option<Spot>>,
     /// 利用者がここで何かを書いた
@@ -120,6 +122,7 @@ impl Book {
                 closing(reason);
             };
             Inner {
+                spots: RefCell::new(crate::spots::load(&name)),
                 session: Session::open(worker, &name, DEVICE, changed, closing),
                 library,
                 name,
@@ -179,9 +182,58 @@ impl Book {
         let Ok(session) = &self.0.session else {
             return;
         };
-        let found = session.read(|work| work.scene());
-        let home = found.or_else(|| session.update(|work, now| work.create_scene(now).ok()));
+        // 今の場面があればそれ、無ければ、この端末で最後に書いていた場面（使えなければ読む順で最初の場面）
+        let remembered = self.0.home.get().map(|home| home.node);
+        let remembered = remembered.or_else(|| self.0.spots.borrow().last());
+        let found = session.read(|work| work.scene_from(remembered));
+        let home = found.or_else(|| session.update(|work, now| work.create_first(now).ok()));
         self.0.home.set(home);
+    }
+
+    /// 今の場面の節。
+    pub fn scene_node(&self) -> Option<NodeId> {
+        self.0.home.get().map(|home| home.node)
+    }
+
+    /// 書く場面を替える。最後に書いていた場面として、端末に残す。
+    pub fn set_scene(&self, node: NodeId) {
+        self.0.home.set(Some(Home {
+            node,
+            part: Part::Body,
+        }));
+        self.0.spots.borrow_mut().set_last(node);
+        self.save_spots();
+    }
+
+    /// この端末で覚えている、場面の位置。
+    pub fn seat(&self, node: NodeId) -> Option<Seat> {
+        self.0.spots.borrow().seat(node)
+    }
+
+    /// 場面の位置を覚える。端末に書くのは [`Self::save_spots`]。
+    pub fn keep_seat(&self, node: NodeId, seat: Seat) {
+        self.0.spots.borrow_mut().remember(node, seat);
+    }
+
+    /// 覚えた位置を端末に書く。場面を移るときと、ページを隠す・離れるときだけ呼ぶ。
+    pub fn save_spots(&self) {
+        crate::spots::save(&self.0.name, &self.0.spots.borrow());
+    }
+
+    /// 試験と写真のために、作品の最後に木を足す。書けなければ偽。
+    pub fn seed_tree(&self, seeds: &[app::TreeSeed]) -> bool {
+        let Ok(session) = &self.0.session else {
+            return false;
+        };
+        session
+            .update(|work, now| work.seed_tree(seeds, now))
+            .is_ok()
+    }
+
+    /// 作品の今の状態を読む。開けていなければ `None`。
+    pub fn with_state<R>(&self, read: impl FnOnce(&State) -> R) -> Option<R> {
+        let session = self.0.session.as_ref().ok()?;
+        session.read(|work| work.view().map(read))
     }
 
     pub fn title(&self) -> String {
@@ -231,6 +283,11 @@ impl Inner {
         };
         if session.read(|work| work.is_saved()) {
             let _ = session.update(|work, now| work.remember(spot.home, spot.pos, now));
+            // この端末で最後に書いていた場面。違うときだけ端末に書く
+            if self.spots.borrow().last() != Some(spot.home.node) {
+                self.spots.borrow_mut().set_last(spot.home.node);
+                crate::spots::save(&self.name, &self.spots.borrow());
+            }
         }
     }
 

@@ -46,7 +46,7 @@ pub use popup::{
     tools_frame,
 };
 pub use rail::{Rail, rail, rail_width};
-pub use rows::{Entry, Rows, rows};
+pub use rows::{Entry, Rows, plain_rows, rows};
 pub use settings::{
     Group, Setting, categories, category_row, fold, item_row, search, settings_backdrop,
     settings_card,
