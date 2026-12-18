@@ -25,6 +25,11 @@ pub const COVER_LINES: usize = 4;
 /// 表紙の余白。
 const PAD: f32 = 14.;
 
+/// 文の続きの字の大きさ・行の送り・行の数。
+const EXCERPT_SIZE: f32 = 11.;
+const EXCERPT_PITCH: f32 = 16.;
+const EXCERPT_LINES: usize = 3;
+
 /// 表紙の中身。
 pub struct Cover {
     /// 作品の名前。表紙の色を決める
@@ -34,6 +39,8 @@ pub struct Cover {
     pub count: Option<String>,
     /// 最後に書いた日（「12月8日」）
     pub date: Option<String>,
+    /// 文の続き（本文の頭）。題名の下に、3行まで薄く出す
+    pub excerpt: Option<String>,
     /// 幅。高さは 4/3 倍
     pub width: f32,
     /// 描いた場所を書き込む入れ物（試験の `probe` が読む）。`book` は表紙の全体、`title` は題名の行の欄
@@ -293,6 +300,27 @@ pub fn cover(spec: Cover, cx: &App) -> Div {
             .h(px(pitch))
             .child(typeset::draw(&fitted, ink))
     });
+    let excerpt = spec
+        .excerpt
+        .as_deref()
+        .map(str::trim)
+        .filter(|text| !text.is_empty())
+        .map(|text| {
+            let line_spec = Spec {
+                flow: Flow::Horizontal,
+                size: EXCERPT_SIZE,
+                pitch: EXCERPT_PITCH,
+                extent,
+                max_lines: EXCERPT_LINES,
+            };
+            let fitted = typeset::fit(text, Face::Body, line_spec, Keep::Head);
+            div()
+                .flex_none()
+                .relative()
+                .mt(px(6.))
+                .child(typeset::draw(&fitted, faded(ink, 0.7)))
+                .child(mark(&spec.marks.excerpt))
+        });
     let meta = div()
         .flex_none()
         .flex()
@@ -322,7 +350,8 @@ pub fn cover(spec: Cover, cx: &App) -> Div {
                 .flex_col()
                 .overflow_hidden()
                 .children(lines)
-                .child(mark(&spec.marks.title)),
+                .child(mark(&spec.marks.title))
+                .children(excerpt),
         )
         .child(meta);
     dressed(base, &skin)
@@ -425,14 +454,14 @@ pub fn lead(
                 .child(typeset::draw(&fitted, ink))
                 .child(mark(&spec.marks.title)),
         )
-        .child(
+        .children((!meta.is_empty()).then(|| {
             div()
                 .flex_none()
                 .text_size(px(12.))
                 .line_height(px(16.))
                 .text_color(faded(ink, 0.9))
-                .child(meta),
-        );
+                .child(meta)
+        }));
     let resume = crate::filled("resume", window, cx)
         .on_click(move |event, window, cx| on_open(event, window, cx))
         .child(mark(&spec.marks.resume))
