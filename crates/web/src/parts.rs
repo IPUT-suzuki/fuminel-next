@@ -734,6 +734,7 @@ impl PartsPage {
                             count: ui::count_label(count),
                             date: meta.then(|| "12月8日".to_owned()),
                             width: 156.,
+                            marks: ui::Marks::default(),
                         };
                         ui::cover(spec, cx)
                     }),
