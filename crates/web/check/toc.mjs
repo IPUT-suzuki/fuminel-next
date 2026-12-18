@@ -185,6 +185,56 @@ export const checkToc = async ({ check, checkSpeed, fast, server }) => {
       }, options)
     }
 
+    /** 足す印（`toc:add-…`）を押す。面は開いておく。 */
+    const add = async (screen, name) => {
+      const now = await screen.until((now) => now.side === 'toc' && now.spots?.[`toc:add-${name}`])
+      const spot = now.spots[`toc:add-${name}`]
+      await at(screen).tap(spot.x, spot.y)
+    }
+
+    await check(`目次：${env.name}：「＋話」「＋場面」「＋章」で足した場面が開く${env.phone ? '、面は開いたまま' : ''}`, async ({ context }) => {
+      const screen = await open(context)
+      await first(screen, 'ひとつめ')
+      await show(screen)
+      // 今の場面は、題名の無い話の場面1つ。「＋場面」で、その話の中に2つ目ができる
+      await add(screen, 'scene')
+      let now = await screen.until((now) => now.scene === '場面 2')
+      assert.equal(await screen.text(), '', '足した場面に、前の場面の本文が残っている')
+      assert.deepEqual([now.tocLines, now.toast], [3, '場面を足しました'])
+      // 「＋話」は話の後ろ、「＋章」は作品の最後。どちらも、足した場面に移る
+      await add(screen, 'episode')
+      now = await screen.until((now) => now.tocLines === 4)
+      assert.deepEqual([now.scene, now.toast], ['無題の話', '話を足しました'])
+      await add(screen, 'chapter')
+      now = await screen.until((now) => now.tocLines === 6)
+      assert.deepEqual([now.scene, now.toast], ['無題の話', '章を足しました'])
+      // 章と、その中の話の2行が最後に増え、今の行の印は1つだけ
+      assert.deepEqual(now.toc.slice(-2).map((row) => row.kind), ['chapter', 'scene'])
+      assert.equal(now.toc.filter((row) => row.current).length, 1, '今の行の印が1つではない')
+      assert.equal(now.toc.at(-1).current, true, '足した場面が今の行になっていない')
+      assert.equal(now.side, 'toc', env.phone ? 'スマホで面が閉じた' : '面が閉じた')
+      // 元の場面の本文は残っている
+      assert.equal(await pick(screen, '場面 1'), 'ひとつめ')
+      assert.deepEqual(screen.errors, [])
+    }, options)
+
+    await check(`目次：${env.name}：「＋話」の連打で、押した数だけ増える`, async ({ context }) => {
+      const screen = await open(context)
+      await inWork(screen)
+      const now = await show(screen)
+      const spot = await screen.until((now) => now.spots?.['toc:add-episode'])
+      assert.equal(now.tocLines, 1)
+      await at(screen).mash([spot.spots['toc:add-episode'].x, spot.spots['toc:add-episode'].y], 5)
+      const after = await screen.until((now) => now.tocLines === 6)
+      await screen.quiet(300)
+      const last = await screen.probe()
+      assert.equal(last.tocLines, 6, '押した数と増えた数が違う')
+      assert.equal(last.toc.filter((row) => row.current).length, 1)
+      assert.equal(last.toc.at(-1).current, true, '最後に足した場面が開いていない')
+      assert.equal(after.side, 'toc')
+      assert.deepEqual(screen.errors, [])
+    }, options)
+
     await check(`目次：${env.name}：開き直すと、最後に書いた場面と位置から始まる`, async ({ context }) => {
       const screen = await open(context)
       await first(screen, 'ひとつめ')
