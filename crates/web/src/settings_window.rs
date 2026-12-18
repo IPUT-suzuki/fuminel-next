@@ -7,8 +7,9 @@ use std::{cell::Cell, cell::RefCell, collections::HashMap, rc::Rc};
 use gpui::{
     AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, Entity, EventEmitter,
     FocusHandle, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
-    ParentElement as _, Pixels, Render, StatefulInteractiveElement as _, Styled as _, Subscription,
-    Window, div, prelude::FluentBuilder as _, px,
+    ParentElement as _, Pixels, Render, ScrollHandle, SharedString,
+    StatefulInteractiveElement as _, Styled as _, Subscription, WeakEntity, Window, div,
+    prelude::FluentBuilder as _, px,
 };
 use js_sys::{Object, Reflect};
 use ui::{Group, Icon, InputEvent, InputState, Setting, typeset};
@@ -17,6 +18,7 @@ use wasm_bindgen::JsValue;
 use crate::{
     settings::{self, SIZES, Settings},
     sheet::measured,
+    typefaces,
 };
 
 /// 部品を名前のどこに置くか。
@@ -26,7 +28,13 @@ enum Place {
     Side,
     /// いつも名前の下。幅いっぱい
     Under,
+    /// パソコンは名前の右（広め。折り返す）、スマホは下。キーの字のため
+    Keys,
+    /// 説明の1行だけ。名前を、太字にも下線にもせず、薄い字で出す
+    Note,
 }
+
+type Face = fn(&SettingsWindow, &Window, &App) -> AnyElement;
 
 /// 項目の表の1行。表の字（分類・名前・説明・探す言葉）と、部品を描く関数を1か所に持つ。
 #[derive(Clone, Copy)]
@@ -39,6 +47,31 @@ pub struct Item {
     values: fn() -> Vec<String>,
     /// 「画面で見る」の帯に残す。画面を見ながら替えたい項目に付ける
     peek: bool,
+    /// 押すと、同じ窓の中で一段深い面を開く項目の、その面。部品は「›」にする
+    opens: Option<Face>,
+}
+
+/// 分類「キーの一覧」。
+const KEYS: &str = "キーの一覧";
+
+/// `editor_view::SHOWN` の n 行目を、項目の1行にする。
+macro_rules! key_item {
+    ($n:literal) => {
+        Item {
+            setting: Setting {
+                id: concat!("key:", $n),
+                category: KEYS,
+                name: editor_view::SHOWN[$n].0,
+                about: "",
+                words: &["ショートカット", "キーボード", "キー"],
+            },
+            place: Place::Keys,
+            build: |_, _, cx| keys_control($n, cx),
+            values: Vec::new,
+            peek: false,
+            opens: None,
+        }
+    };
 }
 
 /// 項目の表。1行足すと、分類と検索と部品の三つに出る。ほかを直さなくてよい。
@@ -55,6 +88,7 @@ pub const ITEMS: &[Item] = &[
         build: direction_control,
         values: || vec!["1".into(), "0".into()],
         peek: true,
+        opens: None,
     },
     Item {
         setting: Setting {
@@ -68,6 +102,7 @@ pub const ITEMS: &[Item] = &[
         build: size_control,
         values: || SIZES.iter().map(|(size, _)| size.to_string()).collect(),
         peek: true,
+        opens: None,
     },
     Item {
         setting: Setting {
@@ -89,6 +124,7 @@ pub const ITEMS: &[Item] = &[
         build: look_control,
         values: Vec::new,
         peek: true,
+        opens: None,
     },
     Item {
         setting: Setting {
@@ -107,6 +143,7 @@ pub const ITEMS: &[Item] = &[
                 .collect()
         },
         peek: true,
+        opens: None,
     },
     Item {
         setting: Setting {
@@ -130,6 +167,7 @@ pub const ITEMS: &[Item] = &[
         build: accent_control,
         values: Vec::new,
         peek: true,
+        opens: None,
     },
     Item {
         setting: Setting {
@@ -143,6 +181,7 @@ pub const ITEMS: &[Item] = &[
         build: corner_control,
         values: Vec::new,
         peek: false,
+        opens: None,
     },
     Item {
         setting: Setting {
@@ -156,6 +195,7 @@ pub const ITEMS: &[Item] = &[
         build: motion_control,
         values: Vec::new,
         peek: false,
+        opens: None,
     },
     Item {
         setting: Setting {
@@ -169,8 +209,138 @@ pub const ITEMS: &[Item] = &[
         build: zoom_control,
         values: Vec::new,
         peek: false,
+        opens: None,
+    },
+    Item {
+        setting: Setting {
+            id: "key-note",
+            category: KEYS,
+            name: "Mac では、Ctrl の代わりに Command も使えます。",
+            about: "",
+            words: &[],
+        },
+        place: Place::Note,
+        build: |_, _, _| div().into_any_element(),
+        values: Vec::new,
+        peek: false,
+        opens: None,
+    },
+    key_item!(0),
+    key_item!(1),
+    key_item!(2),
+    key_item!(3),
+    key_item!(4),
+    key_item!(5),
+    key_item!(6),
+    key_item!(7),
+    key_item!(8),
+    key_item!(9),
+    key_item!(10),
+    key_item!(11),
+    Item {
+        setting: Setting {
+            id: "fonts",
+            category: "このアプリ",
+            name: "使っている書体",
+            about: "",
+            words: &["フォント", "ライセンス", "OFL", "著作権"],
+        },
+        place: Place::Side,
+        build: chevron_control,
+        values: Vec::new,
+        peek: false,
+        opens: Some(fonts_face),
     },
 ];
+
+/// キーの字。1つずつ小さな枠に入れ、狭ければ折り返す。
+fn keys_control(at: usize, cx: &App) -> AnyElement {
+    let colors = ui::palette(cx);
+    div()
+        .w_full()
+        .flex()
+        .flex_wrap()
+        .justify_end()
+        .gap(px(6.))
+        .children(editor_view::SHOWN[at].1.iter().map(|key| {
+            div()
+                .px(px(8.))
+                .py(px(2.))
+                .rounded(px(5.))
+                .border_1()
+                .border_color(colors.line)
+                .text_size(ui::SMALL)
+                .child(*key)
+        }))
+        .into_any_element()
+}
+
+/// 押すと一段深い面を開く項目の部品。
+fn chevron_control(_: &SettingsWindow, _: &Window, cx: &App) -> AnyElement {
+    div()
+        .w_full()
+        .flex()
+        .justify_end()
+        .text_color(ui::palette(cx).muted)
+        .child("›")
+        .into_any_element()
+}
+
+/// 「使っている書体」の面。書体ごとに名前・使う所・著作権の行・ライセンス、いちばん下にライセンスの全文。
+fn fonts_face(win: &SettingsWindow, window: &Window, cx: &App) -> AnyElement {
+    let colors = ui::palette(cx);
+    let faces = typefaces::TYPEFACES.iter().map(|face| {
+        div()
+            .w_full()
+            .py(px(14.))
+            .border_b_1()
+            .border_color(colors.line)
+            .flex()
+            .flex_col()
+            .gap(px(2.))
+            .child(div().font_weight(FontWeight::BOLD).child(face.name))
+            .child(div().text_color(colors.muted).child(face.used_for))
+            .child(
+                div()
+                    .text_size(ui::SMALL)
+                    .text_color(colors.muted)
+                    .child(face.copyright),
+            )
+            .child(div().text_size(ui::SMALL).child(typefaces::LICENSE_NAME))
+    });
+    let me = win.me.clone();
+    let toggle = ui::button("settings-license", window, cx)
+        .on_click(move |_, _, cx| {
+            me.update(cx, |this, cx| {
+                this.license = !this.license;
+                cx.notify();
+            })
+            .ok();
+        })
+        .child(win.spot("settings:license"))
+        .child(if win.license {
+            "ライセンスの全文を閉じる"
+        } else {
+            "ライセンスの全文"
+        });
+    div()
+        .w_full()
+        .flex()
+        .flex_col()
+        .children(faces)
+        .child(div().py(px(14.)).child(toggle))
+        .when(win.license, |this| {
+            this.child(
+                div()
+                    .w_full()
+                    .pb(px(16.))
+                    .text_size(ui::SMALL)
+                    .text_color(colors.muted)
+                    .child(typefaces::LICENSE_TEXT),
+            )
+        })
+        .into_any_element()
+}
 
 const CORNERS: [(ui::Corner, &str); 3] = [
     (ui::Corner::Sharp, "角ばる"),
@@ -378,6 +548,15 @@ pub struct SettingsWindow {
     in_work: bool,
     /// 見本を最後に組んだ結果：縦書きか、大きさ、行の数
     preview: Cell<Option<(bool, u8, usize)>>,
+    /// 一段深い面を開いている項目の id
+    deeper: Option<&'static str>,
+    /// 書体の面で、ライセンスの全文を開いている
+    license: bool,
+    /// 一段深い面の送り
+    deep_scroll: ScrollHandle,
+    /// 探す欄に焦点があるまま描いた。変換を受ける仕組みは、焦点が着いた次の絵から効く
+    search_focused: Cell<bool>,
+    me: WeakEntity<Self>,
     _events: Vec<Subscription>,
 }
 
@@ -392,6 +571,7 @@ impl SettingsWindow {
                 let text = input.read(cx).value().to_string();
                 if text != this.query {
                     this.query = text;
+                    this.deeper = None;
                     cx.notify();
                 }
             }
@@ -412,6 +592,11 @@ impl SettingsWindow {
             peek_settled: false,
             in_work: false,
             preview: Cell::new(None),
+            deeper: None,
+            license: false,
+            deep_scroll: ScrollHandle::new(),
+            search_focused: Cell::new(false),
+            me: cx.weak_entity(),
             _events: vec![typed, observed],
         }
     }
@@ -427,7 +612,7 @@ impl SettingsWindow {
 
     /// 今の分類に、「画面で見る」で帯に残す項目があるか。「書く画面」は作品の中だけ。探している間は無い。
     fn can_peek(&self) -> bool {
-        if !self.open || !self.query.trim().is_empty() {
+        if !self.open || !self.query.trim().is_empty() || self.deeper.is_some() {
             return false;
         }
         let items = self.items();
@@ -473,6 +658,7 @@ impl SettingsWindow {
             self.opened_at = Some(web_time::Instant::now());
             self.level = Level::Categories;
             self.peek = false;
+            self.deeper = None;
         }
         self.focus_in(window, cx);
         cx.notify();
@@ -485,6 +671,7 @@ impl SettingsWindow {
         }
         self.open = false;
         self.peek = false;
+        self.deeper = None;
         self.query.clear();
         self.input
             .update(cx, |input, cx| input.set_value("", window, cx));
@@ -568,7 +755,9 @@ impl SettingsWindow {
         div()
             .relative()
             .when(below, |this| this.w_full())
-            .when(!below, |this| this.w(px(190.)))
+            .when(!below, |this| {
+                this.w(px(if row.place == Place::Keys { 300. } else { 190. }))
+            })
             .child((row.build)(self, window, cx))
             .child(self.spot(format!("settings:{}", item.id)))
             .into_any_element()
@@ -581,13 +770,69 @@ impl SettingsWindow {
             .map(|row| row.place);
         let below = match place {
             Some(Place::Under) => true,
-            Some(Place::Side) => ui::is_narrow(window),
+            Some(Place::Side | Place::Keys) => ui::is_narrow(window),
+            Some(Place::Note) => true,
             None => false,
         };
+        if place == Some(Place::Note) {
+            return div()
+                .relative()
+                .w_full()
+                .py(px(14.))
+                .text_size(ui::SMALL)
+                .text_color(ui::palette(cx).muted)
+                .child(item.name)
+                .child(self.spot(format!("settings:item:{}", item.id)))
+                .into_any_element();
+        }
         let control = self.control(item, below, window, cx);
-        ui::item_row(item.name, item.about, control, below, cx)
+        let row = ui::item_row(item.name, item.about, control, below, cx)
             .relative()
-            .child(self.spot(format!("settings:item:{}", item.id)))
+            .child(self.spot(format!("settings:item:{}", item.id)));
+        let opens = ITEMS
+            .iter()
+            .any(|row| row.setting.id == item.id && row.opens.is_some());
+        if !opens {
+            return row.into_any_element();
+        }
+        let (id, me) = (item.id, self.me.clone());
+        row.id(SharedString::from(format!("settings-row-{id}")))
+            .cursor_pointer()
+            .on_click(move |_, _, cx| {
+                me.update(cx, |this, cx| {
+                    this.deeper = Some(id);
+                    this.license = false;
+                    cx.notify();
+                })
+                .ok();
+            })
+            .into_any_element()
+    }
+
+    /// 今開いている一段深い面の項目。
+    fn deep_item(&self) -> Option<&'static Item> {
+        let id = self.deeper?;
+        ITEMS.iter().find(|row| row.setting.id == id)
+    }
+
+    /// 一段深い面の本体。
+    fn render_deeper(&self, item: &Item, window: &Window, cx: &App) -> AnyElement {
+        item.opens
+            .map_or_else(|| div().into_any_element(), |face| face(self, window, cx))
+    }
+
+    /// 一段深い面の見出し。左に「戻る」、右に項目の名前。
+    fn deeper_back(&self, with_label: bool, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let colors = ui::palette(cx).clone();
+        ui::quiet("settings-back", window, cx)
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.deeper = None;
+                this.license = false;
+                cx.notify();
+            }))
+            .child(self.spot("settings:back"))
+            .child(Icon::Back.shown(colors.text, 16., cx))
+            .when(with_label, |this| this.child("戻る"))
             .into_any_element()
     }
 
@@ -717,6 +962,7 @@ impl SettingsWindow {
             )
             .on_click(cx.listener(move |this, _, _, cx| {
                 this.category = at;
+                this.deeper = None;
                 this.level = Level::Items;
                 cx.notify();
             }))
@@ -891,10 +1137,25 @@ impl SettingsWindow {
                         cx,
                     )),
             );
-        let body = if searching {
+        let deep = self.deep_item();
+        let body = if let Some(item) = deep {
+            self.render_deeper(item, window, cx)
+        } else if searching {
             self.render_hits(&items, &groups, window, cx)
         } else {
             self.render_category_items(&items, category, window, cx)
+        };
+        let head = match deep {
+            Some(item) => div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .child(self.deeper_back(true, window, cx))
+                .child(self.heading(item.setting.name, cx))
+                .into_any_element(),
+            None => self.heading(heading, cx),
         };
         let right = div()
             .flex_1()
@@ -911,13 +1172,18 @@ impl SettingsWindow {
                     .px(px(20.))
                     .pt(px(14.))
                     .pb(px(6.))
-                    .child(self.heading(heading, cx))
+                    .child(head)
                     .children(self.peek_button(window, cx))
                     .child(self.close_button(window, cx)),
             )
             .child(
                 div()
-                    .id("settings-items")
+                    .id(if deep.is_some() {
+                        "settings-deep"
+                    } else {
+                        "settings-items"
+                    })
+                    .when(deep.is_some(), |this| this.track_scroll(&self.deep_scroll))
                     .flex_1()
                     .min_h_0()
                     .overflow_y_scroll()
@@ -962,8 +1228,20 @@ impl SettingsWindow {
         } else {
             Vec::new()
         };
+        let deep = self.deep_item();
         let second = self.level == Level::Items && !searching;
-        let bar = if second {
+        let bar = if let Some(item) = deep {
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(12.))
+                .h(px(52.))
+                .child(self.deeper_back(false, window, cx))
+                .child(self.heading(item.setting.name, cx))
+                .child(self.close_button(window, cx))
+        } else if second {
             div()
                 .flex_none()
                 .flex()
@@ -995,7 +1273,18 @@ impl SettingsWindow {
                 .child(self.heading("設定", cx))
                 .child(self.close_button(window, cx))
         };
-        let body: AnyElement = if second {
+        let body: AnyElement = if let Some(item) = deep {
+            div()
+                .id("settings-deep")
+                .track_scroll(&self.deep_scroll)
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .px(px(16.))
+                .pb(px(16.))
+                .child(self.render_deeper(item, window, cx))
+                .into_any_element()
+        } else if second {
             div()
                 .id("settings-items")
                 .flex_1()
@@ -1059,6 +1348,23 @@ impl SettingsWindow {
             }
             .into(),
         );
+        set(
+            "settingsDepth",
+            self.deep_item()
+                .filter(|_| self.open)
+                .map_or(JsValue::NULL, |item| item.setting.name.into()),
+        );
+        let scroll = Object::new();
+        let offset = self.deep_scroll.offset();
+        let max = self.deep_scroll.max_offset();
+        let _ = Reflect::set(&scroll, &"top".into(), &f32::from(-offset.y).into());
+        let _ = Reflect::set(&scroll, &"max".into(), &f32::from(max.y).into());
+        set("settingsDeepScroll", scroll.into());
+        set(
+            "settingsSearchFocused",
+            (self.open && self.search_focused.get()).into(),
+        );
+        set("settingsLicense", (self.open && self.license).into());
         set("settingsQuery", self.query.as_str().into());
         let searching = !self.query.trim().is_empty();
         set(
@@ -1133,9 +1439,10 @@ impl Render for SettingsWindow {
             return div().into_any_element();
         }
         // 窓が出ている間は、焦点を窓の中に置く（Esc を受けるため）
+        let search = gpui::Focusable::focus_handle(self.input.read(cx), cx);
+        self.search_focused.set(search.is_focused(window));
         if std::mem::take(&mut self.focus_input) {
-            let focus = gpui::Focusable::focus_handle(self.input.read(cx), cx);
-            window.focus(&focus, cx);
+            window.focus(&search, cx);
         } else if !self.focus.contains_focused(window, cx) {
             window.focus(&self.focus, cx);
         }
@@ -1182,4 +1489,42 @@ pub fn rail_foot(
             .child(measured(bounds))
             .into_any_element(),
     ]
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// キーの一覧の項目は、`SHOWN` の行と1つずつ対応する。
+    #[test]
+    fn key_items_follow_the_shown_table() {
+        let keys: Vec<&Item> = ITEMS
+            .iter()
+            .filter(|row| row.setting.category == KEYS && row.setting.id.starts_with("key:"))
+            .collect();
+        assert_eq!(keys.len(), editor_view::SHOWN.len());
+        for (row, (name, _)) in keys.iter().zip(editor_view::SHOWN) {
+            assert_eq!(row.setting.name, *name);
+        }
+    }
+
+    /// 本文の割り当てに無いキー（保存）は、Web 版の入口の割り当てにある。
+    #[test]
+    fn keys_outside_the_editor_are_bound_by_the_screen() {
+        assert!(editor_view::ELSEWHERE.contains(&"Ctrl+S"));
+        let bound = crate::screen::key_bindings();
+        assert!(bound.iter().any(|binding| {
+            matches!(binding.keystrokes(), [one] if one.key() == "s" && one.modifiers().control)
+        }));
+    }
+
+    /// 項目の id は重ならない。
+    #[test]
+    fn item_ids_are_unique() {
+        let mut ids: Vec<&str> = ITEMS.iter().map(|row| row.setting.id).collect();
+        ids.sort_unstable();
+        let before = ids.len();
+        ids.dedup();
+        assert_eq!(before, ids.len());
+    }
 }
