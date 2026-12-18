@@ -1150,7 +1150,7 @@ for (const phone of [false, true]) {
       assert.equal(await first.text(), '前あ')
       await eventually(field, (value) => value === '前あ', '入力欄が本文（前あ）にそろわない')
       assert.deepEqual(first.errors, [])
-    }, phone ? PHONE_SCREEN : undefined)
+    }, { ...(phone ? PHONE_SCREEN : {}), needs: ['realIme'] })
   }
 }
 
