@@ -525,6 +525,9 @@ for (const [name, key] of [['メニューキー', 'ContextMenu'], ['Shift+F10', 
   await check(`${name}で本文のメニューが開き、矢印と Enter で選べる（縦書き・横書き）`, async ({ open }) => {
     for (const direction of ['vertical', 'horizontal']) {
       const screen = await open(`localStorage.setItem('fuminel-direction', '${direction}'); (${watchMenus})()`)
+      // 前の向きのタブの鍵が残っていると、読むだけで開き、打鍵が本文に入らない（#353）
+      const opening = await screen.probe()
+      assert.equal(opening.mode, 'Writable', `書けるタブで開かない：${direction}、${JSON.stringify(opening)}`)
       await screen.press('Control+a', 'Delete')
       // 何も書いていない作品でも開く。押せるのは貼り付けと、すべて選択
       await screen.press(key)

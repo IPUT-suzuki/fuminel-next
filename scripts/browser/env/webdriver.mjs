@@ -576,6 +576,7 @@ class Page {
       this.closed = true
       // 閉じたあとは「今の窓」が無くなり、次の操作（新しい窓を開くなど）が「no such window」になる。残った窓へ移しておく
       const remaining = await this.driver.session('DELETE', '/window')
+      this.context.closedAt = Date.now()
       this.context.pages_ = this.context.pages_.filter((page) => page !== this)
       const next = remaining?.[0] ?? this.context.unused
       if (next) await this.driver.session('POST', '/window', { handle: next })
@@ -625,6 +626,8 @@ class Context {
     this.pages_ = []
     this.current = undefined
     this.unused = undefined
+    /** 窓を閉じる命令が返った時刻。ページが無くなる（鍵が放される）のは、これより遅れる（#353）。 */
+    this.closedAt = undefined
     this.inits = []
     this.media = {}
     this.size = options.viewport ?? { width: 900, height: 640 }
@@ -639,6 +642,7 @@ class Context {
     this.pages_ = []
     this.current = undefined
     this.unused = undefined
+    this.closedAt = undefined
     this.queue = Promise.resolve()
   }
 
