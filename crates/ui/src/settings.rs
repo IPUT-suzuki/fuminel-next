@@ -47,6 +47,13 @@ pub fn categories(items: &[Setting]) -> Vec<&'static str> {
     found
 }
 
+/// 「この端末の保存」の使っている量の字。1MB（1,000,000バイト）未満は「1MB未満」、1,000MB 未満は小数1桁の「12.3MB」、
+/// それ以上は小数1桁の「1.2GB」。丸めて 1,000.0MB になるときは「1.0GB」にする。
+pub fn used_text(bytes: u64) -> String {
+    let _ = bytes;
+    todo!("#470")
+}
+
 /// 比べる前にそろえる。全角の英数字と記号を半角に、英字を小文字に、カタカナをひらがなにする。
 pub fn fold(text: &str) -> String {
     text.chars()
@@ -401,6 +408,112 @@ mod tests {
         assert!(search(&ITEMS, "").is_empty());
         assert!(search(&ITEMS, " 　 ").is_empty());
         assert!(search(&ITEMS, "ありません").is_empty());
+    }
+
+    #[test]
+    fn used_bytes_are_written_in_mb_and_gb() {
+        assert_eq!(used_text(0), "1MB未満");
+        assert_eq!(used_text(999_999), "1MB未満");
+        assert_eq!(used_text(1_000_000), "1.0MB");
+        assert_eq!(used_text(12_345_678), "12.3MB");
+        assert_eq!(used_text(999_940_000), "999.9MB");
+        assert_eq!(used_text(999_960_000), "1.0GB");
+        assert_eq!(used_text(1_000_000_000), "1.0GB");
+        assert_eq!(used_text(1_234_000_000), "1.2GB");
+    }
+
+    /// 項目60個・分類12個でも、分類は表の順に重ならず、検索は1つだけを見つける。
+    #[test]
+    fn sixty_items_in_twelve_categories_keep_working() {
+        let names: Vec<&'static str> = (0..60)
+            .map(|n| &*Box::leak(format!("仮の項目 {n}").into_boxed_str()))
+            .collect();
+        let groups: Vec<&'static str> = (0..12)
+            .map(|n| &*Box::leak(format!("仮の分類 {n}").into_boxed_str()))
+            .collect();
+        let items: Vec<Setting> = names
+            .iter()
+            .enumerate()
+            .map(|(n, name)| {
+                let id: &'static str = Box::leak(format!("fake{n}").into_boxed_str());
+                item(id, groups[n % 12], name, "", &[])
+            })
+            .collect();
+        assert_eq!(categories(&items), groups);
+        let hits = search(&items, "仮の項目 59");
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].items, [59]);
+        assert_eq!(search(&items, "仮の分類 11")[0].items.len(), 5);
+        assert_eq!(
+            search(&items, "仮の項目")
+                .iter()
+                .map(|g| g.items.len())
+                .sum::<usize>(),
+            60
+        );
+    }
+
+    /// 設定の窓の字は、見た目・窓と行の差し替え・明るさ・色のどの組でも、使う地の上で読める（比が4.5以上）。
+    /// 窓の地は「窓」の見た目、行の字は「一覧の行」の見た目、左の列は全体の見た目の帯で描く。
+    #[test]
+    fn the_window_text_is_readable_in_every_look_and_color() {
+        use crate::{
+            color::contrast,
+            look::{ACCENTS, Part, Tuning, apply},
+        };
+        let mut worst = (f32::MAX, String::new());
+        for kind in Kind::ALL {
+            for dialog in std::iter::once(None).chain(Kind::ALL.map(Some)) {
+                for row in std::iter::once(None).chain(Kind::ALL.map(Some)) {
+                    for dark in [false, true] {
+                        for accent in std::iter::once(None).chain(ACCENTS.map(|(c, _)| Some(c))) {
+                            let mut tuning = Tuning {
+                                accent,
+                                ..Tuning::default()
+                            };
+                            tuning.parts[Part::Dialog.index()] = dialog;
+                            tuning.parts[Part::Row.index()] = row;
+                            let look = apply(kind, &tuning, dark);
+                            let (window, rows) =
+                                (look.skin(Part::Dialog).c, look.skin(Part::Row).c);
+                            let main = &look.palette;
+                            let pairs = [
+                                ("窓の字と右の面", window.text, window.lift),
+                                ("行の字と右の面", rows.text, window.lift),
+                                ("行の薄い字と右の面", rows.muted, window.lift),
+                                ("全体の薄い字と右の面", main.muted, window.lift),
+                                ("窓の字と左の列", window.text, main.base),
+                                ("行の字と左の列", rows.text, main.base),
+                                ("行の薄い字と左の列", rows.muted, main.base),
+                                ("行の字と選んだ分類", rows.text, rows.tint),
+                            ];
+                            for (name, front, ground) in pairs {
+                                let ratio = contrast(front, ground);
+                                if ratio < worst.0 {
+                                    worst = (
+                                        ratio,
+                                        format!(
+                                            "{} 窓={} 行={} {} {:?} {name}",
+                                            kind.name(),
+                                            dialog.map_or("そのまま", Kind::name),
+                                            row.map_or("そのまま", Kind::name),
+                                            if dark { "暗い" } else { "明るい" },
+                                            accent.map(|c| format!("{c:06x}"))
+                                        ),
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            worst.0 >= 4.5,
+            "読めない組がある。いちばん低い：{:.2} {}",
+            worst.0,
+            worst.1
+        );
     }
 
     #[test]

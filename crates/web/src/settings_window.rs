@@ -651,6 +651,17 @@ impl SettingsWindow {
         }
     }
 
+    /// 焦点を持ちうる部品。試験の `probe` が、どれに焦点があるかを読む。
+    pub fn focus_holders(&self, cx: &App) -> Vec<(&'static str, FocusHandle)> {
+        vec![
+            ("settings", self.focus.clone()),
+            (
+                "search",
+                gpui::Focusable::focus_handle(self.input.read(cx), cx),
+            ),
+        ]
+    }
+
     /// 開く。開いていれば、焦点を置き直すだけ。
     pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         if !self.open {

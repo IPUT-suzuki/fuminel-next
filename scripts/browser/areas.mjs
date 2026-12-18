@@ -112,7 +112,7 @@ export const SOURCES = [
   { path: /^crates\/web\/src\/(settings|settings_window|typefaces)\.rs$/, areas: ['設定', '見た目'] },
   { path: /^crates\/web\/src\/(export|import)_window\.rs$/, areas: ['本棚', '目次'] },
   { path: /^crates\/web\/src\/looks\.rs$/, areas: ['見た目'] },
-  { path: /^crates\/ui\/src\/(settings|brightness)\.rs$/, areas: ['設定', '見た目'] },
+  { path: /^crates\/ui\/src\/(settings|saved|brightness)\.rs$/, areas: ['設定', '見た目'] },
   { path: /^crates\/(web\/src\/(side|spots)|app\/src\/toc)\.rs$/, areas: ['目次'] },
   { path: /^crates\/web\/src\/rescue\.rs$/, areas: ['保存'] },
   { path: /^crates\/web\/www\/(record|times|viewport)\.js$/, areas: ['記録'] },

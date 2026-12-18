@@ -28,6 +28,15 @@ use crate::{
     shelf_view::{ShelfEvent, ShelfView},
 };
 
+thread_local! {
+    /// 窓を描いた回数（試験用）。何もしていないとき、増えない
+    static DRAWS: Cell<u32> = const { Cell::new(0) };
+    /// 最後に描いたとき、焦点のあった部品の名前（試験用）
+    static HELD: Cell<Option<&'static str>> = const { Cell::new(None) };
+    /// 焦点のあった絵のあとに、焦点がどこにも無い絵を描いた回数（試験用）。焦点が外れたことを表す
+    static LOST: Cell<u32> = const { Cell::new(0) };
+}
+
 enum Place {
     Shelf {
         view: Entity<ShelfView>,
@@ -509,6 +518,9 @@ impl Desk {
             }
         }
         set("pending", self.travel.is_pending().into());
+        set("draws", f64::from(DRAWS.get()).into());
+        set("focus", HELD.get().into());
+        set("focusLost", f64::from(LOST.get()).into());
         let item = self.rail_item.get();
         if item.size.width > px(0.) {
             set("railX", f32::from(item.center().x).into());
@@ -669,11 +681,36 @@ impl Render for Desk {
             }
         };
         let rail = wide.then(|| self.render_rail(window, cx));
+        // 試験用：窓を描くたびに数え、そのとき焦点のある部品の名前を控える
+        let mut holders = self.settings.read(cx).focus_holders(cx);
+        if let Place::Work { screen, .. } = &self.place {
+            holders.push(("editor", screen.read(cx).editor_focus(cx)));
+        }
         div()
             .relative()
             .size_full()
             .bg(colors.background)
             .flex()
+            .child(
+                canvas(
+                    |_, _, _| (),
+                    move |_, (), window, cx| {
+                        DRAWS.set(DRAWS.get().wrapping_add(1));
+                        let held = holders
+                            .iter()
+                            .find(|(_, handle)| handle.is_focused(window))
+                            .map(|(name, _)| *name);
+                        // どれでもない焦点は「other」、焦点が無ければ空
+                        let held = held.or_else(|| window.focused(cx).map(|_| "other"));
+                        if held.is_none() && HELD.get().is_some() {
+                            LOST.set(LOST.get().wrapping_add(1));
+                        }
+                        HELD.set(held);
+                    },
+                )
+                .absolute()
+                .size_0(),
+            )
             .font_weight(FontWeight::NORMAL)
             // 場所を替える前から続く連打の押しは、新しい画面に届けない。本棚の行を連打して作品を開くと、残りの押しが
             // 本文の単語・段落を選び、次に打った字がそれを置き換えてしまう（#319）。根元の capture で止めると、

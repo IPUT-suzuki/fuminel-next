@@ -773,5 +773,384 @@ export const checkSettings = async ({ check, server }) => {
         assert.deepEqual(screen.errors, [])
       }, options)
     }
+    // --- 設定の窓を仕上げる（#470） ---
+    const shelfWith = (context, extra, look = 'margin') =>
+      Screen.openShelf(context, url(), `${direction(env)};localStorage.setItem('fuminel-look', '${look}');${extra}`)
+    /** 窓の中の項目を、見える所（窓の外へ出ない所）まで送る。パソコンはホイール、スマホは指。 */
+    const bring = async (screen, key) => {
+      for (let step = 0; step < 14; step++) {
+        const found = (await screen.probe()).settingsSpots?.[key]
+        if (found && found.y > 100 && found.y < (env.phone ? 600 : 500)) return found
+        if (env.phone) await drag(screen, 200, 560, 300)
+        else {
+          await screen.page.mouse.move(600, 380)
+          await screen.page.mouse.wheel(0, 160)
+          await screen.settle()
+        }
+      }
+      throw new Error(`${key} まで送れない：${Object.keys((await screen.probe()).settingsSpots ?? {})}`)
+    }
+    const pressAt = async (screen, key) => {
+      await bring(screen, key)
+      await press(screen, key)
+    }
+    const toCategoryOf = async (screen, name) => {
+      await openWindow(screen)
+      await press(screen, `settings:cat:${name}`)
+      await screen.until((now) => now.settingsCategory === name)
+    }
+    const PARTS = '部品ごとの見た目'
+    const BOOK = 12
+    const toParts = async (screen) => {
+      await toCategoryOf(screen, '見た目')
+      await pressAt(screen, 'settings:item:parts')
+      return screen.until((now) => now.settingsDepth === PARTS && now.settingsSpots[`settings:part:${BOOK}`])
+    }
+    const KINDS = ['machine', 'morph', 'cursor', 'margin', 'dot']
+
+    if (!env.phone) {
+      await check(`設定：${kind}：部品ごとの見た目で「本」を「ドット」にすると、本棚の背だけがドットになり、窓の見本も替わり、「全部を全体と同じに戻す」で戻る`, async ({ context }) => {
+        const screen = await shelfOf(context)
+        await shelfReady(screen)
+        await toParts(screen)
+        const before = await screen.probe()
+        assert.equal(before.settingsSpots['settings:parts-reset'], undefined, '差し替えが無いのに「全部を全体と同じに戻す」が出ている')
+        assert.deepEqual(before.partKinds, Array(13).fill('margin'))
+        await press(screen, `settings:part:${BOOK}`)
+        await screen.until((now) => now.settingsSpots[`settings:part:${BOOK}:same`] && now.settingsSpots[`settings:part:${BOOK}:dot`])
+        await press(screen, `settings:part:${BOOK}:dot`)
+        const now = await screen.until((now) => now.tuning === 'book=dot')
+        assert.equal(now.look, 'margin', '全体の見た目が替わった')
+        assert.deepEqual(now.partKinds, [...Array(12).fill('margin'), 'dot'], '本の背だけが替わる')
+        assert.equal(now.settingsParts[BOOK].own, 'dot')
+        assert.equal(now.settingsParts[BOOK].sample, 'dot', '窓の見本が替わっていない')
+        assert.deepEqual(now.settingsParts.slice(0, 12).map((part) => part.sample), Array(12).fill('margin'), '別の部品の見本が替わった')
+        // 閉じても、本棚の背はドットのまま
+        await closeWindow(screen)
+        assert.equal((await screen.probe()).partKinds[BOOK], 'dot')
+        // 戻す
+        await toParts(screen)
+        await press(screen, 'settings:parts-reset')
+        const reset = await screen.until((now) => now.tuning === '' && !now.settingsSpots['settings:parts-reset'])
+        assert.deepEqual(reset.partKinds, Array(13).fill('margin'))
+        assert.deepEqual(screen.errors, [])
+      }, options)
+
+      await check(`設定：${kind}：部品の差し替えは、開き直しても残る`, async ({ context }) => {
+        const screen = await shelfOf(context)
+        await shelfReady(screen)
+        await toParts(screen)
+        await press(screen, `settings:part:${BOOK}`)
+        await screen.until((now) => now.settingsSpots[`settings:part:${BOOK}:dot`])
+        await press(screen, `settings:part:${BOOK}:dot`)
+        await screen.until((now) => now.tuning === 'book=dot')
+        await screen.page.reload()
+        await screen.ready()
+        const now = await screen.probe()
+        assert.equal(now.tuning, 'book=dot')
+        assert.equal(now.partKinds[BOOK], 'dot')
+        assert.deepEqual(screen.errors, [])
+      }, options)
+
+      await check(`設定：${kind}：検索で「ボタン」と打つと「部品ごとの見た目」が出る`, async ({ context }) => {
+        const screen = await shelfOf(context)
+        await shelfReady(screen)
+        await openWindow(screen)
+        await type(screen, 'ボタン')
+        const now = await screen.until((now) => now.settingsSpots['settings:item:parts'])
+        assert.ok(now.settingsHits >= 1)
+        assert.deepEqual(screen.errors, [])
+      }, options)
+    } else {
+      await check(`設定：${kind}：見た目→部品ごとの見た目→部品→札と3段たどれて、「戻る」で1段ずつ戻る`, async ({ context }) => {
+        const screen = await shelfOf(context)
+        await shelfReady(screen)
+        await toParts(screen)
+        await press(screen, 'settings:part:0')
+        await screen.until((now) => now.settingsSpots['settings:part:0:same'] && now.settingsSpots['settings:part:0:dot'])
+        await press(screen, 'settings:part:0:dot')
+        const picked = await screen.until((now) => now.tuning === 'button=dot')
+        assert.equal(picked.partKinds[0], 'dot')
+        await press(screen, 'settings:back')
+        const items = await screen.until((now) => now.settingsDepth === null)
+        assert.equal(items.settingsLevel, 'items', '「戻る」1回で分類の一覧まで戻った')
+        assert.equal(items.settingsCategory, '見た目')
+        await press(screen, 'settings:back')
+        await screen.until((now) => now.settingsLevel === 'categories')
+        assert.deepEqual(screen.errors, [])
+      }, options)
+    }
+
+    // 組み合わせ
+    const toSaved = async (screen) => {
+      await toCategoryOf(screen, '見た目')
+      await bring(screen, 'settings:save')
+    }
+    /** 「名前を付けて残す」を押し、名前を打って決める。 */
+    const saveAs = async (screen, name) => {
+      await pressAt(screen, 'settings:save')
+      await screen.until((now) => now.settingsNaming && now.settingsSpots['rename:field'])
+      if (env.phone) {
+        await screen.commit(name)
+      } else {
+        await screen.press('Control+A')
+        await type(screen, name)
+      }
+      await screen.until((now) => now.settingsNaming?.value === name)
+      await press(screen, 'rename:ok')
+      return screen.until((now) => !now.settingsNaming && now.settingsSaved.includes(name))
+    }
+    const stored = (screen) => screen.page.evaluate(() => localStorage.getItem('fuminel-looks-saved'))
+
+    if (!env.phone) {
+      await check(`設定：${kind}：今の見た目に名前を付けて残し、ほかの見た目にしてから呼び出すと元に戻り、明るさは替わらず、開き直しても残る`, async ({ context }) => {
+        const screen = await workOf(context)
+        await screen.until((now) => now.place === 'work')
+        await toLooks(screen)
+        await press(screen, 'settings:look:machine')
+        await screen.until((now) => now.look === 'machine')
+        await pressAt(screen, 'settings:zoom:大きい')
+        await screen.until((now) => now.tuning === 'size=large')
+        await pressAt(screen, 'settings:save')
+        const naming = await screen.until((now) => now.settingsNaming)
+        assert.equal(naming.settingsNaming.value, '機材の組み合わせ', '名前の初めの字は「<見た目の名前>の組み合わせ」')
+        await screen.press('Escape') // 窓は閉じず、名前の窓だけを閉じる
+        await screen.until((now) => !now.settingsNaming && now.settingsOpen)
+        await saveAs(screen, '夜の机')
+        assert.match(await stored(screen), /夜の机/)
+        // ほかの見た目と明るさにする
+        await press(screen, 'settings:look:margin')
+        await screen.until((now) => now.look === 'margin')
+        await pressAt(screen, 'settings:zoom:ふつう')
+        await pressAt(screen, 'settings:theme:1')
+        await screen.until((now) => now.theme === 'dark' && now.tuning === '')
+        const other = await screen.probe()
+        assert.equal(other.settingsSavedMark, null, '今と同じ組み合わせが無いのに印が付いている')
+        await pressAt(screen, 'settings:saved:0')
+        const back = await screen.until((now) => now.look === 'machine' && now.tuning === 'size=large')
+        assert.equal(back.theme, 'dark', '明るさが替わった')
+        assert.equal(back.settingsSavedMark, 0, '今と同じ組み合わせに印が付いていない')
+        // 開き直しても残る
+        await screen.page.reload()
+        await screen.ready()
+        await toSaved(screen)
+        assert.deepEqual((await screen.probe()).settingsSaved, ['夜の机'])
+        assert.deepEqual(screen.errors, [])
+      }, options)
+
+      await check(`設定：${kind}：組み合わせの名前を変えられ、「…」から出る窓で新しい名前になる`, async ({ context }) => {
+        const screen = await shelfOf(context)
+        await shelfReady(screen)
+        await toCategoryOf(screen, '見た目')
+        await saveAs(screen, '甲')
+        await pressAt(screen, 'settings:saved-more:0')
+        await press(screen, 'settings:saved-rename')
+        const open = await screen.until((now) => now.settingsNaming)
+        assert.equal(open.settingsNaming.value, '甲', '名前を変える窓の初めの字は今の名前')
+        await screen.press('Control+A')
+        await type(screen, '乙')
+        await screen.until((now) => now.settingsNaming?.value === '乙')
+        await press(screen, 'rename:ok')
+        await screen.until((now) => !now.settingsNaming && now.settingsSaved[0] === '乙')
+        assert.deepEqual((await screen.probe()).settingsSaved, ['乙'])
+        assert.deepEqual(screen.errors, [])
+      }, options)
+
+      await check(`設定：${kind}：組み合わせを消すと一覧から無くなり、今の見た目は変わらない`, async ({ context }) => {
+        const screen = await shelfOf(context)
+        await shelfReady(screen)
+        await toCategoryOf(screen, '見た目')
+        await saveAs(screen, '甲')
+        const before = await screen.probe()
+        await pressAt(screen, 'settings:saved-more:0')
+        await press(screen, 'settings:saved-delete')
+        const ask = await screen.until((now) => now.settingsConfirm)
+        assert.equal(ask.settingsConfirm, '「甲」を消しますか。今の見た目は変わりません。')
+        await press(screen, 'settings:saved-delete-cancel')
+        await screen.until((now) => !now.settingsConfirm)
+        assert.deepEqual((await screen.probe()).settingsSaved, ['甲'], 'やめたのに消えた')
+        await pressAt(screen, 'settings:saved-more:0')
+        await press(screen, 'settings:saved-delete')
+        await screen.until((now) => now.settingsConfirm)
+        await press(screen, 'settings:saved-delete-ok')
+        const after = await screen.until((now) => !now.settingsConfirm && now.settingsSaved.length === 0)
+        assert.equal(after.look, before.look)
+        assert.equal(after.tuning, before.tuning)
+        assert.equal(await stored(screen), '', '端末に残ったまま')
+        assert.deepEqual(screen.errors, [])
+      }, options)
+
+      await check(`設定：${kind}：同じ名前と空の名前では残せない`, async ({ context }) => {
+        const screen = await shelfOf(context)
+        await shelfReady(screen)
+        await toCategoryOf(screen, '見た目')
+        await saveAs(screen, '甲')
+        await pressAt(screen, 'settings:save')
+        await screen.until((now) => now.settingsNaming)
+        await screen.press('Control+A')
+        await type(screen, '甲')
+        const same = await screen.until((now) => now.settingsNaming?.value === '甲')
+        assert.equal(same.settingsNaming.ok, false, '同じ名前で決められる')
+        assert.equal(same.settingsNaming.note, '同じ名前があります')
+        await screen.press('Control+A')
+        await screen.press('Backspace')
+        const empty = await screen.until((now) => now.settingsNaming?.value === '')
+        assert.equal(empty.settingsNaming.ok, false, '空の名前で決められる')
+        await press(screen, 'rename:ok')
+        assert.deepEqual((await screen.probe()).settingsSaved, ['甲'], '決められないのに増えた')
+        assert.deepEqual(screen.errors, [])
+      }, options)
+
+      await check(`設定：${kind}：20個あると「名前を付けて残す」が押せず、21個目は残せないと分かる`, async ({ context }) => {
+        const lines = Array.from({ length: 20 }, (_, n) => `machine\t\t名前${n}`).join('\\n')
+        const screen = await shelfWith(context, `localStorage.setItem('fuminel-looks-saved', '${lines}')`)
+        await shelfReady(screen)
+        await toCategoryOf(screen, '見た目')
+        await bring(screen, 'settings:save')
+        const full = await screen.probe()
+        assert.equal(full.settingsSaved.length, 20)
+        assert.equal(full.settingsSaveFull, true)
+        assert.equal(full.settingsSaveNote, '20個まで残せます。使わないものを消してください。')
+        await press(screen, 'settings:save')
+        await screen.settle()
+        assert.equal((await screen.probe()).settingsNaming, null, '20個あるのに名前の窓が開いた')
+        // 1つ消すと、また残せる
+        await pressAt(screen, 'settings:saved-more:0')
+        await press(screen, 'settings:saved-delete')
+        await screen.until((now) => now.settingsConfirm)
+        await press(screen, 'settings:saved-delete-ok')
+        const room = await screen.until((now) => now.settingsSaved.length === 19)
+        assert.equal(room.settingsSaveFull, false)
+        assert.deepEqual(screen.errors, [])
+      }, options)
+    } else {
+      await check(`設定：${kind}：名前を付ける窓で、変換して名前を打って残せる`, async ({ context }) => {
+        const screen = await shelfOf(context)
+        await shelfReady(screen)
+        await toCategoryOf(screen, '見た目')
+        await pressAt(screen, 'settings:save')
+        await screen.until((now) => now.settingsNaming && now.settingsSpots['rename:field'])
+        await screen.compose('よる')
+        await screen.commit('夜')
+        await screen.until((now) => now.settingsNaming?.value === '夜')
+        await press(screen, 'rename:ok')
+        const now = await screen.until((now) => !now.settingsNaming && now.settingsSaved.length === 1)
+        assert.deepEqual(now.settingsSaved, ['夜'])
+        assert.deepEqual(screen.errors, [])
+      }, options)
+    }
+
+    // この端末の保存
+    const STORAGE = 'この端末の保存'
+    const stub = (usage, kept, answer) =>
+      `(() => { let kept = ${kept}; Object.defineProperty(navigator, 'storage', { configurable: true, value: { estimate: async () => ({ usage: ${usage} }), persisted: async () => kept, persist: async () => { kept = ${answer}; return ${answer} } } }) })()`
+    const toStorage = async (screen) => {
+      await screen.page.evaluate((rows) => window.fuminel.seed_shelf(rows), books().slice(0, 4))
+      await screen.until((now) => now.books.length === 4)
+      await toCategoryOf(screen, STORAGE)
+      return screen.until((now) => now.settingsStorage && now.settingsStorage.usage !== '調べています')
+    }
+    if (!env.phone) {
+      await check(`設定：${kind}：「この端末の保存」に使っている量と作品の数が出る`, async ({ context }) => {
+        const screen = await shelfWith(context, stub(12_345_678, false, true))
+        await shelfReady(screen)
+        const now = await toStorage(screen)
+        assert.equal(now.settingsStorage.usage, '12.3MB')
+        assert.equal(now.settingsStorage.works, '4作品')
+        assert.equal(now.settingsStorage.kept, '頼んでいません')
+        assert.ok(now.settingsSpots['settings:keep'], '頼んでいないのに「頼む」が無い')
+        assert.deepEqual(screen.errors, [])
+      }, options)
+
+      await check(`設定：${kind}：保存の量を読めないブラウザでは「分かりません」と出て、窓は止まらない`, async ({ context }) => {
+        const screen = await shelfWith(context, `Object.defineProperty(navigator, 'storage', { configurable: true, value: undefined })`)
+        await shelfReady(screen)
+        const now = await toStorage(screen)
+        assert.equal(now.settingsStorage.usage, '分かりません')
+        assert.equal(now.settingsStorage.kept, '分かりません')
+        assert.equal(now.settingsSpots['settings:keep'], undefined)
+        assert.deepEqual(screen.errors, [])
+      }, options)
+
+      await check(`設定：${kind}：頼んでいないときに「頼む」を押すと「頼んであります」になる`, async ({ context }) => {
+        const screen = await shelfWith(context, stub(1000, false, true))
+        await shelfReady(screen)
+        await toStorage(screen)
+        await press(screen, 'settings:keep')
+        const now = await screen.until((now) => now.settingsStorage?.kept === '頼んであります')
+        assert.equal(now.settingsSpots['settings:keep'], undefined, '頼んだあとも「頼む」が残っている')
+        assert.equal(now.settingsStorage.usage, '1MB未満')
+        assert.deepEqual(screen.errors, [])
+      }, options)
+
+      await check(`設定：${kind}：「頼む」をブラウザが断ると「ブラウザが断りました」と出る`, async ({ context }) => {
+        const screen = await shelfWith(context, stub(1000, false, false))
+        await shelfReady(screen)
+        await toStorage(screen)
+        await press(screen, 'settings:keep')
+        const now = await screen.until((now) => now.settingsStorage?.kept === 'ブラウザが断りました')
+        assert.equal(now.settingsStorage.note, '空きが足りないとき、ブラウザが消すことがあります。')
+        assert.deepEqual(screen.errors, [])
+      }, options)
+    } else {
+      await check(`設定：${kind}：「頼む」を指で押すと状態が替わる`, async ({ context }) => {
+        const screen = await shelfWith(context, stub(1000, false, true))
+        await shelfReady(screen)
+        await toStorage(screen)
+        await pressAt(screen, 'settings:keep')
+        await screen.until((now) => now.settingsStorage?.kept === '頼んであります')
+        assert.deepEqual(screen.errors, [])
+      }, options)
+    }
+
+    // スマホの目次の面の「設定」
+    if (env.phone) {
+      await check(`設定：${kind}：目次の面の「設定」で窓が開き、閉じると目次の面に戻る`, async ({ context }) => {
+        const screen = await workOf(context)
+        await screen.until((now) => now.place === 'work' && now.spots?.['bar:toc'])
+        const bar = (await screen.probe()).spots['bar:toc']
+        await at(screen).tap(bar.x, bar.y)
+        const toc = await screen.until((now) => now.side === 'toc' && now.spots?.['side:settings'])
+        await at(screen).tap(toc.spots['side:settings'].x, toc.spots['side:settings'].y)
+        await screen.until((now) => now.settingsOpen)
+        await closeWindow(screen)
+        const back = await screen.until((now) => now.side === 'toc')
+        assert.equal(back.settingsOpen, false)
+        assert.deepEqual(screen.errors, [])
+      }, options)
+    }
+
+    // 見た目を切り替えても、焦点が外れない（#346）
+    await check(`設定：${kind}：「画面で見る」の帯で見た目の札を押しても、焦点は窓に残り、外れた絵を描かない`, async ({ context }) => {
+      const screen = await shelfOf(context)
+      await shelfReady(screen)
+      await toLooks(screen)
+      await fold(screen)
+      const before = await screen.probe()
+      assert.equal(before.focus, 'settings', '帯にたたんだ直後の焦点は窓にある')
+      for (const look of ['machine', 'morph', 'dot']) {
+        await press(screen, `settings:look:${look}`)
+        await screen.until((now) => now.look === look)
+        await screen.settle()
+        const now = await screen.probe()
+        assert.equal(now.focus, 'settings', `「${look}」に替えたあと、焦点が窓から別の所へ移った（${now.focus}）`)
+        assert.equal(now.focusLost, before.focusLost, `「${look}」に替えたとき、焦点が外れた絵を描いた`)
+      }
+      assert.deepEqual(screen.errors, [])
+    }, options)
+
+    if (!env.phone) {
+      await check(`設定：${kind}：見た目を切り替えたあとも、続けて Esc で帯から窓に戻れる`, async ({ context }) => {
+        const screen = await shelfOf(context)
+        await shelfReady(screen)
+        await toLooks(screen)
+        await fold(screen)
+        await press(screen, 'settings:look:dot')
+        await screen.until((now) => now.look === 'dot')
+        await screen.press('Escape')
+        await screen.until((now) => now.settingsOpen && !now.settingsPeek)
+        assert.deepEqual(screen.errors, [])
+      }, options)
+    }
   }
 }

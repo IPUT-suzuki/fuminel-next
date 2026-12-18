@@ -529,6 +529,11 @@ impl Screen {
         }));
     }
 
+    /// 本文の焦点。
+    pub(crate) fn editor_focus(&self, cx: &App) -> gpui::FocusHandle {
+        gpui::Focusable::focus_handle(self.editor.read(cx), cx)
+    }
+
     pub(crate) fn focus_editor(&self, window: &mut Window, cx: &mut App) {
         let focus = gpui::Focusable::focus_handle(self.editor.read(cx), cx);
         window.focus(&focus, cx);
