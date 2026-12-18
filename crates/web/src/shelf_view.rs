@@ -20,7 +20,8 @@ use wasm_bindgen::JsValue;
 use crate::{
     book::Library,
     messages,
-    shelf_ops::{Ops, Spots, more_button},
+    sheet::Spots,
+    shelf_ops::{Ops, more_button},
 };
 
 /// 根元（`Desk`）への知らせ。

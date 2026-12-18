@@ -16,7 +16,7 @@ use wasm_bindgen::JsValue;
 
 use crate::{
     settings::{self, SIZES, Settings},
-    shelf_ops::measured,
+    sheet::measured,
 };
 
 /// 項目の表。1行足すと、分類と検索の両方に出る。部品は `control` が id で選ぶ。

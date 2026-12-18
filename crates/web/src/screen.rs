@@ -988,7 +988,7 @@ impl Screen {
                                     cx.notify();
                                 });
                             })
-                            .child(crate::shelf_ops::measured(more_spot.clone()))
+                            .child(crate::sheet::measured(more_spot.clone()))
                             .child("ほかの設定 ›")
                     })
             })
