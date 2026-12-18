@@ -232,11 +232,11 @@ export const checkPlaces = async ({ check, server }) => {
       const now = await screen.until((now) => now.place === 'shelf' && now.rows[0]?.x !== undefined)
       await hand(screen, env).mash([now.rows[0].x, now.rows[0].y], 10)
       await inWork(screen)
-      // 開いた直後のカーソルは先頭（`Editor::open`）なので、足した字は先頭に入る。カーソルの決まりを変えたら、ここの期待も変える。
+      // 開いた直後のカーソルは最後に書いた所（記録が無ければ場面の終わり。#323）なので、足した字は終わりに入る。カーソルの決まりを変えたら、ここの期待も変える。
       // 連打の続きが本文に届くと、単語や段落が選ばれ、打った字がそれを置き換える
       await screen.commit('あと')
       const { start, end } = await screen.probe()
-      assert.equal(await screen.text(), 'あと二つ目の文。', `選択 ${start}..${end}`)
+      assert.equal(await screen.text(), '二つ目の文。あと', `選択 ${start}..${end}`)
       await screen.saved()
       assert.deepEqual(screen.errors, [])
     }, env.options)
@@ -253,9 +253,10 @@ export const checkPlaces = async ({ check, server }) => {
       assert.equal(opened.end, opened.start, '連打の続きが本文を選んだ')
       await wait(500) // 残す：前の押しと続けて数えられないようにする。押しの間が、2回押しと見なされる長さより空いていること自体が試験の前提
       const { caretX, caretY, length } = opened
-      await hand(screen, env).mash([caretX, caretY + 6], 2, 100)
+      // カーソルは文の終わり。縦書きのカーソルは最後の字の下にあるので、字の側（上）を押す
+      await hand(screen, env).mash([caretX, env.vertical ? caretY - 24 : caretY + 6], 2, 100)
       const picked = await screen.until((now) => now.end > now.start)
-      assert.ok(picked.start === 0 && picked.end < length, `単語が選ばれていない ${picked.start}..${picked.end}`)
+      assert.ok(picked.end > picked.start && picked.end - picked.start < length, `単語が選ばれていない ${picked.start}..${picked.end}`)
       await screen.commit('あ')
       assert.equal((await screen.text()).length, length - (picked.end - picked.start) + 1)
       assert.deepEqual(screen.errors, [])
