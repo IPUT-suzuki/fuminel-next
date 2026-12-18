@@ -181,12 +181,12 @@ impl Rows {
         let lock = entry.locked.then(|| {
             div()
                 .flex_none()
-                .when(!has_count, |this| this.ml_auto())
+                .ml_auto()
                 .child(Icon::Lock.shown(muted, 14. * skin.zm, cx))
         });
         let count = entry.count.map(|count| {
             div()
-                .ml_auto()
+                .when(!entry.locked, |this| this.ml_auto())
                 .flex_none()
                 .font_family(crate::fontset::number_font(kind))
                 .text_size(kit::small_size(&skin))
