@@ -112,6 +112,45 @@ pub fn seed_tree(tree: JsValue) -> bool {
     with_screen(|screen, _| screen.book.seed_tree(&seeds)).unwrap_or(false)
 }
 
+/// 開いている作品の今の場面の最後に、ルビ・傍点付きの段落を足す。試験と写真のため。書けなければ偽。
+///
+/// `marks` は `{ from, to, ruby? }` の配列（`ruby` が無ければ傍点）。`from`・`to` は、`text` の何字目から何字目まで
+/// （`to` は含まない）。書き方に表せないルビ（読みに「》」が入るなど）も作れる。
+#[wasm_bindgen]
+pub fn seed_marked(text: &str, marks: JsValue) -> bool {
+    let get = |item: &JsValue, key: &str| Reflect::get(item, &key.into()).unwrap_or(JsValue::NULL);
+    // 字の番号を、バイトの位置にする
+    let byte = |at: f64| {
+        let at = at as usize;
+        let found = text.char_indices().nth(at);
+        found.map_or(text.len(), |(byte, _)| byte)
+    };
+    let marks = if Array::is_array(&marks) {
+        Array::from(&marks)
+            .iter()
+            .map(|item| {
+                let from = byte(get(&item, "from").as_f64().unwrap_or(0.));
+                let to = byte(get(&item, "to").as_f64().unwrap_or(0.));
+                let kind = match get(&item, "ruby").as_string() {
+                    Some(reading) => model::MarkKind::Ruby(reading),
+                    None => model::MarkKind::Emphasis,
+                };
+                model::Mark {
+                    range: from..to,
+                    kind,
+                }
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
+    let content = model::Content {
+        text: text.to_owned(),
+        marks,
+    };
+    with_screen(|screen, _| screen.book.seed_paragraph(content)).unwrap_or(false)
+}
+
 /// わざと内部のエラーで止める。
 #[wasm_bindgen]
 pub fn crash() {

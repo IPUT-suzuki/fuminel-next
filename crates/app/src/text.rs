@@ -58,6 +58,58 @@ pub fn export(state: &State, root: Option<NodeId>, options: &ExportOptions) -> E
     out.finish()
 }
 
+/// 「今の話」の節。`scene` から上へたどって、最初の話。話の外の場面は、その場面そのもの。
+pub fn episode_of(state: &State, scene: NodeId) -> NodeId {
+    let mut at = Some(scene);
+    // 壊れた記録で親が輪になっていても止まるよう、たどる段の数に上限を置く
+    for _ in 0..=state.nodes.len() {
+        let Some(node) = at.and_then(|id| state.nodes.get(&id).map(|node| (id, node))) else {
+            break;
+        };
+        if node.1.kind == Kind::Episode {
+            return node.0;
+        }
+        at = node.1.parent;
+    }
+    scene
+}
+
+/// ファイル名の最大の字数（拡張子を除く）。
+const FILE_NAME_CHARS: usize = 60;
+
+/// 書き出すテキストファイルの名前。作品の題名に、話を書き出すときは話の題名を続ける。
+///
+/// ファイル名に使えない字（`\ / : * ? " < > |` と制御文字）は `＿` に替え、前後の空白と、前の「.」を除く。
+/// 題名が空なら「無題」。
+pub fn file_name(work_title: &str, episode_title: Option<&str>) -> String {
+    let mut parts = vec![work_title];
+    parts.extend(episode_title);
+    let joined = parts
+        .iter()
+        .map(|part| part.trim())
+        .filter(|part| !part.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ");
+    let cleaned: String = joined
+        .chars()
+        .map(|ch| {
+            if ch.is_control() || "\\/:*?\"<>|".contains(ch) {
+                '＿'
+            } else {
+                ch
+            }
+        })
+        .take(FILE_NAME_CHARS)
+        .collect();
+    let cleaned = cleaned.trim().trim_start_matches('.').trim();
+    let stem = if cleaned.is_empty() {
+        "無題"
+    } else {
+        cleaned
+    };
+    format!("{stem}.txt")
+}
+
 struct Out<'a> {
     state: &'a State,
     options: ExportOptions,
