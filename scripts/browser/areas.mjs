@@ -32,7 +32,7 @@ export const THROUGH = [
   '文字・改行・削除・切り取り・貼り付け・元に戻す・やり直す',
   '打ち続けている間は「保存しています」のまま、止めると「保存済み」になる',
   '設定が、開き直しても残る',
-  '「書き始める」で書き、戻ると開いた本になる',
+  '「書き始める」で書き、戻ると最後に書いた本の1枚になる',
   '打つのをやめて0.5秒で保存し、閉じて開き直しても残る',
 ]
 
@@ -56,6 +56,7 @@ export const TESTS = [
   { file: `${WEB}looks.mjs`, areas: ['見た目'] },
   { file: `${WEB}record.mjs`, areas: ['記録'] },
   { file: `${WEB}rescue.mjs`, areas: ['保存'] },
+  { file: `${WEB}graphics.mjs`, areas: ['保存'] },
   { file: `${WEB}version.mjs`, areas: ['配信'] },
   { file: `${WEB}fling.mjs`, areas: ['送り'] },
   { file: `${WEB}finger-tools.mjs`, areas: ['入力'] },
@@ -96,7 +97,7 @@ export const TESTS = [
  * その試験ファイルの試験が入る領域（`TESTS` から数える）。どれにも合わないファイルは、全部の領域を回す。
  */
 export const SOURCES = [
-  { path: /^crates\/web\/check\/(export|finger-tools|fling|fonts|looks|misuse|places|record|rescue|settings|shelf|toc|version)\.mjs$/, areas: 'tests' },
+  { path: /^crates\/web\/check\/(export|finger-tools|fling|fonts|graphics|looks|misuse|places|record|rescue|settings|shelf|toc|version)\.mjs$/, areas: 'tests' },
   // 試験の道具・組み立て・でたらめな操作・check.mjs（領域が混ざる）は、決められない
   { path: /^crates\/web\/check\//, areas: null },
   { path: /^crates\/platform-web\/check\//, areas: ['保存'] },
