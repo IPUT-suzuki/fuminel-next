@@ -178,6 +178,22 @@ pub fn open_title_size(kind: Kind, narrow: bool, length: Length) -> f32 {
 /// 背の幅の下限。字数が少ない本の幅。
 const SPINE_MIN: f32 = 50.;
 
+/// 日付「10月26日」（11.5px）の幅。折り返さずに入る長さ。
+const DATE_WIDTH: f32 = 50.;
+
+/// 背の左右の余白（日付の両わき）。機材は背の縁の影が内側に食い込む。
+fn date_side(kind: Kind) -> f32 {
+    match kind {
+        Kind::Machine => 2.,
+        _ => 0.,
+    }
+}
+
+/// 日付が割れない、背の幅の下限。
+pub fn date_min(kind: Kind) -> f32 {
+    SPINE_MIN.max(DATE_WIDTH + 2. * date_side(kind))
+}
+
 /// 背の幅。字数が多いほど厚くし、15万字で止める。題名の列が多ければ、列の幅を取る。
 ///
 /// `columns` は題名を組んだ列の数。四捨五入した値を返す。
@@ -190,7 +206,8 @@ pub fn spine_width(
 ) -> f32 {
     let thick = if narrow { 26. } else { 44. };
     let share = (count.unwrap_or(0) as f32 / 150_000.).sqrt().min(1.);
-    let by_count = SPINE_MIN + share * thick;
+    let floor = date_min(kind);
+    let by_count = floor + share * thick;
     let size = spine_title(kind, narrow, length).size;
     let margin = match kind {
         Kind::Machine => 22.,
@@ -397,10 +414,11 @@ mod tests {
         for kind in KINDS {
             for narrow in [false, true] {
                 let at = |count| spine_width(count, 1, Length::Short, kind, narrow);
-                assert_eq!(at(None), 50.);
-                assert_eq!(at(Some(0)), 50.);
+                let floor = date_min(kind);
+                assert_eq!(at(None), floor);
+                assert_eq!(at(Some(0)), floor);
                 let thick = if narrow { 26. } else { 44. };
-                assert_eq!(at(Some(150_000)), 50. + thick);
+                assert_eq!(at(Some(150_000)), floor + thick);
                 assert_eq!(at(Some(10_000_000)), at(Some(150_000)));
                 assert!(at(Some(1_000)) < at(Some(50_000)));
                 assert!(at(Some(50_000)) < at(Some(150_000)));
@@ -414,6 +432,10 @@ mod tests {
         let few = spine_width(Some(10), 1, Length::Short, Kind::Margin, false);
         let many = spine_width(Some(10), 3, Length::Short, Kind::Margin, false);
         assert_eq!(few, 50.);
+        // 日付が割れない下限は、機材だけ50より広い
+        assert_eq!(date_min(Kind::Machine), 54.);
+        assert_eq!(date_min(Kind::Dot), 50.);
+        assert_eq!(date_min(Kind::Margin), 50.);
         // 3列 × 18 × 1.3 + 12 = 82.2
         assert_eq!(many, 82.);
         // 機材とドットは余白が広い
