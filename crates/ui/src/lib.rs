@@ -57,7 +57,7 @@ pub use rail::{Rail, rail, rail_width};
 pub use rows::{Entry, Rows, plain_rows, rows};
 pub use settings::{
     Group, Setting, categories, category_row, fold, item_row, look_tiles, search,
-    settings_backdrop, settings_card,
+    settings_backdrop, settings_card, settings_strip,
 };
 pub use shelf::{
     Dims, Length, MANY, TITLE_LINES, TITLE_PITCH, Titling, UNTITLED, count_label, date_min, dims,
