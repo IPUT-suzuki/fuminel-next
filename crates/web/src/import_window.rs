@@ -21,7 +21,7 @@ use web_time::Instant;
 
 use crate::{
     book::{Book, Library},
-    shelf_ops::{Spots, measured},
+    sheet::{Spots, measured},
 };
 
 /// 作品を開いて書けるようになるのと、保存が済むのを待つ上限と、見る間隔。
