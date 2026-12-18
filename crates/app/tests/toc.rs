@@ -268,3 +268,75 @@ fn counts_are_shown_on_scene_lines_only() {
     assert_eq!(found[0].characters(), Some(0));
     assert_eq!(longest(&found), 0);
 }
+
+// --- 端末に残す位置 ---
+
+mod spots {
+    use app::{SEATS, Seat, Spots};
+    use model::{NodeId, OpId, ParaId, Pos};
+
+    fn id(seq: u32) -> OpId {
+        OpId {
+            device: 3,
+            seq,
+            index: 1,
+        }
+    }
+
+    fn seat(seq: u32) -> Seat {
+        let at = |byte| Pos {
+            para: ParaId(id(seq)),
+            byte,
+        };
+        Seat {
+            anchor: at(1),
+            head: at(4),
+            top: (ParaId(id(seq + 1)), 12.5),
+        }
+    }
+
+    #[test]
+    fn what_is_written_is_read_back() {
+        let mut spots = Spots::default();
+        spots.set_last(NodeId(id(7)));
+        spots.remember(NodeId(id(7)), seat(10));
+        spots.remember(NodeId(id(8)), seat(20));
+        let again = Spots::parse(&spots.text());
+        assert_eq!(again, spots);
+        assert_eq!(again.last(), Some(NodeId(id(7))));
+        assert_eq!(again.seat(NodeId(id(8))), Some(seat(20)));
+    }
+
+    #[test]
+    fn broken_text_means_nothing_is_remembered() {
+        for text in [
+            "",
+            "ほげ",
+            "last x.y",
+            "seat 1.2.3",
+            "seat a b c d e f g\n\0",
+        ] {
+            assert_eq!(Spots::parse(text), Spots::default(), "{text:?}");
+        }
+        // 壊れた行だけを捨てる
+        let good = Spots::parse("seat 3.7.1 3.7.1 0 3.7.1 2 3.8.1 NaN\nlast 3.9.1");
+        assert_eq!(good.last(), Some(NodeId(id(9))));
+        assert_eq!(good.seat(NodeId(id(7))), None);
+    }
+
+    #[test]
+    fn the_oldest_scenes_are_dropped_after_two_hundred() {
+        let mut spots = Spots::default();
+        for seq in 0..(SEATS as u32 + 5) {
+            spots.remember(NodeId(id(seq)), seat(seq));
+        }
+        assert_eq!(spots.seat(NodeId(id(0))), None);
+        assert_eq!(spots.seat(NodeId(id(4))), None);
+        assert!(spots.seat(NodeId(id(5))).is_some());
+        // 開き直した場面は新しい側に移り、捨てられない
+        spots.remember(NodeId(id(5)), seat(5));
+        spots.remember(NodeId(id(999)), seat(999));
+        assert!(spots.seat(NodeId(id(5))).is_some());
+        assert_eq!(spots.seat(NodeId(id(6))), None);
+    }
+}

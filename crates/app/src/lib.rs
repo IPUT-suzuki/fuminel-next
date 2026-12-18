@@ -7,6 +7,7 @@ mod address;
 mod find;
 mod schedule;
 mod shelf;
+mod spots;
 mod storage;
 mod text;
 mod toc;
@@ -23,6 +24,7 @@ pub use shelf::{
     EXCERPT_CHARS, Erase, EraseError, Glimpse, Look, MIRROR_EVERY, NAME_LEN, PLACE_CHARS, Row,
     Seed, Shelf, ShelfError, Spot, Summary, Works, WorksEvent, glimpse, is_name, summarize,
 };
+pub use spots::{SEATS, Seat, Spots};
 pub use storage::{Event, Machine, Storage, StorageError};
 pub use text::{ExportOptions, Exported, SceneBreak, export, import};
 pub use toc::{TocLine, fill, longest, opening_scene, toc_lines};

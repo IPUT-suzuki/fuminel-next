@@ -15,6 +15,15 @@ use crate::{
     paragraph::ParagraphLayout,
 };
 
+/// 場面を離れるときに覚える、書いていた位置。カーソル（選択）と、表示の先頭。
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Viewpoint {
+    pub anchor: Pos,
+    pub head: Pos,
+    /// 表示の先頭の段落と、その段落の頭からの送り
+    pub top: (ParaId, f32),
+}
+
 /// かなになる前のローマ字として、目当てから除く英字の多さ。ふつうの綴りは3字まで（`kya` など）
 pub const ROMAJI_MAX: usize = 3;
 
@@ -165,6 +174,50 @@ impl Editor {
         let at = at.filter(|at| self.document.paragraphs().iter().any(|p| p.id() == at.para));
         self.anchor = at.unwrap_or(start);
         self.head = self.anchor;
+    }
+
+    /// 今の位置。段落が1つも無ければ `None`。
+    pub fn viewpoint(&self) -> Option<Viewpoint> {
+        let paragraph = self.document.paragraphs().get(self.top.0)?;
+        Some(Viewpoint {
+            anchor: self.anchor,
+            head: self.head,
+            top: (paragraph.id(), self.top.1),
+        })
+    }
+
+    /// 別の本文を開き、覚えていた位置を当てる。段落がもう無ければ先頭、字の位置が段落より長ければ
+    /// 段落の終わり（字の途中なら手前の切れ目）にする。
+    pub fn open_at_viewpoint(&mut self, body: &[Arc<model::Paragraph>], at: &Viewpoint) {
+        self.open_at(body, None);
+        let clamp = |editor: &Self, pos: Pos| {
+            let found = editor
+                .document
+                .paragraphs()
+                .iter()
+                .find(|paragraph| paragraph.id() == pos.para)?;
+            let text = found.text();
+            let mut byte = pos.byte.min(text.len());
+            while !text.is_char_boundary(byte) {
+                byte -= 1;
+            }
+            Some(Pos { byte, ..pos })
+        };
+        let start = self.document.start();
+        let (anchor, head) = (clamp(self, at.anchor), clamp(self, at.head));
+        // 片方でも無ければ、選びは作らず、残った側（無ければ先頭）にカーソルだけを置く
+        let both = anchor.zip(head);
+        let (anchor, head) = both.unwrap_or_else(|| {
+            let one = anchor.or(head).unwrap_or(start);
+            (one, one)
+        });
+        (self.anchor, self.head) = (anchor, head);
+        let index = self
+            .document
+            .paragraphs()
+            .iter()
+            .position(|paragraph| paragraph.id() == at.top.0);
+        self.top = index.map_or((0, 0.), |index| (index, at.top.1.max(0.)));
     }
 
     /// 窓を組んだ回数。測るときに使う。
