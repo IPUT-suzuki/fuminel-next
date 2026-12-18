@@ -181,8 +181,8 @@ const releasedLocks = async (page, context, url) => {
     names = await held()
   }
   if (names.length > 0) throw new Error(`前のタブを閉じてから${Date.now() - closedAt}ms たっても、鍵が放されない：${names}`)
-  // 事実の記録：前のタブを閉じてから鍵が放されるまで。待ったときだけ出す
-  if (first.length > 0) console.log(`　　前のタブの鍵：閉じてから ${Date.now() - closedAt}ms で放された（${first}）`)
+  // 事実の記録：前のタブを閉じてから、最初に調べるまでと、鍵が放されるまで（待ったときは、待った分も）
+  console.log(`　　前のタブの鍵：閉じてから${start - closedAt}ms で調べると${first.length > 0 ? `まだ持たれていた。${Date.now() - closedAt}ms で放された（${first}）` : '放されていた'}`)
 }
 
 /**
