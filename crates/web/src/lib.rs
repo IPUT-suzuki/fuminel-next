@@ -13,6 +13,8 @@ mod screen;
 mod settings;
 mod shelf_ops;
 mod shelf_view;
+mod side;
+mod spots;
 
 use std::cell::RefCell;
 

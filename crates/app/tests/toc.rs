@@ -340,3 +340,73 @@ mod spots {
         assert_eq!(spots.seat(NodeId(id(6))), None);
     }
 }
+
+#[test]
+fn empty_titles_get_a_name_by_kind_and_number() {
+    let mut work = fresh();
+    let c = make(&mut work, Kind::Chapter, None, None, "").node;
+    let ep = make(&mut work, Kind::Episode, Some(c), None, "").node;
+    let first = tree_rows(work.view().unwrap())[2].node;
+    make(&mut work, Kind::Scene, Some(ep), Some(first), "");
+    let after = make(&mut work, Kind::Episode, None, Some(c), "").node;
+    make(&mut work, Kind::Scene, None, Some(after), "");
+    let labels: Vec<_> = lines(&work).iter().map(TocLine::label).collect();
+    assert_eq!(
+        labels,
+        [
+            "無題の章",
+            "無題の話",
+            "場面 1",
+            "場面 2",
+            "章に入っていない話",
+            "無題の話",
+            "無題の場面"
+        ]
+    );
+}
+
+#[test]
+fn a_seeded_tree_has_the_shape_and_counts_it_was_given() {
+    use app::TreeSeed;
+    let scene = |title: &str, chars| TreeSeed {
+        kind: Kind::Scene,
+        title: title.to_owned(),
+        chars,
+        children: Vec::new(),
+    };
+    let tree = [
+        TreeSeed {
+            kind: Kind::Chapter,
+            title: "章".to_owned(),
+            chars: 0,
+            children: vec![TreeSeed {
+                kind: Kind::Episode,
+                title: "話".to_owned(),
+                chars: 0,
+                children: vec![scene("甲", 5), scene("乙", 7)],
+            }],
+        },
+        TreeSeed {
+            kind: Kind::Episode,
+            title: "ひとつ".to_owned(),
+            chars: 3,
+            children: Vec::new(),
+        },
+    ];
+    let mut work = fresh();
+    work.seed_tree(&tree, NOW).unwrap();
+    let found = lines(&work);
+    assert_eq!(
+        shape(&found),
+        [
+            "章:章",
+            "話:話",
+            "場面:甲:1:下",
+            "場面:乙:2:下",
+            "外",
+            "場面:ひとつ:0:上"
+        ]
+    );
+    let counts: Vec<_> = found.iter().filter_map(TocLine::characters).collect();
+    assert_eq!(counts, [5, 7, 3]);
+}

@@ -45,7 +45,7 @@ pub use popup::{
     tools_frame,
 };
 pub use rail::{Rail, rail, rail_width};
-pub use rows::{Entry, Rows, rows};
+pub use rows::{Entry, Rows, plain_rows, rows};
 pub use shelf::{
     Dims, Length, MANY, TITLE_LINES, TITLE_PITCH, Titling, UNTITLED, count_label, date_min, dims,
     filter_by, is_untitled, length, more_button_height, more_reserve, open_title_size, pack,

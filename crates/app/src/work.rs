@@ -132,7 +132,12 @@ impl<S: Storage> Work<S> {
 
     /// はじめの場面の本文。読む順で最初の、ゴミ箱に無い場面。場面が無ければ `None`。
     pub fn scene(&self) -> Option<Home> {
-        let scene = crate::opening_scene(self.view()?, None)?;
+        self.scene_from(None)
+    }
+
+    /// 開く場面の本文。`remembered` が使える場面ならそれ、使えなければ [`Self::scene`] と同じ。
+    pub fn scene_from(&self, remembered: Option<NodeId>) -> Option<Home> {
+        let scene = crate::opening_scene(self.view()?, remembered)?;
         Some(body(scene))
     }
 

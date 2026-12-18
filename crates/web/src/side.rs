@@ -1,0 +1,429 @@
+//! 作品の中の左の面。今は目次だけ（足す・ゴミ箱・探すは、あとの子 issue で `Side` に足す）。
+//!
+//! 一覧は仮想リスト（`uniform_list`）で、見えている行だけを作る。行の作り方は `app` の [`toc_lines`]、
+//! 面の開け閉めと場面の切り替えは [`Screen`] が持つ。
+
+use std::{
+    cell::{Cell, RefCell},
+    collections::BTreeMap,
+    rc::Rc,
+    sync::Arc,
+};
+
+use app::{Counts, Seat, TocLine, fill, longest, toc_lines, tree_rows};
+use editor_view::Viewpoint;
+use gpui::{
+    AnyElement, App, Bounds, Context, InteractiveElement as _, IntoElement, MouseButton,
+    ParentElement as _, Pixels, ScrollStrategy, SharedString, StatefulInteractiveElement as _,
+    Styled as _, UniformListScrollHandle, Window, canvas, div, prelude::FluentBuilder as _, px,
+    uniform_list,
+};
+use js_sys::{Array, Object, Reflect};
+use model::{Node, NodeId, State};
+use ui::{Entry, Rows};
+use wasm_bindgen::JsValue;
+
+use crate::screen::{Screen, ScreenEvent, with_commas};
+
+/// 左の面の中身。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Side {
+    Toc,
+}
+
+/// 目次の幅（パソコン）。
+const WIDTH: f32 = 256.;
+
+/// 目次の行と、それを作った木の写し。
+pub(crate) struct Toc {
+    nodes: BTreeMap<NodeId, Arc<Node>>,
+    counts: Counts,
+    lines: Rc<Vec<TocLine>>,
+    longest: usize,
+    scroll: UniformListScrollHandle,
+    /// 見えている行の場所（試験用）。描くたびに作り直す
+    seen: Rc<RefCell<BTreeMap<usize, Bounds<Pixels>>>>,
+    /// 最後に「今の行が見える所」へ送った場面
+    shown: Option<NodeId>,
+    pub(crate) close: Rc<Cell<Bounds<Pixels>>>,
+    pub(crate) shelf: Rc<Cell<Bounds<Pixels>>>,
+    /// 狭い画面の、上の帯の「目次」
+    pub(crate) opener: Rc<Cell<Bounds<Pixels>>>,
+}
+
+impl Toc {
+    pub(crate) fn new() -> Self {
+        Self {
+            nodes: BTreeMap::new(),
+            counts: Counts::default(),
+            lines: Rc::default(),
+            longest: 0,
+            scroll: UniformListScrollHandle::new(),
+            seen: Rc::default(),
+            shown: None,
+            close: Rc::default(),
+            shelf: Rc::default(),
+            opener: Rc::default(),
+        }
+    }
+
+    /// 作品の今の状態に合わせる。木が替わったときだけ行を作り直し、ふだん（打鍵）は字数だけを直す。
+    fn refresh(&mut self, state: &State) {
+        self.counts.update(state);
+        let same = self.nodes.len() == state.nodes.len()
+            && self
+                .nodes
+                .iter()
+                .zip(&state.nodes)
+                .all(|((a, x), (b, y))| a == b && Arc::ptr_eq(x, y));
+        if same {
+            for line in Rc::make_mut(&mut self.lines) {
+                if let TocLine::Scene {
+                    scene, characters, ..
+                } = line
+                {
+                    *characters = self.counts.characters(*scene);
+                }
+            }
+        } else {
+            self.nodes = state.nodes.clone();
+            self.lines = Rc::new(toc_lines(&tree_rows(state), &self.counts));
+        }
+        self.longest = longest(&self.lines);
+    }
+
+    /// 次に開いたとき、行を作り直す。
+    fn invalidate(&mut self) {
+        self.nodes.clear();
+        self.shown = None;
+    }
+
+    /// 今の場面の行の番号。
+    fn current(&self, scene: Option<NodeId>) -> Option<usize> {
+        let scene = scene?;
+        let found = |line: &TocLine| matches!(line, TocLine::Scene { scene: s, .. } if *s == scene);
+        self.lines.iter().position(found)
+    }
+}
+
+fn seat_of(point: &Viewpoint) -> Seat {
+    Seat {
+        anchor: point.anchor,
+        head: point.head,
+        top: point.top,
+    }
+}
+
+fn viewpoint_of(seat: Seat) -> Viewpoint {
+    Viewpoint {
+        anchor: seat.anchor,
+        head: seat.head,
+        top: seat.top,
+    }
+}
+
+fn measured(bounds: Rc<Cell<Bounds<Pixels>>>) -> AnyElement {
+    canvas(move |at, _, _| bounds.set(at), |_, (), _, _| {})
+        .absolute()
+        .inset_0()
+        .into_any_element()
+}
+
+impl Screen {
+    /// 左の面が開いているか。
+    pub fn side_open(&self) -> bool {
+        self.side.is_some()
+    }
+
+    /// 作品が変わったとき。面が開いていれば、目次を合わせる。
+    pub(crate) fn refresh_toc(&mut self) {
+        if self.side.is_none() {
+            return;
+        }
+        let toc = &mut self.toc;
+        self.book.with_state(|state| toc.refresh(state));
+    }
+
+    /// 左の帯・上の帯の「目次」。開いていれば閉じ、閉じていれば開く。
+    pub fn toggle_toc(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if self.side.take().is_some() {
+            return cx.notify();
+        }
+        if ui::is_narrow(window) {
+            // キーボードを出したままでは、全面の面が隠れる。変換の途中の文字は、入力先が外れるときに入る
+            window.blur(cx);
+            window.dismiss_virtual_keyboard();
+        }
+        self.side = Some(Side::Toc);
+        self.toc.invalidate();
+        self.refresh_toc();
+        cx.notify();
+    }
+
+    pub(crate) fn close_side(&mut self, cx: &mut Context<Self>) {
+        self.side = None;
+        cx.notify();
+    }
+
+    /// 今の場面の位置を覚える（メモリ）。端末に書くのは `book.save_spots`。
+    pub(crate) fn keep_place(&self, cx: &App) {
+        let Some(node) = self.book.scene_node() else {
+            return;
+        };
+        if let Some(point) = self.editor.read(cx).viewpoint() {
+            self.book.keep_seat(node, seat_of(&point));
+        }
+    }
+
+    /// `scene` の執筆に移る。
+    pub(crate) fn go(&mut self, scene: NodeId, window: &mut Window, cx: &mut Context<Self>) {
+        let narrow = ui::is_narrow(window);
+        if self.book.scene_node() != Some(scene) {
+            // 変換の途中の文字は、今の場面に入れる
+            self.editor
+                .update(cx, |editor, cx| editor.take_in(window, cx));
+            self.keep_place(cx);
+            self.book.save_spots();
+            self.book.set_scene(scene);
+            let seat = self.book.seat(scene).map(viewpoint_of);
+            self.editor.update(cx, |editor, cx| {
+                editor.open_at_viewpoint(seat.as_ref(), window, cx)
+            });
+        }
+        if narrow {
+            // 面が閉じたあとの、連打の続きの押しは本文に届けない（#319）
+            self.carry.moved();
+            self.side = None;
+        } else {
+            self.focus_editor(window, cx);
+        }
+        cx.notify();
+    }
+
+    // --- 描く ---
+
+    pub(crate) fn render_side(
+        &mut self,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        self.side?;
+        let colors = ui::palette(cx).clone();
+        let narrow = ui::is_narrow(window);
+        let scene = self.book.scene_node();
+        let current = self.toc.current(scene);
+        if self.toc.shown != scene {
+            if let Some(at) = current {
+                self.toc.scroll.scroll_to_item(at, ScrollStrategy::Center);
+            }
+            self.toc.shown = scene;
+        }
+        let (lines, longest) = (self.toc.lines.clone(), self.toc.longest);
+        let (view, seen) = (cx.weak_entity(), self.toc.seen.clone());
+        let list = uniform_list("toc-rows", lines.len(), move |range, window, cx| {
+            let rows = ui::plain_rows(current, cx);
+            let draw =
+                |at: usize| Self::toc_row(&rows, &lines[at], at, longest, &view, &seen, window, cx);
+            range.map(draw).collect()
+        })
+        .track_scroll(&self.toc.scroll)
+        .size_full();
+        let forget = {
+            let seen = self.toc.seen.clone();
+            canvas(move |_, _, _| seen.borrow_mut().clear(), |_, (), _, _| {})
+        };
+        let title = ui::shown_title(&self.book.title()).to_owned();
+        let heading = div()
+            .flex_none()
+            .px(px(16.))
+            .pt(px(if narrow { 4. } else { 14. }))
+            .pb(px(8.))
+            .text_size(px(15.))
+            .font_family(ui::title_font(ui::look(cx).kind, &title))
+            .child(div().truncate().child(title));
+        let body = div()
+            .relative()
+            .flex_1()
+            .min_h_0()
+            .px(px(6.))
+            .child(forget)
+            .child(list);
+        let panel = div()
+            .id("toc-panel")
+            .flex()
+            .flex_col()
+            .text_color(colors.text)
+            // 押しても、本文から焦点を取らない。保存を待つ間も、打った字を受けられる
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default());
+        Some(if narrow {
+            let top = div()
+                .flex_none()
+                .h(px(48.))
+                .px(px(8.))
+                .flex()
+                .items_center()
+                .child(
+                    ui::button("side-shelf", window, cx)
+                        .relative()
+                        .px(px(8.))
+                        .on_click(cx.listener(|_, _, _, cx| cx.emit(ScreenEvent::ToShelf)))
+                        .child(measured(self.toc.shelf.clone()))
+                        .child("本棚へ"),
+                )
+                .child(div().flex_1())
+                .child(
+                    ui::button("side-close", window, cx)
+                        .relative()
+                        .px(px(8.))
+                        .on_click(cx.listener(|screen, _, _, cx| screen.close_side(cx)))
+                        .child(measured(self.toc.close.clone()))
+                        .child("閉じる"),
+                );
+            panel
+                .absolute()
+                .inset_0()
+                .occlude()
+                .bg(colors.background)
+                .child(top)
+                .child(heading)
+                .child(body)
+                .into_any_element()
+        } else {
+            panel
+                .flex_none()
+                .w(px(WIDTH))
+                .h_full()
+                .bg(colors.base)
+                .border_r_1()
+                .border_color(colors.line)
+                .child(heading)
+                .child(body)
+                .into_any_element()
+        })
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn toc_row(
+        rows: &Rows,
+        line: &TocLine,
+        at: usize,
+        longest: usize,
+        view: &gpui::WeakEntity<Self>,
+        seen: &Rc<RefCell<BTreeMap<usize, Bounds<Pixels>>>>,
+        window: &mut Window,
+        cx: &mut App,
+    ) -> AnyElement {
+        let label: SharedString = line.label().into();
+        let (count, indent, dim, tick) = match line {
+            TocLine::Chapter { .. } | TocLine::Outside => {
+                return rows.heading(label, window, cx);
+            }
+            TocLine::Episode { first, .. } => (None, false, first.is_none(), None),
+            TocLine::Scene {
+                characters, indent, ..
+            } => (
+                Some(SharedString::from(format!(
+                    "{}字",
+                    with_commas(*characters)
+                ))),
+                *indent,
+                false,
+                Some(fill(*characters, longest)),
+            ),
+        };
+        let entry = Entry {
+            id: ("toc-row", at).into(),
+            label,
+            count,
+            indent,
+            fill: tick,
+            dim,
+        };
+        let row = rows.row(at, entry, window, cx);
+        let target = line.target();
+        let spot = {
+            let seen = seen.clone();
+            canvas(
+                move |bounds, _, _| {
+                    seen.borrow_mut().insert(at, bounds);
+                },
+                |_, (), _, _| {},
+            )
+            .absolute()
+            .inset_0()
+        };
+        div()
+            .id(("toc-item", at))
+            .relative()
+            .when_some(target, |this, scene| {
+                let view = view.clone();
+                this.on_click(move |_, window, cx| {
+                    let _ = view.update(cx, |screen, cx| screen.go(scene, window, cx));
+                })
+            })
+            .child(row)
+            .child(spot)
+            .into_any_element()
+    }
+
+    // --- 試験 ---
+
+    /// `side`・`scene`・`toc`（見えている行）・`spots`（押す所）を渡す。
+    pub(crate) fn probe_side(&self, set: &dyn Fn(&str, JsValue)) {
+        set(
+            "side",
+            self.side
+                .map(|_| "toc")
+                .map_or(JsValue::NULL, JsValue::from),
+        );
+        let current = self.toc.current(self.book.scene_node());
+        let name = current.map(|at| self.toc.lines[at].label());
+        set("scene", name.map_or(JsValue::NULL, JsValue::from));
+        let rows = Array::new();
+        if self.side.is_some() {
+            for (at, bounds) in self.toc.seen.borrow().iter() {
+                let line = &self.toc.lines[*at];
+                let kind = match line {
+                    TocLine::Chapter { .. } => "chapter",
+                    TocLine::Outside => "outside",
+                    TocLine::Episode { .. } => "episode",
+                    TocLine::Scene { .. } => "scene",
+                };
+                let row = Object::new();
+                let put = |key: &str, value: JsValue| {
+                    let _ = Reflect::set(&row, &key.into(), &value);
+                };
+                put("kind", kind.into());
+                put("label", line.label().into());
+                put(
+                    "count",
+                    line.characters()
+                        .map_or(JsValue::NULL, |n| (n as f64).into()),
+                );
+                put("current", (current == Some(*at)).into());
+                put("index", (*at as f64).into());
+                put("x", f32::from(bounds.center().x).into());
+                put("y", f32::from(bounds.center().y).into());
+                rows.push(&row);
+            }
+        }
+        set("toc", rows.into());
+        set("tocLines", (self.toc.lines.len() as f64).into());
+        let spots = Object::new();
+        for (key, cell) in [
+            ("side:close", &self.toc.close),
+            ("side:shelf", &self.toc.shelf),
+            ("bar:toc", &self.toc.opener),
+        ] {
+            let bounds = cell.get();
+            if bounds.size.width > px(0.) {
+                let at = Array::of2(
+                    &f32::from(bounds.center().x).into(),
+                    &f32::from(bounds.center().y).into(),
+                );
+                let _ = Reflect::set(&spots, &key.into(), &at);
+            }
+        }
+        set("spots", spots.into());
+    }
+}

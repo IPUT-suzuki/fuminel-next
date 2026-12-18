@@ -2,9 +2,11 @@
 //!
 //! どれも [`State`] と [`TreeRow`] を読むだけの計算で、画面は出来た行を描くだけにする。
 
-use model::{Kind, NodeId, State};
+use std::time::Duration;
 
-use crate::{Counts, TreeRow, tree_rows};
+use model::{Edit, Home, Kind, NodeId, OpId, ParaId, Part, Pos, State};
+
+use crate::{Counts, Storage, TreeRow, Work, WriteError, tree_rows};
 
 /// 目次の1行。上から読む順に並ぶ。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -45,6 +47,35 @@ impl TocLine {
             Self::Scene { scene, .. } => Some(*scene),
             Self::Episode { first, .. } => *first,
             Self::Chapter { .. } | Self::Outside => None,
+        }
+    }
+
+    /// 行に出す名前。名前が空のときは「無題の章」「無題の話」、話の中の番号のある場面は「場面 2」、
+    /// 番号の無い場面は「無題の場面」。
+    pub fn label(&self) -> String {
+        let named = |title: &str, empty: &str| {
+            if title.is_empty() {
+                empty.to_owned()
+            } else {
+                title.to_owned()
+            }
+        };
+        match self {
+            Self::Chapter { title, .. } => named(title, "無題の章"),
+            Self::Outside => "章に入っていない話".to_owned(),
+            Self::Episode { title, .. } => named(title, "無題の話"),
+            Self::Scene {
+                node,
+                scene,
+                title,
+                ordinal,
+                ..
+            } => match ordinal {
+                Some(number) => named(title, &format!("場面 {number}")),
+                // 話の1行（場面が1つで題名も無い話）
+                None if node != scene => named(title, "無題の話"),
+                None => named(title, "無題の場面"),
+            },
         }
     }
 
@@ -164,4 +195,91 @@ pub fn opening_scene(state: &State, remembered: Option<NodeId>) -> Option<NodeId
             .find(|row| row.kind == Kind::Scene)
             .map(|row| row.node)
     })
+}
+
+/// 試験と写真のために作る木の1節。`kind` は章・話・場面。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct TreeSeed {
+    pub kind: Kind,
+    pub title: String,
+    /// 本文の字数。話に場面が無いときは、一緒に作る場面の本文になる
+    pub chars: usize,
+    pub children: Vec<TreeSeed>,
+}
+
+impl<S: Storage> Work<S> {
+    /// 作品のいちばん上の最後に、`seeds` の木を足す。試験と写真のための口で、ふつうの操作では使わない。
+    ///
+    /// 話は、下に場面があればその場面を、無ければ一緒に作った場面を使う（本文は `chars` 字）。
+    pub fn seed_tree(&mut self, seeds: &[TreeSeed], now: Duration) -> Result<(), WriteError> {
+        let last = tree_rows(self.view().ok_or(WriteError::NotWriting)?)
+            .into_iter()
+            .rfind(|row| row.depth == 0)
+            .map(|row| row.node);
+        self.seed_below(None, last, seeds, now).map(drop)
+    }
+
+    fn seed_below(
+        &mut self,
+        parent: Option<NodeId>,
+        mut after: Option<NodeId>,
+        seeds: &[TreeSeed],
+        now: Duration,
+    ) -> Result<Option<NodeId>, WriteError> {
+        for seed in seeds {
+            let made = self.create(seed.kind.clone(), parent, after, &seed.title, now)?;
+            after = Some(made.node);
+            let Some(scene) = made.scene else {
+                self.seed_below(Some(made.node), None, &seed.children, now)?;
+                continue;
+            };
+            let mut scenes = seed
+                .children
+                .iter()
+                .filter(|child| child.kind == Kind::Scene);
+            match scenes.next() {
+                // 話の下の最初の場面は、話と一緒に作った場面を使う
+                Some(first) if seed.kind == Kind::Episode => {
+                    self.set_title(scene, &first.title, now)?;
+                    self.seed_text(scene, first.chars, now)?;
+                    let mut before = scene;
+                    for next in scenes {
+                        let node = self.create(
+                            Kind::Scene,
+                            Some(made.node),
+                            Some(before),
+                            &next.title,
+                            now,
+                        )?;
+                        let node = node.node;
+                        self.seed_text(node, next.chars, now)?;
+                        before = node;
+                    }
+                }
+                _ => self.seed_text(scene, seed.chars, now)?,
+            }
+        }
+        Ok(after)
+    }
+
+    fn seed_text(&mut self, scene: NodeId, chars: usize, now: Duration) -> Result<(), WriteError> {
+        if chars == 0 {
+            return Ok(());
+        }
+        let nowhere = Pos {
+            para: ParaId(OpId::default()),
+            byte: 0,
+        };
+        let home = Home {
+            node: scene,
+            part: Part::Body,
+        };
+        let edit = Edit {
+            start: nowhere,
+            end: nowhere,
+            text: "あ".repeat(chars),
+            marks: None,
+        };
+        self.edit(home, &edit, now).map(drop)
+    }
 }
