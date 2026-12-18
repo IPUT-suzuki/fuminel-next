@@ -14,6 +14,7 @@ mod settings;
 mod settings_window;
 mod shelf_ops;
 mod shelf_view;
+mod typefaces;
 
 use std::cell::RefCell;
 

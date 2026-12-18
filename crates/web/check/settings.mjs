@@ -35,6 +35,18 @@ export const checkSettings = async ({ check, server }) => {
       const now = await screen.until((now) => now.settingsSpots?.[key])
       await at(screen).tap(now.settingsSpots[key].x, now.settingsSpots[key].y)
     }
+    /** 指で上へ送る（勢いを付けずに離す）。送り終わるまで待つ。 */
+    const drag = async (screen, x, from, to) => {
+      const touch = (type, ...points) => screen.touch(type, points)
+      await touch('touchStart', [x, from])
+      for (let i = 1; i <= 6; i++) {
+        await touch('touchMove', [x, from + ((to - from) * i) / 6])
+        await wait(16) // 残す：指の動きの間隔
+      }
+      await wait(200) // 残す：止めてから離す。勢いを付けずに離すこと自体が前提
+      await touch('touchEnd')
+      await screen.settle()
+    }
     /** 窓を開く：パソコンは帯の「設定」、スマホは本棚の上の帯の「設定」か、作品の「表示」の「ほかの設定」。 */
     const openWindow = async (screen) => {
       const now = await screen.until((now) => now.railSettingsX || now.spots?.['settings-open'] || now.place === 'work')
@@ -123,6 +135,91 @@ export const checkSettings = async ({ check, server }) => {
         await screen.press('Backspace')
         const back = await screen.until((now) => now.settingsHits === null)
         assert.equal(back.settingsCategory, WRITING)
+        assert.deepEqual(screen.errors, [])
+      }, options)
+    }
+
+    if (!env.phone) {
+      await check(`設定：${kind}：「キーの一覧」に「元に戻す」と「Ctrl+Z」が出て、検索で「コピー」と打つと見つかる`, async ({ context }) => {
+        const screen = await shelfOf(context)
+        await shelfReady(screen)
+        await openWindow(screen)
+        // 検索：開いてすぐ（分類を押す前）に打つ
+        await press(screen, 'settings:search')
+        await type(screen, 'コピ')
+        const found = await screen.until((now) => now.settingsHits === 1)
+        assert.ok(found.settingsSpots['settings:item:key:4'], '「コピー」の行が見つからない')
+        await screen.press('Control+A')
+        await screen.press('Backspace')
+        await screen.until((now) => now.settingsHits === null)
+        await press(screen, 'settings:cat:キーの一覧')
+        const listed = await screen.until((now) => now.settingsCategory === 'キーの一覧' && now.settingsSpots?.['settings:item:key:0'])
+        assert.ok(listed.settingsSpots['settings:item:key-note'], '「Mac では…」の行が出ない')
+        // 12行。行の名前と字は Rust の試験が `SHOWN` と照らす。ここは、押す所が全部出ていること
+        for (let n = 0; n < 12; n++) assert.ok(listed.settingsSpots[`settings:item:key:${n}`], `key:${n} の行が出ない`)
+        assert.deepEqual(screen.errors, [])
+      }, options)
+
+      await check(`設定：${kind}：「使っている書体」を押すと書体の一覧が開き、「戻る」で「このアプリ」に、Esc で窓が閉じる`, async ({ context }) => {
+        const screen = await shelfOf(context)
+        await shelfReady(screen)
+        await openWindow(screen)
+        await press(screen, 'settings:cat:このアプリ')
+        await screen.until((now) => now.settingsCategory === 'このアプリ')
+        await press(screen, 'settings:item:fonts')
+        const deep = await screen.until((now) => now.settingsDepth === '使っている書体')
+        assert.ok(deep.settingsSpots['settings:back'] && deep.settingsSpots['settings:license'])
+        await press(screen, 'settings:back')
+        const back = await screen.until((now) => now.settingsDepth === null)
+        assert.equal(back.settingsCategory, 'このアプリ')
+        await press(screen, 'settings:item:fonts')
+        await screen.until((now) => now.settingsDepth === '使っている書体')
+        await screen.press('Escape')
+        await screen.until((now) => !now.settingsOpen && now.settingsDepth === null)
+        assert.deepEqual(screen.errors, [])
+      }, options)
+
+      await check(`設定：${kind}：検索で「ライセンス」と打って「使っている書体」を押すと一段深い面が開き、「戻る」で検索の結果に戻る`, async ({ context }) => {
+        const screen = await shelfOf(context)
+        await shelfReady(screen)
+        await openWindow(screen)
+        await press(screen, 'settings:search')
+        await type(screen, 'ライセンス')
+        await screen.until((now) => now.settingsHits === 1)
+        await press(screen, 'settings:item:fonts')
+        await screen.until((now) => now.settingsDepth === '使っている書体')
+        await press(screen, 'settings:back')
+        const back = await screen.until((now) => now.settingsDepth === null)
+        assert.equal(back.settingsQuery, 'ライセンス')
+        assert.equal(back.settingsHits, 1)
+        assert.deepEqual(screen.errors, [])
+      }, options)
+    }
+
+    if (env.phone) {
+      await check(`設定：${kind}：「このアプリ」→「使っている書体」→「ライセンスの全文」と開き、指で最後まで送れる`, async ({ context }) => {
+        const screen = await shelfOf(context)
+        await shelfReady(screen)
+        await openWindow(screen)
+        await press(screen, 'settings:cat:このアプリ')
+        await screen.until((now) => now.settingsLevel === 'items')
+        await press(screen, 'settings:item:fonts')
+        await screen.until((now) => now.settingsDepth === '使っている書体')
+        // 「ライセンスの全文」は下にあるので、指で送って出す
+        for (let turn = 0; turn < 10; turn++) {
+          const now = await screen.probe()
+          if (now.settingsSpots['settings:license']?.y < 600) break
+          await drag(screen, 200, 640, 300)
+        }
+        await press(screen, 'settings:license')
+        const opened = await screen.until((now) => now.settingsLicense && now.settingsDeepScroll.max > 200)
+        // 指で上へ送る。最後まで着くまで（上限つき）
+        let now = opened
+        for (let turn = 0; turn < 40 && now.settingsDeepScroll.top < now.settingsDeepScroll.max - 1; turn++) {
+          await drag(screen, 200, 640, 300)
+          now = await screen.probe()
+        }
+        assert.ok(now.settingsDeepScroll.top >= now.settingsDeepScroll.max - 1, `最後まで送れない：${JSON.stringify(now.settingsDeepScroll)}`)
         assert.deepEqual(screen.errors, [])
       }, options)
     }
@@ -621,6 +718,11 @@ export const checkSettings = async ({ check, server }) => {
         const first = spot(now, `settings:cat:${WRITING}`)
         await screen.page.mouse.move(first.x, first.y)
         await screen.page.mouse.wheel(0, 2000)
+      } else {
+        // 分類が増えたので、指で上へ送って最後まで見せる
+        const now = await screen.probe()
+        const first = spot(now, `settings:cat:${WRITING}`)
+        await drag(screen, first.x, 640, 200)
       }
       await screen.until((now) => now.settingsSpots['settings:cat:仮の分類 11']?.y < 700)
       await press(screen, 'settings:cat:仮の分類 11')

@@ -95,6 +95,27 @@ pub fn key_bindings() -> Vec<KeyBinding> {
     ]
 }
 
+/// 設定の窓の「キーの一覧」に出すキー。操作の名前と、キーの並び。
+/// キーは窓に書く形（`Ctrl+Z`、矢印は `↑↓←→`）。ここに足したキーは、下の試験で、本当に割り当てたキーと食い違わないか確かめる。
+pub const SHOWN: &[(&str, &[&str])] = &[
+    ("元に戻す", &["Ctrl+Z"]),
+    ("やり直す", &["Ctrl+Y", "Ctrl+Shift+Z"]),
+    ("すべて選択", &["Ctrl+A"]),
+    ("切り取り", &["Ctrl+X"]),
+    ("コピー", &["Ctrl+C"]),
+    ("貼り付け", &["Ctrl+V"]),
+    ("保存", &["Ctrl+S"]),
+    ("行の始め・終わりへ", &["Home", "End"]),
+    ("作品の始め・終わりへ", &["Ctrl+Home", "Ctrl+End"]),
+    ("1画面ずつ送る", &["PageUp", "PageDown"]),
+    ("選ぶ所を広げる", &["Shift+↑↓←→", "Shift+Home", "Shift+End"]),
+    ("メニューを開く", &["Shift+F10"]),
+];
+
+/// `SHOWN` のキーのうち、ここの割り当てではなく別の所が受け持つもの。
+/// 貼り付けはブラウザ、保存は Web 版の入口（`web` の `screen::key_bindings`）。
+pub const ELSEWHERE: &[&str] = &["Ctrl+V", "Ctrl+S"];
+
 #[derive(Clone, Copy)]
 enum Arrow {
     Up,
@@ -156,5 +177,67 @@ impl EditorView {
             .on_action(cx.listener(|v, _: &Redo, w, cx| v.redo(w, cx)))
             .on_action(cx.listener(|v, _: &Escape, w, cx| v.unselect(w, cx)))
             .on_action(cx.listener(|v, _: &OpenMenu, w, cx| v.open_menu_at_caret(w, cx)))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 窓に書くキー（`Shift+↑↓←→` は4つ）を、gpui の書き方にする。
+    fn spelled(label: &str) -> Vec<String> {
+        let lower = label.to_lowercase();
+        let lower = lower.replace('+', "-");
+        match lower.strip_suffix("↑↓←→") {
+            Some(head) => ["up", "down", "left", "right"]
+                .iter()
+                .map(|arrow| format!("{head}{arrow}"))
+                .collect(),
+            None => vec![lower],
+        }
+    }
+
+    fn bound(spelling: &str) -> bool {
+        let wanted = gpui::Keystroke::parse(Box::leak(spelling.to_string().into_boxed_str()))
+            .expect("キーの書き方");
+        key_bindings().iter().any(|binding| {
+            matches!(binding.keystrokes(), [one]
+                if one.key() == wanted.key && *one.modifiers() == wanted.modifiers)
+        })
+    }
+
+    #[test]
+    fn shown_keys_are_all_bound() {
+        for (name, keys) in SHOWN {
+            for key in *keys {
+                if ELSEWHERE.contains(key) {
+                    continue;
+                }
+                for spelling in spelled(key) {
+                    assert!(
+                        bound(&spelling),
+                        "{name} の {key}（{spelling}）が割り当てに無い"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn shown_keys_have_no_repeats_and_elsewhere_is_shown() {
+        let all: Vec<&str> = SHOWN
+            .iter()
+            .flat_map(|(_, keys)| keys.iter().copied())
+            .collect();
+        for key in &all {
+            assert_eq!(
+                all.iter().filter(|other| other == &key).count(),
+                1,
+                "{key} が重なっている"
+            );
+        }
+        for key in ELSEWHERE {
+            assert!(all.contains(key), "{key} が一覧に無い");
+        }
     }
 }
