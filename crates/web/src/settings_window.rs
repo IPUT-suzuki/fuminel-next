@@ -16,7 +16,7 @@ use wasm_bindgen::JsValue;
 
 use crate::{
     settings::{self, SIZES, Settings},
-    shelf_ops::measured,
+    sheet::measured,
 };
 
 /// 部品を名前のどこに置くか。

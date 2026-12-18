@@ -3,21 +3,20 @@
 //! 仕組みは `app::Shelf` にある。ここでは、押す所と窓と、結果の知らせを出す。
 //! 題名の正しいものは作品の側にあるので、題名を変えるときは、作品を開いて書き、本棚に写して手放す。
 
-use std::{cell::Cell, cell::RefCell, collections::HashMap, rc::Rc, time::Duration};
+use std::{collections::HashMap, rc::Rc, time::Duration};
 
 use app::{Access, Erase, Row};
 use gpui::{
-    AnyElement, App, AppContext as _, AsyncApp, Bounds, Context, Div, Entity, FocusHandle,
-    InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels,
-    SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
-    px, relative,
+    AnyElement, App, AsyncApp, Context, FocusHandle, InteractiveElement as _, IntoElement,
+    KeyDownEvent, ParentElement as _, SharedString, StatefulInteractiveElement as _, Styled as _,
+    Task, Window, div, px, relative,
 };
 use js_sys::{Array, Date, Object, Reflect};
-use ui::{InputEvent, InputState};
 use wasm_bindgen::JsValue;
 
 use crate::{
     book::Book,
+    sheet::{self, Rename, Spots},
     shelf_view::{ShelfEvent, ShelfView},
 };
 
@@ -27,23 +26,12 @@ const NOTICE: Duration = Duration::from_secs(5);
 const WAIT: Duration = Duration::from_secs(10);
 const STEP: Duration = Duration::from_millis(40);
 
-/// 押す所の場所。試験の `probe` が読む。
-pub type Spots = Rc<RefCell<HashMap<String, Rc<Cell<Bounds<Pixels>>>>>>;
-
-/// 題名を変える窓。
-struct Rename {
-    name: String,
-    before: String,
-    input: Entity<InputState>,
-    _events: Subscription,
-}
-
 /// 本棚に重ねる窓と知らせの状態。
 #[derive(Default)]
 pub struct Ops {
     /// 作品の操作を開いている作品の名前
     menu: Option<String>,
-    rename: Option<Rename>,
+    rename: Option<Rename<String>>,
     trash: bool,
     /// 「表示」の窓を開いているか（#412）
     pub(crate) display: bool,
@@ -58,26 +46,10 @@ pub struct Ops {
     focus: Option<FocusHandle>,
 }
 
-/// 描いた場所を `cell` に書く、見えない要素。
-pub(crate) fn measured(cell: Rc<Cell<Bounds<Pixels>>>) -> AnyElement {
-    gpui::canvas(move |at, _, _| cell.set(at), |_, (), _, _| {})
-        .absolute()
-        .top_0()
-        .left_0()
-        .size_full()
-        .into_any_element()
-}
-
 impl Ops {
     /// `key` の場所を書く見えない要素。
     pub fn spot(&self, key: impl Into<String>) -> AnyElement {
-        let cell = self
-            .spots
-            .borrow_mut()
-            .entry(key.into())
-            .or_default()
-            .clone();
-        measured(cell)
+        sheet::spot(&self.spots, key)
     }
 
     pub fn spots(&self) -> Spots {
@@ -86,9 +58,7 @@ impl Ops {
 
     /// 描き直す前に、前の場所を忘れる。もう出ていないものを、試験が押さないようにする。
     pub fn forget(&self) {
-        for cell in self.spots.borrow().values() {
-            cell.set(Bounds::default());
-        }
+        sheet::forget(&self.spots);
     }
 
     fn open_window(&self) -> bool {
@@ -110,43 +80,16 @@ pub fn more_button(
     color: gpui::Hsla,
     cx: &App,
 ) -> AnyElement {
-    let colors = ui::palette(cx).clone();
-    let square = ui::book_kind(cx) == ui::Kind::Dot;
-    let cell = spots
-        .borrow_mut()
-        .entry(format!("more:{name}"))
-        .or_default()
-        .clone();
+    let (id, key) = (format!("more-{name}"), format!("more:{name}"));
     let (view, name) = (view.clone(), name.to_owned());
-    div()
-        .id(SharedString::from(format!("more-{name}")))
-        .relative()
-        .flex_none()
-        .w(px(40.))
-        .h(px(ui::more_button_height(narrow)))
-        .flex()
-        .items_center()
-        .justify_center()
-        .rounded(px(8.))
-        // 背に重ねるので、押しを背に渡さない
-        .block_mouse_except_scroll()
-        .cursor_pointer()
-        .hover(move |style| style.bg(colors.hover))
-        .on_click(move |_, _, cx| {
-            let _ = view.update(cx, |view, cx| {
-                view.ops.toast = None;
-                view.ops.menu = Some(name.clone());
-                cx.notify();
-            });
-        })
-        .child(ui::more_dots(color, square))
-        .child(measured(cell))
-        .into_any_element()
-}
-
-/// 押したときに、押しを後ろに渡さない。
-fn catch(this: Div) -> Div {
-    this.on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+    let press = move |cx: &mut App| {
+        let _ = view.update(cx, |view, cx| {
+            view.ops.toast = None;
+            view.ops.menu = Some(name.clone());
+            cx.notify();
+        });
+    };
+    sheet::more_button(SharedString::from(id), key, press, spots, narrow, color, cx)
 }
 
 impl ShelfView {
@@ -223,7 +166,7 @@ impl ShelfView {
             .ops
             .rename
             .as_ref()
-            .is_some_and(|rename| rename.input.read(cx).is_composing());
+            .is_some_and(|rename| rename.composing(cx));
         if composing {
             return false;
         }
@@ -254,18 +197,8 @@ impl ShelfView {
 
     /// 窓が出ている間、窓の中に焦点を置いておく（Esc を受けるため）。題名の欄が焦点を持つ間は、そのまま。
     pub fn keep_focus(&mut self, window: &mut Window, cx: &mut Context<Self>) -> FocusHandle {
-        let handle = self
-            .ops
-            .focus
-            .get_or_insert_with(|| cx.focus_handle())
-            .clone();
-        if self.ops.open_window()
-            && self.ops.rename.is_none()
-            && !handle.contains_focused(window, cx)
-        {
-            window.focus(&handle, cx);
-        }
-        handle
+        let (open, field) = (self.ops.open_window(), self.ops.rename.is_some());
+        sheet::keep_focus(&mut self.ops.focus, open, field, window, cx)
     }
 
     /// Esc の押し。
@@ -343,25 +276,15 @@ impl ShelfView {
             .row_named(name)
             .map(|row| row.title)
             .unwrap_or_default();
-        let input = cx.new(|cx| {
-            let mut input = InputState::new(window, cx).placeholder(ui::UNTITLED);
-            input.set_value(before.clone(), window, cx);
-            input
-        });
-        input.update(cx, |input, cx| input.focus(window, cx));
-        let events = cx.subscribe_in(&input, window, |view, input, event, _, cx| {
-            // 変換を確定する Enter では決めない
-            if matches!(event, InputEvent::PressEnter { .. }) && !input.read(cx).is_composing() {
-                view.finish_rename(cx);
-            }
-        });
         self.ops.menu = None;
-        self.ops.rename = Some(Rename {
-            name: name.to_owned(),
+        self.ops.rename = Some(Rename::open(
+            name.to_owned(),
             before,
-            input,
-            _events: events,
-        });
+            ui::UNTITLED,
+            window,
+            cx,
+            |view: &mut Self, cx| view.finish_rename(cx),
+        ));
         cx.notify();
     }
 
@@ -370,12 +293,12 @@ impl ShelfView {
         let Some(rename) = self.ops.rename.take() else {
             return;
         };
-        let title = rename.input.read(cx).value().trim().to_owned();
+        let title = rename.value(cx);
         if title == rename.before || self.ops.renaming.is_some() {
             cx.notify();
             return;
         }
-        self.retitle(rename.name, title, cx);
+        self.retitle(rename.key, title, cx);
     }
 
     /// 作品を開き、書けるようになったら題名を書き、保存が済んだら本棚に写して手放す。
@@ -452,67 +375,6 @@ impl ShelfView {
         layers
     }
 
-    /// 窓の後ろの幕と、真ん中の面。外を押すと `close` を呼ぶ。
-    fn sheet(
-        &self,
-        id: &'static str,
-        card: Div,
-        close: impl Fn(&mut ShelfView, &mut Context<ShelfView>) + 'static,
-        cx: &mut Context<Self>,
-    ) -> AnyElement {
-        let colors = ui::palette(cx).clone();
-        let view = cx.weak_entity();
-        div()
-            .id(id)
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .px(px(12.))
-            .bg(colors.shade)
-            .block_mouse_except_scroll()
-            .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-                let _ = view.update(cx, |view, cx| close(view, cx));
-            })
-            .child(catch(card))
-            .into_any_element()
-    }
-
-    fn head(
-        &self,
-        title: impl Into<SharedString>,
-        close_id: &'static str,
-        close: impl Fn(&mut ShelfView, &mut Context<ShelfView>) + 'static,
-        window: &Window,
-        cx: &mut Context<Self>,
-    ) -> Div {
-        let view = cx.weak_entity();
-        let button = ui::button(close_id, window, cx)
-            .on_click(move |_, _, cx| {
-                let _ = view.update(cx, |view, cx| close(view, cx));
-            })
-            .child(self.ops.spot(close_id))
-            .child("閉じる");
-        div()
-            .flex()
-            .items_center()
-            .justify_between()
-            .gap(px(12.))
-            .mb(px(8.))
-            .child(
-                div()
-                    .min_w_0()
-                    .truncate()
-                    .text_size(ui::TITLE)
-                    .font_weight(gpui::FontWeight::BOLD)
-                    .child(title.into()),
-            )
-            .child(button)
-    }
-
     fn render_menu(
         &mut self,
         name: &str,
@@ -523,13 +385,15 @@ impl ShelfView {
             .row_named(name)
             .map(|row| row.title)
             .unwrap_or_default();
-        let head = self.head(
+        let close = |view: &mut Self, cx: &mut Context<Self>| {
+            view.ops.menu = None;
+            cx.notify();
+        };
+        let head = sheet::head(
             ui::shown_title(&title).to_owned(),
             "ops-close",
-            |view, cx| {
-                view.ops.menu = None;
-                cx.notify();
-            },
+            sheet::act(cx, close),
+            &self.ops.spots,
             window,
             cx,
         );
@@ -540,7 +404,8 @@ impl ShelfView {
             .on_click(cx.listener({
                 let target = target.clone();
                 move |view, _, window, cx| view.open_rename(&target, window, cx)
-            }));
+            }))
+            .into_any_element();
         let export = ui::menu_item("書き出す", "", false, true, window, cx)
             .relative()
             .child(self.ops.spot("ops:export"))
@@ -551,101 +416,50 @@ impl ShelfView {
                     cx.emit(ShelfEvent::Export(target.clone()));
                     cx.notify();
                 }
-            }));
+            }))
+            .into_any_element();
         let trash = ui::menu_item("ゴミ箱に入れる", "", false, true, window, cx)
             .relative()
             .child(self.ops.spot("ops:trash"))
-            .on_click(cx.listener(move |view, _, _, cx| view.trash_work(&target, cx)));
-        let card = ui::menu(cx)
-            .w(px(360.))
-            .max_w(relative(1.))
-            .flex()
-            .flex_col()
-            .gap(px(2.))
-            .child(head)
-            .child(rename)
-            .child(export)
-            .child(trash);
-        self.sheet(
-            "ops-sheet",
-            card,
-            |view, cx| {
-                view.ops.menu = None;
-                cx.notify();
-            },
-            cx,
-        )
+            .on_click(cx.listener(move |view, _, _, cx| view.trash_work(&target, cx)))
+            .into_any_element();
+        let card = sheet::menu_card(head, vec![rename, export, trash], cx);
+        sheet::sheet("ops-sheet", card, sheet::act(cx, close), cx)
     }
 
     fn render_rename(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(rename) = &self.ops.rename else {
             return div().into_any_element();
         };
-        let input = rename.input.clone();
-        let head = self.head(
-            "題名を変える",
-            "rename-close",
-            |view, cx| {
-                view.ops.rename = None;
-                cx.notify();
-            },
+        let close = |view: &mut Self, cx: &mut Context<Self>| {
+            view.ops.rename = None;
+            cx.notify();
+        };
+        let cancel: Rc<dyn Fn(&mut App)> = Rc::new(sheet::act(cx, close));
+        let ok = sheet::act(cx, |view: &mut Self, cx| view.finish_rename(cx));
+        let card = sheet::rename_card(
+            &rename.input,
+            cancel.clone(),
+            ok,
+            &self.ops.spots,
             window,
             cx,
         );
-        let field = ui::field(&input, window, cx).w_full();
-        let cancel = ui::outlined("rename-cancel", window, cx)
-            .on_click(cx.listener(|view, _, _, cx| {
-                view.ops.rename = None;
-                cx.notify();
-            }))
-            .child(self.ops.spot("rename:cancel"))
-            .child("やめる");
-        let ok = ui::filled("rename-ok", window, cx)
-            .on_click(cx.listener(|view, _, _, cx| view.finish_rename(cx)))
-            .child(self.ops.spot("rename:ok"))
-            .child("変える");
-        let card = ui::menu(cx)
-            .w(px(400.))
-            .max_w(relative(1.))
-            .flex()
-            .flex_col()
-            .gap(px(12.))
-            .child(head)
-            .child(
-                div()
-                    .relative()
-                    .child(field)
-                    .child(self.ops.spot("rename:field")),
-            )
-            .child(
-                div()
-                    .flex()
-                    .justify_end()
-                    .gap(px(8.))
-                    .child(cancel)
-                    .child(ok),
-            );
-        self.sheet(
-            "rename-sheet",
-            card,
-            |view, cx| {
-                view.ops.rename = None;
-                cx.notify();
-            },
-            cx,
-        )
+        sheet::sheet("rename-sheet", card, move |cx| cancel(cx), cx)
     }
 
     fn render_trash(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let colors = ui::palette(cx).clone();
         let rows = self.trash_all();
-        let head = self.head(
+        let close = |view: &mut Self, cx: &mut Context<Self>| {
+            view.ops.trash = false;
+            cx.notify();
+        };
+        let head = sheet::head(
             "作品のゴミ箱",
             "trash-close",
-            |view, cx| {
-                view.ops.trash = false;
-                cx.notify();
-            },
+            sheet::act(cx, close),
+            &self.ops.spots,
             window,
             cx,
         );
@@ -685,15 +499,7 @@ impl ShelfView {
                     .child("ゴミ箱に入れても、作品はこの端末に残っています。期限はありません。"),
             )
             .child(body);
-        self.sheet(
-            "trash-sheet",
-            card,
-            |view, cx| {
-                view.ops.trash = false;
-                cx.notify();
-            },
-            cx,
-        )
+        sheet::sheet("trash-sheet", card, sheet::act(cx, close), cx)
     }
 
     fn trash_row(&self, row: &Row, window: &Window, cx: &mut Context<Self>) -> AnyElement {
