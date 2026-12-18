@@ -66,6 +66,8 @@ pub enum ScreenEvent {
     OpenSettings,
     /// 目次の上の「書き出す」が押された
     OpenExport,
+    /// 目次の上の「読み込む」が押された
+    OpenImport,
     /// 閉じる流れ（[`Screen::leave`]）が済んだ。書いたものは、全部端末に残っている
     Left,
     /// 閉じる流れをやめて、作品に残る。保存できなかったときなど

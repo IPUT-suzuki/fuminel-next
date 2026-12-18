@@ -270,6 +270,24 @@ impl Book {
         set
     }
 
+    /// 読み込みのために、作品の最後に話と空の場面を作る。話の節と、場面の本文を返す。書けなければ `None`。
+    pub fn begin_episode(&self, title: &str, scenes: usize) -> Option<(NodeId, Vec<Home>)> {
+        let session = self.0.session.as_ref().ok()?;
+        let made = session.update(|work, now| work.begin_episode(None, title, scenes, now));
+        self.0.written.set(self.0.written.get() || made.is_ok());
+        made.ok()
+    }
+
+    /// 読み込みのために、場面の終わりに段落をまとめて足す。書けなければ偽。
+    pub fn append_paragraphs(&self, home: Home, paragraphs: Vec<model::Content>) -> bool {
+        let Ok(session) = &self.0.session else {
+            return false;
+        };
+        session
+            .update(|work, now| work.append_paragraphs(home, paragraphs, now))
+            .is_ok()
+    }
+
     /// 利用者が書いたことがあるか。はじめの場面を作っただけなら偽。
     pub fn has_written(&self) -> bool {
         self.0.written.get()

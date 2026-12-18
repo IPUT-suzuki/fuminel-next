@@ -13,6 +13,7 @@ import { checkMisuse } from './misuse.mjs'
 import { checkPlaces } from './places.mjs'
 import { checkShelf } from './shelf.mjs'
 import { checkExport } from './export.mjs'
+import { checkImport } from './import.mjs'
 import { checkSettings } from './settings.mjs'
 import { checkShelfTrash } from './shelf-trash.mjs'
 import { checkToc } from './toc.mjs'
@@ -3400,5 +3401,6 @@ await checkShelfTrash({ check, server })
 await checkToc({ check, checkSpeed, fast, server })
 await checkSettings({ check, server })
 await checkExport({ check, server })
+await checkImport({ check, server })
 
 suite.finish()

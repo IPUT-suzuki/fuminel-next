@@ -5,7 +5,8 @@
 
 use std::time::Duration;
 
-use model::{Content, Kind, NodeId, Op, Order, Place, State, Style, clean, parse, write};
+use model::{Content, Home, Kind, NodeId, Op, Order, Place, State, Style, write};
+use sync::Replica;
 
 use crate::{
     Storage, WriteError,
@@ -24,7 +25,7 @@ pub enum SceneBreak {
 }
 
 /// 「＊」だけの行。場面の境目に使う。
-const MARK: &str = "＊";
+pub(crate) const MARK: &str = "＊";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct ExportOptions {
@@ -225,57 +226,6 @@ impl<'a> Out<'a> {
     }
 }
 
-/// 文字列を、段落の一覧にして場面ごとに分ける。
-///
-/// 行の分け方は CRLF・CR・LF のどれでもよく、最後の改行は段落にしない。空行は空の段落として残す。
-/// 使えない制御文字は、貼り付けと同じ決まりで除く（[`model::clean`]）。
-/// `split_scenes` が真なら、「＊」だけの行で場面を分ける。その前後の空行1つずつは、境目の一部として除く。
-/// 段落が1つもない場面は作らない。分けないときは、場面は1つ。
-pub fn import(source: &str, split_scenes: bool) -> Vec<Vec<Content>> {
-    let cleaned = clean(source);
-    let mut lines: Vec<&str> = cleaned.split('\n').collect();
-    if lines.last() == Some(&"") {
-        lines.pop();
-    }
-    if !split_scenes {
-        return vec![paragraphs(&lines)];
-    }
-    let mut scenes = Vec::new();
-    let mut start = 0;
-    for (index, line) in lines.iter().enumerate() {
-        if line.trim() != MARK {
-            continue;
-        }
-        let end = if index > start && lines[index - 1].is_empty() {
-            index - 1
-        } else {
-            index
-        };
-        scenes.push(&lines[start..end]);
-        start = index + 1;
-        if lines.get(start).is_some_and(|next| next.is_empty()) {
-            start += 1;
-        }
-    }
-    scenes.push(&lines[start.min(lines.len())..]);
-    let mut scenes: Vec<_> = (scenes.iter())
-        .filter(|lines| !lines.is_empty())
-        .map(|lines| paragraphs(lines))
-        .collect();
-    if scenes.is_empty() {
-        scenes.push(Vec::new());
-    }
-    scenes
-}
-
-fn paragraphs(lines: &[&str]) -> Vec<Content> {
-    // `parse` は空の行を段落にしないので、1行ずつ読む
-    lines
-        .iter()
-        .map(|line| parse(line).pop().unwrap_or_default())
-        .collect()
-}
-
 impl<S: Storage> Work<S> {
     /// 読み込んだ場面を、話として `parent`（章。`None` なら一番上）の最後に足す。話の節を返す。
     ///
@@ -292,31 +242,8 @@ impl<S: Storage> Work<S> {
             scenes.push(Vec::new());
         }
         self.write_with(now, |replica| {
-            check_parent(replica.view(), &Kind::Episode, parent)?;
-            let device = replica.device();
-            let siblings = siblings(replica.view(), parent, None);
-            let order = Order::between(siblings.last().map(|(order, _)| *order), None, device);
-            let episode = NodeId(push(
-                replica,
-                Op::CreateNode {
-                    kind: Kind::Episode,
-                    place: Place { parent, order },
-                    title: title.to_owned(),
-                },
-            )?);
-            let mut before: Option<Order> = None;
-            for scene in scenes {
-                let order = Order::between(before.as_ref(), None, device);
-                before = Some(order.clone());
-                let create = Op::CreateNode {
-                    kind: Kind::Scene,
-                    place: Place {
-                        parent: Some(episode),
-                        order,
-                    },
-                    title: String::new(),
-                };
-                let home = body(NodeId(push(replica, create)?));
+            let (episode, homes) = build_episode(replica, parent, title, scenes.len())?;
+            for (home, scene) in homes.into_iter().zip(scenes) {
                 for content in scene {
                     sync::append_paragraph(replica, home, content).map_err(WriteError::Edit)?;
                 }
@@ -324,4 +251,70 @@ impl<S: Storage> Work<S> {
             Ok(episode)
         })
     }
+
+    /// 話と、空の場面を `scenes` 個（0なら1個）作る。本文は [`Self::append_paragraphs`] で少しずつ足す。
+    /// 話の節と、場面の本文を、場面の並びで返す。置けない所は [`Self::add_episode`] と同じ。
+    pub fn begin_episode(
+        &mut self,
+        parent: Option<NodeId>,
+        title: &str,
+        scenes: usize,
+        now: Duration,
+    ) -> Result<(NodeId, Vec<Home>), WriteError> {
+        self.write_with(now, |replica| {
+            build_episode(replica, parent, title, scenes.max(1))
+        })
+    }
+
+    /// 場面の終わりに、段落をまとめて足す。
+    pub fn append_paragraphs(
+        &mut self,
+        home: Home,
+        paragraphs: Vec<Content>,
+        now: Duration,
+    ) -> Result<(), WriteError> {
+        self.write_with(now, |replica| {
+            for content in paragraphs {
+                sync::append_paragraph(replica, home, content).map_err(WriteError::Edit)?;
+            }
+            Ok(())
+        })
+    }
+}
+
+/// 話と、空の場面を `scenes` 個作る。
+fn build_episode(
+    replica: &mut Replica,
+    parent: Option<NodeId>,
+    title: &str,
+    scenes: usize,
+) -> Result<(NodeId, Vec<Home>), WriteError> {
+    check_parent(replica.view(), &Kind::Episode, parent)?;
+    let device = replica.device();
+    let siblings = siblings(replica.view(), parent, None);
+    let order = Order::between(siblings.last().map(|(order, _)| *order), None, device);
+    let episode = NodeId(push(
+        replica,
+        Op::CreateNode {
+            kind: Kind::Episode,
+            place: Place { parent, order },
+            title: title.to_owned(),
+        },
+    )?);
+    let mut before: Option<Order> = None;
+    let mut homes = Vec::with_capacity(scenes);
+    for _ in 0..scenes {
+        let order = Order::between(before.as_ref(), None, device);
+        before = Some(order.clone());
+        let create = Op::CreateNode {
+            kind: Kind::Scene,
+            place: Place {
+                parent: Some(episode),
+                order,
+            },
+            title: String::new(),
+        };
+        homes.push(body(NodeId(push(replica, create)?)));
+    }
+    Ok((episode, homes))
 }
