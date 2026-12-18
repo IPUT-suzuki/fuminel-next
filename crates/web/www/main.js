@@ -8,6 +8,8 @@ find('loading').onmousedown = (event) => event.preventDefault()
 
 let started = false
 let stopped = false
+// 描く部品（WebGL2）を失って、描けなくなったことを知らせている間（#357）。Rust は止まっていないので、`stopped` とは分ける
+let graphicsLost = false
 
 const query = new URLSearchParams(location.search)
 // ?rescue のときは、本文を描く部品を動かさず、保存した文章を取り出す画面だけを出す（#79）
@@ -45,7 +47,7 @@ const stoppedAgain = (work) => {
 
 // Rust の側は、止まると何も描けなくなる。気づいて知らせるのは、こちらで行う。
 const watch = (error) => {
-  if (stopped || !(error instanceof WebAssembly.RuntimeError || error instanceof RangeError)) return
+  if (stopped || graphicsLost || !(error instanceof WebAssembly.RuntimeError || error instanceof RangeError)) return
   stopped = true
   find('loading')?.remove()
   // 取り出す画面が止まったときと、本棚で止まったときは、記録も、取り出しの案内も出さない。開き直すだけにする
@@ -67,10 +69,60 @@ const watch = (error) => {
 }
 // 止まったあとに、描く側が残していた処理が入力欄へ焦点を移すことがある。窓の外へ移ったら戻す
 addEventListener('focusin', (event) => {
-  if (stopped && !find('stopped').contains(event.target)) find('reopen').focus()
+  if ((stopped || graphicsLost) && !find('stopped').contains(event.target)) find('reopen').focus()
 })
 addEventListener('error', (event) => watch(event.error))
 addEventListener('unhandledrejection', (event) => watch(event.reason))
+
+// 描く部品を作れない・失ったときは、gpui が window に `gpuigraphicslost` を出す（detail の phase は
+// `init`：作れなかった、`open`：窓は開いたが1度も描いていない、`draw`：描いたあとに失った）。
+// 入力と保存は動き続けるので、保存してから開き直す・文章を取り出す、を出す
+const GRAPHICS_CANNOT = [
+  '画面を描けません',
+  'このブラウザでは、いま画面を描けません。ほかのタブやアプリを閉じてから開き直すと、描けることがあります。書いた文章は、この端末に残っています。',
+]
+const GRAPHICS_LOST = ['画面を描けなくなりました', '開き直すと、最後に保存した所から続けられます。書いた文章は、この端末に残っています。']
+/** 保存の確認を待つ間隔と、待つ上限。上限を過ぎたら、そのまま移る（離れる前の確認が出る） */
+const SAVE_EVERY = 50
+const SAVE_UNTIL = 3000
+addEventListener('gpuigraphicslost', (event) => {
+  event.preventDefault()
+  if (stopped || graphicsLost) return
+  graphicsLost = true
+  const phase = event.detail?.phase
+  console.error(`画面を描けません（${phase}）：${event.detail?.message ?? ''}`)
+  find('loading')?.remove()
+  const [title, text] = phase === 'draw' ? GRAPHICS_LOST : GRAPHICS_CANNOT
+  find('stopped-title').textContent = title
+  find('stopped-text').textContent = text
+  // 保存してから移る。描く部品が動いていない `init` は、保存する物が無いので、すぐ移る
+  let leaving = false
+  const leave = (go) => async () => {
+    if (leaving) return
+    leaving = true
+    if (phase !== 'init') {
+      try {
+        app.save_now()
+        for (const end = Date.now() + SAVE_UNTIL; app.has_unsaved() && Date.now() < end; ) {
+          await new Promise((done) => setTimeout(done, SAVE_EVERY))
+        }
+      } catch (error) {
+        console.error(error)
+      }
+    }
+    go()
+  }
+  find('reopen').onclick = leave(() => location.reload())
+  // 取り出す画面は描く部品を使わないので、描けなくても動く
+  const take = find('take-out')
+  take.hidden = workName() === null || rescuing
+  take.onclick = leave(() => {
+    location.href = `${location.pathname}${location.search ? `${location.search}&rescue` : '?rescue'}${location.hash}`
+  })
+  find('stopped').hidden = false
+  document.activeElement?.blur()
+  find('reopen').focus()
+})
 
 addEventListener('beforeunload', (event) => {
   if (started && !stopped && app.has_unsaved()) event.preventDefault()
