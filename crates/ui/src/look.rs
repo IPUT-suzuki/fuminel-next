@@ -5,7 +5,11 @@
 
 use gpui::{App, Global, Hsla, Pixels, px};
 
-use crate::{color::on, shelf::spine_color, theme::Palette};
+use crate::{
+    color::{WHITE, hex, luminance, on, readable},
+    shelf::spine_color,
+    theme::Palette,
+};
 
 /// 5つの見た目。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -416,6 +420,25 @@ impl Look {
         let kind = own.unwrap_or(self.kind);
         let palette = self.parts[part.index()].as_ref().unwrap_or(&self.palette);
         self.skin_of(kind, palette)
+    }
+
+    /// 入力欄で字を選んだときの、（欄の字の色, 選びの色）。選びの色は透けない色で、字がその上で読める
+    /// （比が4.5以上）。選びの色は、飾りの色の色合いを残し、字の色と反対のほうへ寄せて決める（#468）。
+    pub fn field_selected(&self) -> (Hsla, Hsla) {
+        let skin = self.skin(Part::Field);
+        let c = skin.c;
+        let text = match skin.kind {
+            Kind::Machine => c.lcd,
+            Kind::Morph => c.on_pop,
+            Kind::Dot => hex(WHITE),
+            Kind::Cursor | Kind::Margin => c.text,
+        };
+        let toward = if luminance(text) < 0.18 {
+            hex(WHITE)
+        } else {
+            hex(0x000000)
+        };
+        (text, readable(c.accent, text, toward, 4.5))
     }
 
     /// 全体の見た目。

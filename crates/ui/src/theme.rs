@@ -389,7 +389,11 @@ pub fn set_look(kind: Kind, tuning: Tuning, dark: bool, cx: &mut App) {
     } else {
         gpui_base::ThemeAppearance::Light
     };
-    crate::sync_tokens(&applied.palette, &mut theme.tokens.colors);
+    crate::sync_tokens(
+        &applied.palette,
+        applied.field_selected().1,
+        &mut theme.tokens.colors,
+    );
     cx.set_global(applied);
     crate::motion::refresh_reduced(cx);
     cx.refresh_windows();
