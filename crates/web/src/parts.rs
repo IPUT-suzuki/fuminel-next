@@ -709,6 +709,39 @@ impl PartsPage {
             .into_any_element()
     }
 
+    /// 表紙のカード。短い題名、折り返す題名、4行を超える題名、空の題名、字数と日付なし。
+    fn covers(&self, cx: &Context<Self>) -> AnyElement {
+        // 題名は作品の中身で、画面の文言ではない。フォントの字の確認（`crates/ui/tests/font.rs`）に
+        // 入らないよう、ソースの外に置く。1行が「題名<TAB>字数<TAB>日付の有無」
+        let samples = include_str!("parts_covers.tsv").lines().map(|line| {
+            let mut cells = line.split('\t');
+            let title = cells.next().unwrap_or_default();
+            let count = cells.next().and_then(|count| count.parse::<usize>().ok());
+            (title, count, cells.next() == Some("1"))
+        });
+        div()
+            .flex()
+            .flex_wrap()
+            .items_start()
+            .gap(px(12.))
+            .children(
+                samples
+                    .into_iter()
+                    .enumerate()
+                    .map(|(index, (title, count, meta))| {
+                        let spec = ui::Cover {
+                            name: format!("cover{index}"),
+                            title: title.to_owned(),
+                            count: ui::count_label(count),
+                            date: meta.then(|| "12月8日".to_owned()),
+                            width: 156.,
+                        };
+                        ui::cover(spec, cx)
+                    }),
+            )
+            .into_any_element()
+    }
+
     fn dialog(&self, window: &Window, cx: &mut Context<Self>) -> Option<AnyElement> {
         if !self.dialog {
             return None;
@@ -756,6 +789,7 @@ impl Render for PartsPage {
             self.section("道具・メニュー・知らせ", cx, self.popups(window, cx)),
             self.section("札と絵", cx, self.marks(window, cx)),
             self.section("本の背と開いた本", cx, self.books(window, cx)),
+            self.section("表紙のカード", cx, self.covers(cx)),
         ];
         let page = div()
             .id("parts")

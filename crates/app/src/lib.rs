@@ -26,7 +26,7 @@ pub use shelf::{
 };
 pub use spots::{SEATS, Seat, Spots};
 pub use storage::{Event, Machine, Storage, StorageError};
-pub use text::{ExportOptions, Exported, SceneBreak, export, import};
+pub use text::{ExportOptions, Exported, SceneBreak, episode_of, export, file_name, import};
 pub use toc::{
     Add, Insert, TocLine, TreeSeed, fill, insert_place, longest, opening_scene, toc_lines,
 };
