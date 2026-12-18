@@ -49,7 +49,7 @@
 
 進め方の土台は `dev-workflow` skill。Fuminel では次のとおりにする（#282）。
 
-1. 進行役（dev のチャット）が issue を書く。画面を変えるなら、操作と端末の表（`.claude/rules/tests.md`）も書く。PR は1つにつき表の数行ぶんに収め、大きければ子の issue に分ける
+1. 進行役（dev のチャット）が issue を書く。画面を変えるなら、操作と端末の表（`.claude/rules/tests.md`）も書く。PR は1つにつき表の数行ぶん、変える行は約500行まで（作り直したフォントと試験は数えない）に収め、大きければ出す前に子の issue に分ける
 2. worker（sonnet）が実装する。手元では変えた crate と、変えた領域の試験だけを名前で回す
 3. 手元の分が通ったら、worker はすぐ push し、進行役が draft の PR を出す。worker は CI をバックグラウンドで待ち、その間に `verify` skill で動かして写真を撮る
 4. CI が落ちたら、落ちた試験だけを手元で回して直す。揺れた試験は回し直さない（`.claude/rules/tests.md` の「どこで回すか」）
