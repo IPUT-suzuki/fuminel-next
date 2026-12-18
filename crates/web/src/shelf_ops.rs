@@ -17,7 +17,7 @@ use wasm_bindgen::JsValue;
 use crate::{
     book::Book,
     sheet::{self, Rename, Spots},
-    shelf_view::ShelfView,
+    shelf_view::{ShelfEvent, ShelfView},
 };
 
 /// 知らせを出しておく時間。
@@ -397,12 +397,24 @@ impl ShelfView {
                 move |view, _, window, cx| view.open_rename(&target, window, cx)
             }))
             .into_any_element();
+        let export = ui::menu_item("書き出す", "", false, true, window, cx)
+            .relative()
+            .child(self.ops.spot("ops:export"))
+            .on_click(cx.listener({
+                let target = target.clone();
+                move |view, _, _, cx| {
+                    view.ops.menu = None;
+                    cx.emit(ShelfEvent::Export(target.clone()));
+                    cx.notify();
+                }
+            }))
+            .into_any_element();
         let trash = ui::menu_item("ゴミ箱に入れる", "", false, true, window, cx)
             .relative()
             .child(self.ops.spot("ops:trash"))
             .on_click(cx.listener(move |view, _, _, cx| view.trash_work(&target, cx)))
             .into_any_element();
-        let card = sheet::menu_card(head, vec![rename, trash], cx);
+        let card = sheet::menu_card(head, vec![rename, export, trash], cx);
         sheet::sheet("ops-sheet", card, sheet::act(cx, close), cx)
     }
 
