@@ -197,6 +197,85 @@ pub fn opening_scene(state: &State, remembered: Option<NodeId>) -> Option<NodeId
     })
 }
 
+/// 目次の下の「＋話」「＋場面」「＋章」のどれを押したか。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Add {
+    Episode,
+    Scene,
+    Chapter,
+}
+
+/// [`insert_place`] の結果。作る節の種類と、置く所。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Insert {
+    /// 作る節。今の場面が無いときの「＋場面」は話になる
+    pub kind: Kind,
+    pub parent: Option<NodeId>,
+    /// 同じ親の下で、すぐ前に置く節。無ければ先頭
+    pub after: Option<NodeId>,
+}
+
+/// 足す節を置く所を決める。`current` は今の場面。無いか、ゴミ箱にあるときは、いちばん上の最後に作る
+/// （章は、どの場合も、いちばん上）。すぐ前の節は、ゴミ箱に無い節から選ぶ。
+pub fn insert_place(state: &State, current: Option<NodeId>, add: Add) -> Insert {
+    let last_top = || {
+        tree_rows(state)
+            .iter()
+            .rfind(|row| row.depth == 0)
+            .map(|row| row.node)
+    };
+    let scene = current.filter(|node| state.nodes.contains_key(node) && !state.is_trashed(*node));
+    let Some(scene) = scene else {
+        let kind = if add == Add::Chapter {
+            Kind::Chapter
+        } else {
+            Kind::Episode
+        };
+        return Insert {
+            kind,
+            parent: None,
+            after: last_top(),
+        };
+    };
+    let parent = state.nodes[&scene].parent;
+    let parent_episode = parent.filter(|up| state.nodes[up].kind == Kind::Episode);
+    match add {
+        Add::Scene => Insert {
+            kind: Kind::Scene,
+            parent: parent_episode.or(parent),
+            after: Some(scene),
+        },
+        Add::Episode => match parent_episode {
+            Some(episode) => Insert {
+                kind: Kind::Episode,
+                parent: state.nodes[&episode].parent,
+                after: Some(episode),
+            },
+            None => Insert {
+                kind: Kind::Episode,
+                parent,
+                after: Some(scene),
+            },
+        },
+        Add::Chapter => {
+            let mut up = Some(scene);
+            let mut chapter = None;
+            while let Some(node) = up {
+                if state.nodes[&node].kind == Kind::Chapter {
+                    chapter = Some(node);
+                    break;
+                }
+                up = state.nodes[&node].parent;
+            }
+            Insert {
+                kind: Kind::Chapter,
+                parent: None,
+                after: chapter.or_else(last_top),
+            }
+        }
+    }
+}
+
 /// 試験と写真のために作る木の1節。`kind` は章・話・場面。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct TreeSeed {
