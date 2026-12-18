@@ -526,6 +526,9 @@ for (const [name, key] of [['メニューキー', 'ContextMenu'], ['Shift+F10', 
   await check(`${name}で本文のメニューが開き、矢印と Enter で選べる（縦書き・横書き）`, async ({ open }) => {
     for (const direction of ['vertical', 'horizontal']) {
       const screen = await open(`localStorage.setItem('fuminel-direction', '${direction}'); (${watchMenus})()`)
+      // 前の向きのタブの鍵が残っていると、読むだけで開き、打鍵が本文に入らない（#353）
+      const opening = await screen.probe()
+      assert.equal(opening.mode, 'Writable', `書けるタブで開かない：${direction}、${JSON.stringify(opening)}`)
       await screen.press('Control+a', 'Delete')
       // 何も書いていない作品でも開く。押せるのは貼り付けと、すべて選択
       await screen.press(key)
@@ -1118,6 +1121,42 @@ await check('編集を渡す途中で変換を終えても、取り消しても�
   assert.equal(await first.text(), '前愛をけた')
   assert.deepEqual(first.errors, [])
 }, { needs: ['realIme'] })
+
+// 渡す途中に変換を終え、そのあと読むだけになっても、見えない入力欄が本文とそろう（#339）。
+// 渡す途中に確定した字を読むだけで捨てる動きは今のまま（本文は「前あ」。#349）
+const PHONE_TAKE = [320, 76]
+const PHONE_SCREEN = { viewport: { width: 390, height: 720 }, hasTouch: true, isMobile: true }
+for (const phone of [false, true]) {
+  for (const vertical of [true, false]) {
+    const name = `${phone ? 'スマホ' : 'パソコン'}・${vertical ? '縦書き' : '横書き'}`
+    await check(`編集を渡す途中で変換を終え、読むだけになっても、入力欄が本文とそろう：${name}`, async ({ context, open }) => {
+      await faulty(context, slow)
+      // スマホは、書き方が無ければ縦書きで開く。`null` はそのまま、`undefined` は横書きにする
+      const init = phone ? (vertical ? null : undefined) : vertical ? undefined : horizontal
+      const first = await open(init)
+      await first.commit('前')
+      await first.saved()
+      const second = await open(init)
+      await first.compose('あ')
+      await tell(first, { time: 900 })
+      await second.until((now) => now.access === 'ReadOnly')
+      await second.page.mouse.click(...(phone ? PHONE_TAKE : TAKE))
+      await waiting(first)
+      await first.compose('あい')
+      await first.commit('愛')
+      const field = () => first.page.evaluate(() => document.querySelector('textarea').value)
+      // 前提：確定の直後は、まだ渡す途中で、本文も入力欄も「前愛」
+      assert.equal(await first.page.evaluate(() => JSON.parse(window.fuminel.probe()).mode), 'Waiting', '確定のとき、もう渡す途中ではない')
+      assert.equal(await first.text(), '前愛')
+      assert.equal(await field(), '前愛')
+      await first.until((now) => now.mode === 'ReadOnly')
+      await tell(first, { time: 0 })
+      assert.equal(await first.text(), '前あ')
+      await eventually(field, (value) => value === '前あ', '入力欄が本文（前あ）にそろわない')
+      assert.deepEqual(first.errors, [])
+    }, { ...(phone ? PHONE_SCREEN : {}), needs: ['realIme'] })
+  }
+}
 
 await check('編集を渡す途中で打った文字が、打った順に入る', async ({ context, open }) => {
   const { first, back } = await handing(context, open, { time: 1200, fail: true }, (first) => first.commit('の'))

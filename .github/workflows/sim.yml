@@ -120,10 +120,13 @@ jobs:
           sudo xcode-select -s "$(ls -d /Applications/Xcode_*.app | grep -E '/Xcode_[0-9.]+\.app$' | sort -V | tail -1)"
           xcodebuild -version
           xcrun simctl list devices available
+      # --keep-alive-timeout：Appium は、応答が無いまま 600 秒（既定）たつ接続を切る。起動したてのランナーでは、
+      # session を作る応答（シミュレーターの起動と WebDriverAgent の用意）が 600 秒を超えることがあり、
+      # 切られて試験が落ちていた（#361）。切る上限は、session を作る側の上限（wdaLaunchTimeout など）より長い 30 分にする
       - name: Appium を起動する
         working-directory: crates/web/check/sim
         run: |
-          nohup pnpm exec appium --address 127.0.0.1 --port 4723 --log-timestamp --log "$RUNNER_TEMP/appium.log" > /dev/null 2>&1 &
+          nohup pnpm exec appium --address 127.0.0.1 --port 4723 --keep-alive-timeout 1800 --log-timestamp --log "$RUNNER_TEMP/appium.log" > /dev/null 2>&1 &
           for i in $(seq 60); do curl -fs http://127.0.0.1:4723/status > /dev/null && exit 0; sleep 1; done
           exit 1
       # iPad は、起動して初めの Safari でだけ、外付けのキーボードの帯が出ないことが多い。帯が無い状態を見るため、
@@ -131,6 +134,17 @@ jobs:
       - name: 指とキーボードの操作を送る
         working-directory: crates/web/check/sim
         run: node keyboard.mjs ${{ matrix.device }} "$RUNNER_TEMP/sim"
+      # ページの処理（WebContent）が落ち続けて「A problem repeatedly occurred」になる回がある（#361）。
+      # 原因（メモリ不足で OS に止められたか、クラッシュか）を記録から読めるよう、落ちた記録と OS の記録を成果物に入れる
+      - name: 落ちた記録を集める
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/sim/crash"
+          ls -la ~/Library/Logs/DiagnosticReports > "$RUNNER_TEMP/sim/crash/list.txt" 2>&1 || true
+          find ~/Library/Logs/DiagnosticReports -type f \( -iname '*WebContent*' -o -iname '*Safari*' -o -iname '*jetsam*' -o -iname '*launchd_sim*' \) -mmin -60 -exec cp {} "$RUNNER_TEMP/sim/crash/" \; 2>/dev/null || true
+          log show --last 60m --style compact --predicate 'process == "com.apple.WebKit.WebContent" OR eventMessage CONTAINS[c] "jetsam" OR eventMessage CONTAINS[c] "memory pressure"' 2>/dev/null | tail -n 400 > "$RUNNER_TEMP/sim/crash/os-log.txt" || true
+          vm_stat > "$RUNNER_TEMP/sim/crash/vm_stat.txt" 2>&1 || true
+          ls "$RUNNER_TEMP/sim/crash"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
