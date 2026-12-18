@@ -49,6 +49,7 @@ pub(crate) struct Toc {
     pub(crate) shelf: Rc<Cell<Bounds<Pixels>>>,
     /// 作品の操作の「書き出す」
     pub(crate) export: Rc<Cell<Bounds<Pixels>>>,
+    pub(crate) import: Rc<Cell<Bounds<Pixels>>>,
     /// 狭い画面の、上の帯の「目次」
     pub(crate) opener: Rc<Cell<Bounds<Pixels>>>,
     /// 下の「＋話」「＋場面」「＋章」
@@ -68,6 +69,7 @@ impl Toc {
             close: Rc::default(),
             shelf: Rc::default(),
             export: Rc::default(),
+            import: Rc::default(),
             opener: Rc::default(),
             adders: Default::default(),
         }
@@ -185,6 +187,13 @@ impl Screen {
         self.toc.invalidate();
         self.refresh_toc();
         cx.notify();
+    }
+
+    /// 目次の上の「読み込む」。変換の途中の文字を本文に入れてから、窓を開く。
+    fn open_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.editor
+            .update(cx, |editor, cx| editor.take_in(window, cx));
+        cx.emit(ScreenEvent::OpenImport);
     }
 
     /// 目次の上の「書き出す」。変換の途中の文字を本文に入れてから、窓を開く。
@@ -338,6 +347,15 @@ impl Screen {
                     .text_size(px(15.))
                     .font_family(ui::title_font(ui::look(cx).kind, &title))
                     .child(title),
+            )
+            .child(
+                ui::button("side-import", window, cx)
+                    .relative()
+                    .flex_none()
+                    .px(px(8.))
+                    .on_click(cx.listener(|screen, _, window, cx| screen.open_import(window, cx)))
+                    .child(measured(self.toc.import.clone()))
+                    .child("読み込む"),
             )
             .child(
                 ui::button("side-export", window, cx)
@@ -545,6 +563,7 @@ impl Screen {
             ("side:close", &self.toc.close),
             ("side:shelf", &self.toc.shelf),
             ("side:export", &self.toc.export),
+            ("side:import", &self.toc.import),
             ("bar:toc", &self.toc.opener),
             ("toc:add-episode", &self.toc.adders[0]),
             ("toc:add-scene", &self.toc.adders[1]),

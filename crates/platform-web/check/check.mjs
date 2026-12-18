@@ -1112,6 +1112,7 @@ await check('Shift_JIS・UTF-8・BOM 付きの UTF-8 と UTF-16 を文字にし�
   // どのコードでも読めない並び（Shift_JIS の2バイト目に使えない値が続く）は、字を置き換えずに知らせる
   assert.equal(await decode([0x81, 0x20]), null)
   assert.equal(await decode([0xef, 0xbb, 0xbf, 0xff, 0xff]), null, 'BOM が示すコードで読めなければ、別のコードを試さない')
+  assert.equal(await decode([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0, 0, 0, 0x0d]), null, '画像（NUL を含む）は、Shift_JIS で読めても文字にしない')
 })
 
 await context.close()
