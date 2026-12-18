@@ -14,9 +14,9 @@ gpui-base = "=1.0.0"
 
 # gpui は、縦書きの描画などを足した写しを使う。gpui-base も同じ写しの上で動かす
 [patch.crates-io]
-gpui = { git = "https://github.com/IPUT-suzuki/fuminel-gpui", rev = "58230aff40df22ddfc42fde74b9f20289d96d3dc" }
-gpui_platform = { git = "https://github.com/IPUT-suzuki/fuminel-gpui", rev = "58230aff40df22ddfc42fde74b9f20289d96d3dc" }
-gpui_sum_tree = { git = "https://github.com/IPUT-suzuki/fuminel-gpui", rev = "58230aff40df22ddfc42fde74b9f20289d96d3dc" }
+gpui = { git = "https://github.com/IPUT-suzuki/fuminel-gpui", rev = "278d0d0d3d4b4d0e7eb8855871bb2e72fd212584" }
+gpui_platform = { git = "https://github.com/IPUT-suzuki/fuminel-gpui", rev = "278d0d0d3d4b4d0e7eb8855871bb2e72fd212584" }
+gpui_sum_tree = { git = "https://github.com/IPUT-suzuki/fuminel-gpui", rev = "278d0d0d3d4b4d0e7eb8855871bb2e72fd212584" }
 
 [workspace.lints.rust]
 unsafe_code = "deny"
