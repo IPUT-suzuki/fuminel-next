@@ -187,6 +187,8 @@ impl Editor {
     /// 場面を離れるとき、元に戻す控えと、そのときの本文を持ち出す。エディタの控えは空になる。
     /// 別の本文を開いたあと、[`Self::resume`] で戻す。控えは保存しない。
     pub fn shelve(&mut self) -> Shelved {
+        // 戻ってから続けて打った字を、離れる前の字とまとめて1回で消さない
+        self.history.seal();
         Shelved {
             history: std::mem::take(&mut self.history),
             document: self.document.clone(),

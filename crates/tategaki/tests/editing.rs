@@ -1337,6 +1337,24 @@ fn 場面を離れて戻っても_元に戻す控えを使える() {
 }
 
 #[test]
+fn 場面を戻ってから続けて打った字は_離れる前の字とまとめて戻さない() {
+    let mut page = page("前後");
+    page.put_caret(0, 3);
+    page.write("あ");
+    let shelved = page.shelve();
+    let at = page.viewpoint().unwrap();
+    let body = page.replica.view().body(HOME).to_vec();
+    page.editor.open_at_viewpoint(&body, &at);
+    assert!(page.editor.resume(shelved, &body));
+    page.write("い");
+    assert_eq!(page.body(), "前あい後");
+    assert!(page.undo_once());
+    assert_eq!(page.body(), "前あ後", "戻ったあとに打った字だけが消える");
+    assert!(page.undo_once());
+    assert_eq!(page.body(), "前後");
+}
+
+#[test]
 fn 離れている間に本文が変わったら_控えは捨てる() {
     let mut pair = Pair::new("あいう");
     pair.pages[0].put_caret(0, 0);
