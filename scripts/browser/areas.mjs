@@ -47,6 +47,7 @@ export const TESTS = [
   // ---- crates/web/check/ のファイル単位
   { file: `${WEB}shelf.mjs`, areas: ['本棚'] },
   { file: `${WEB}shelf-trash.mjs`, areas: ['本棚'] },
+  { file: `${WEB}shelf-display.mjs`, areas: ['本棚'] },
   { file: `${WEB}settings.mjs`, areas: ['設定'] },
   { file: `${WEB}export.mjs`, areas: ['本棚', '目次'] },
   { file: `${WEB}places.mjs`, name: /保存|読むだけ|タブ/, areas: ['本棚', '保存'] },
@@ -96,7 +97,8 @@ export const TESTS = [
  * その試験ファイルの試験が入る領域（`TESTS` から数える）。どれにも合わないファイルは、全部の領域を回す。
  */
 export const SOURCES = [
-  { path: /^crates\/web\/check\/(export|finger-tools|fling|fonts|graphics|looks|misuse|places|record|rescue|settings|shelf|toc|version)\.mjs$/, areas: 'tests' },
+  // 画面の試験のファイルは、`TESTS` に載っていればその試験の領域。名前を1行に並べると、試験を足す PR どうしで毎回ぶつかる
+  { path: { test: (file) => file.startsWith(WEB) && !/\/(check|random)\.mjs$/.test(file) && TESTS.some((test) => test.file === file) }, areas: 'tests' },
   // 試験の道具・組み立て・でたらめな操作・check.mjs（領域が混ざる）は、決められない
   { path: /^crates\/web\/check\//, areas: null },
   { path: /^crates\/platform-web\/check\//, areas: ['保存'] },
