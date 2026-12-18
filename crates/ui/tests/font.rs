@@ -39,6 +39,17 @@ fn characters(folder: &Path, found: &mut BTreeSet<char>) {
     }
 }
 
+/// 画面に出す文言を持つ、ほかの crate のファイル（目次の行の名前）。`tools/fonts/ui.py` の `EXTRA` と同じ。
+fn extra(crates: &Path, found: &mut BTreeSet<char>) {
+    let source = fs::read_to_string(crates.join("app/src/toc.rs")).expect("ソースを読める");
+    let shown = source
+        .split("#[cfg(test)]\nmod ")
+        .next()
+        .unwrap_or_default();
+    let code = shown.lines().filter_map(|line| line.split("//").next());
+    found.extend(code.flat_map(str::chars).filter(|char| !char.is_ascii()));
+}
+
 #[test]
 fn the_bundled_font_has_every_character_on_screen() {
     let crates = Path::new(env!("CARGO_MANIFEST_DIR")).join("..");
@@ -46,6 +57,7 @@ fn the_bundled_font_has_every_character_on_screen() {
     for name in ["ui", "editor-view", "web"] {
         characters(&crates.join(name).join("src"), &mut used);
     }
+    extra(&crates, &mut used);
     assert!(used.contains(&'元'), "文言を集められていない");
     for font in ui::fonts() {
         let face = ttf_parser::Face::parse(&font, 0).expect("フォントを読める");
@@ -67,6 +79,7 @@ fn every_look_font_has_every_character_on_screen() {
     for name in ["ui", "editor-view", "web"] {
         characters(&crates.join(name).join("src"), &mut used);
     }
+    extra(&crates, &mut used);
     let files = look_files();
     for kind in ["machine", "morph", "cursor", "dot"] {
         for role in ["ui", "title"] {

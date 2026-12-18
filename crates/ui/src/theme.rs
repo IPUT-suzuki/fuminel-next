@@ -58,6 +58,8 @@ pub struct Palette {
     /// 本の背の地。作品の名前で1色を選ぶ。変形とドットだけが使い、明るい画面と暗い画面で変えない。
     /// ほかの見た目は使わないので、浮かせる面の地を入れておく
     pub spines: [Hsla; 4],
+    /// 表紙の地の色の組。作品の名前で1色を選ぶ（[`crate::Skin::cover`]）。見た目と明るさごとに決まる
+    pub covers: [Hsla; 4],
 }
 
 /// 見た目ごとの、元の色。
@@ -248,6 +250,17 @@ impl Palette {
             Kind::Dot => [0x2f5fd0, 0x1e7a4c, 0x6a3fb0, 0xa8431f].map(hex),
             _ => [lift; 4],
         };
+        let covers = match (kind, dark) {
+            (Kind::Machine, false) => [0x24272d, 0x3a3f47, 0xff5a1f, 0x545a64],
+            (Kind::Machine, true) => [0x2b2f37, 0x3d424b, 0xff5a1f, 0x4c525c],
+            (Kind::Morph, _) => [0xc9ccff, 0xffd43b, 0xff9ec7, 0x9be8c4],
+            (Kind::Cursor, false) => [0xe6f7ef, 0xffffff, 0xeef1ef, 0xd4f4e6],
+            (Kind::Cursor, true) => [0x18261f, 0x1d2420, 0x222a26, 0x14302a],
+            (Kind::Margin, false) => [0xf5f5f3, 0xeef1f7, 0xf7f3ee, 0xf1f1f1],
+            (Kind::Margin, true) => [0x1c1c1c, 0x1a1d24, 0x211e1a, 0x202020],
+            (Kind::Dot, _) => [0xb5432a, 0x2d5fc4, 0x1a7a42, 0x6a3fb5],
+        }
+        .map(hex);
         let mut palette = Self {
             dark,
             background: paper,
@@ -286,6 +299,7 @@ impl Palette {
                 mix(tools, tools_text, 0.22)
             },
             spines,
+            covers,
         };
         palette.fix();
         if matches!(kind, Kind::Machine) {
