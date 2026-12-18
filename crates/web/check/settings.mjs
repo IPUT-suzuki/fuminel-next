@@ -140,23 +140,21 @@ export const checkSettings = async ({ check, server }) => {
     }
 
     if (!env.phone) {
-      await check(`設定：${kind}：「キーの一覧」に「元に戻す」と「Ctrl+Z」が出て、検索で「コピー」と打つと見つかる`, async ({ context }) => {
+      await check(`設定：${kind}：「キーの一覧」に「元に戻す」と「Ctrl+Z」が出て、分類を押したあとの検索欄に「コピー」と打つと見つかる`, async ({ context }) => {
         const screen = await shelfOf(context)
         await shelfReady(screen)
         await openWindow(screen)
-        // 検索：開いてすぐ（分類を押す前）に打つ
-        await press(screen, 'settings:search')
-        await type(screen, 'コピ')
-        const found = await screen.until((now) => now.settingsHits === 1)
-        assert.ok(found.settingsSpots['settings:item:key:4'], '「コピー」の行が見つからない')
-        await screen.press('Control+A')
-        await screen.press('Backspace')
-        await screen.until((now) => now.settingsHits === null)
         await press(screen, 'settings:cat:キーの一覧')
         const listed = await screen.until((now) => now.settingsCategory === 'キーの一覧' && now.settingsSpots?.['settings:item:key:0'])
         assert.ok(listed.settingsSpots['settings:item:key-note'], '「Mac では…」の行が出ない')
         // 12行。行の名前と字は Rust の試験が `SHOWN` と照らす。ここは、押す所が全部出ていること
         for (let n = 0; n < 12; n++) assert.ok(listed.settingsSpots[`settings:item:key:${n}`], `key:${n} の行が出ない`)
+        // 分類を押したあとでも、探す欄を押せば日本語が入る（#449）
+        await press(screen, 'settings:search')
+        await screen.until((now) => now.settingsSearchFocused)
+        await type(screen, 'コピー')
+        const found = await screen.until((now) => now.settingsHits === 1)
+        assert.ok(found.settingsSpots['settings:item:key:4'], '「コピー」の行が見つからない')
         assert.deepEqual(screen.errors, [])
       }, options)
 
@@ -225,6 +223,24 @@ export const checkSettings = async ({ check, server }) => {
     }
 
     if (env.phone) {
+      await check(`設定：${kind}：分類を押したあとの検索欄に、キーボードから「コピー」と変換して打つと見つかる`, async ({ context }) => {
+        const screen = await shelfOf(context)
+        await shelfReady(screen)
+        await openWindow(screen)
+        await press(screen, 'settings:cat:キーの一覧')
+        await screen.until((now) => now.settingsLevel === 'items')
+        await press(screen, 'settings:back')
+        await screen.until((now) => now.settingsLevel === 'categories')
+        await press(screen, 'settings:search')
+        await screen.until((now) => now.settingsSearchFocused)
+        await screen.compose('こぴー')
+        await screen.commit('コピー')
+        const found = await screen.until((now) => now.settingsQuery === 'コピー' && now.settingsHits === 1)
+        assert.ok(found.settingsSpots['settings:item:key:4'], '「コピー」の行が見つからない')
+        assert.deepEqual(screen.errors, [])
+      }, options)
+
+
       await check(`設定：${kind}：検索欄に変換して打つと項目が出て、当たらないと「見つかりませんでした。」が出る`, async ({ context }) => {
         const screen = await shelfOf(context)
         await shelfReady(screen)

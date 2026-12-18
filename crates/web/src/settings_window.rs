@@ -30,6 +30,8 @@ enum Place {
     Under,
     /// パソコンは名前の右（広め。折り返す）、スマホは下。キーの字のため
     Keys,
+    /// 説明の1行だけ。名前を、太字にも下線にもせず、薄い字で出す
+    Note,
 }
 
 type Face = fn(&SettingsWindow, &Window, &App) -> AnyElement;
@@ -217,7 +219,7 @@ pub const ITEMS: &[Item] = &[
             about: "",
             words: &[],
         },
-        place: Place::Under,
+        place: Place::Note,
         build: |_, _, _| div().into_any_element(),
         values: Vec::new,
         peek: false,
@@ -552,6 +554,8 @@ pub struct SettingsWindow {
     license: bool,
     /// 一段深い面の送り
     deep_scroll: ScrollHandle,
+    /// 探す欄に焦点があるまま描いた。変換を受ける仕組みは、焦点が着いた次の絵から効く
+    search_focused: Cell<bool>,
     me: WeakEntity<Self>,
     _events: Vec<Subscription>,
 }
@@ -591,6 +595,7 @@ impl SettingsWindow {
             deeper: None,
             license: false,
             deep_scroll: ScrollHandle::new(),
+            search_focused: Cell::new(false),
             me: cx.weak_entity(),
             _events: vec![typed, observed],
         }
@@ -766,8 +771,20 @@ impl SettingsWindow {
         let below = match place {
             Some(Place::Under) => true,
             Some(Place::Side | Place::Keys) => ui::is_narrow(window),
+            Some(Place::Note) => true,
             None => false,
         };
+        if place == Some(Place::Note) {
+            return div()
+                .relative()
+                .w_full()
+                .py(px(14.))
+                .text_size(ui::SMALL)
+                .text_color(ui::palette(cx).muted)
+                .child(item.name)
+                .child(self.spot(format!("settings:item:{}", item.id)))
+                .into_any_element();
+        }
         let control = self.control(item, below, window, cx);
         let row = ui::item_row(item.name, item.about, control, below, cx)
             .relative()
@@ -1344,6 +1361,10 @@ impl SettingsWindow {
         let _ = Reflect::set(&scroll, &"top".into(), &f32::from(-offset.y).into());
         let _ = Reflect::set(&scroll, &"max".into(), &f32::from(max.y).into());
         set("settingsDeepScroll", scroll.into());
+        set(
+            "settingsSearchFocused",
+            (self.open && self.search_focused.get()).into(),
+        );
         set("settingsLicense", (self.open && self.license).into());
         set("settingsQuery", self.query.as_str().into());
         let searching = !self.query.trim().is_empty();
@@ -1419,9 +1440,10 @@ impl Render for SettingsWindow {
             return div().into_any_element();
         }
         // 窓が出ている間は、焦点を窓の中に置く（Esc を受けるため）
+        let search = gpui::Focusable::focus_handle(self.input.read(cx), cx);
+        self.search_focused.set(search.is_focused(window));
         if std::mem::take(&mut self.focus_input) {
-            let focus = gpui::Focusable::focus_handle(self.input.read(cx), cx);
-            window.focus(&focus, cx);
+            window.focus(&search, cx);
         } else if !self.focus.contains_focused(window, cx) {
             window.focus(&self.focus, cx);
         }
