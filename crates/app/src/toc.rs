@@ -6,7 +6,7 @@ use std::time::Duration;
 
 use model::{Edit, Home, Kind, NodeId, OpId, ParaId, Part, Pos, State};
 
-use crate::{Counts, Storage, TreeRow, Work, WriteError, tree_rows};
+use crate::{Counts, Storage, TreeRow, Work, WriteError, tree::siblings, tree_rows};
 
 /// 目次の1行。上から読む順に並ぶ。
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -294,6 +294,132 @@ pub fn insert_place(state: &State, current: Option<NodeId>, add: Add) -> Insert 
             }
         }
     }
+}
+
+/// 節を動かす先。`Work::move_node(node, parent, after)` にそのまま渡す。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Dest {
+    pub parent: Option<NodeId>,
+    /// 同じ親の下で、すぐ前に置く節（ゴミ箱に無い節）。無ければ先頭
+    pub after: Option<NodeId>,
+}
+
+/// 「別の章へ」「別の話へ」の行き先1つ。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Target {
+    /// 行に出す名前。章・話の名前（空なら「無題の章」「無題の話」）。いちばん上は「章に入っていない所」
+    pub label: String,
+    /// 場面の行き先（話）が属する章の名前。章の見出し行に使う。章に入っていない話は、章があるとき
+    /// 「章に入っていない話」。章がまったく無いときは `None`
+    pub group: Option<String>,
+    pub dest: Dest,
+}
+
+/// 1つの節で押せる並べ替え。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Moves {
+    pub up: Option<Dest>,
+    pub down: Option<Dest>,
+    pub targets: Vec<Target>,
+}
+
+fn named(title: &str, empty: &str) -> String {
+    if title.is_empty() { empty } else { title }.to_owned()
+}
+
+/// `parent` の下の、ゴミ箱に無い最後の子。
+fn last_child(state: &State, parent: Option<NodeId>) -> Option<NodeId> {
+    live_children(state, parent).last().copied()
+}
+
+fn live_children(state: &State, parent: Option<NodeId>) -> Vec<NodeId> {
+    siblings(state, parent, None)
+        .into_iter()
+        .map(|(_, id)| id)
+        .filter(|id| state.nodes[id].trashed.is_none())
+        .collect()
+}
+
+/// 節の「上へ」「下へ」「別の章へ」「別の話へ」の行き先を決める。
+///
+/// 上へ・下へは、ゴミ箱に無い同じ親の兄弟の中だけで1つ動く。行き先は、話なら章（今の親を除く。
+/// 今の親が章なら、章に入っていない所も）、場面なら話（今の親を除く）で、置く所は行き先の最後。
+/// 章と、見つからない節の行き先は空。
+pub fn moves(state: &State, node: NodeId) -> Moves {
+    let mut found = Moves {
+        up: None,
+        down: None,
+        targets: Vec::new(),
+    };
+    let Some(this) = state.nodes.get(&node) else {
+        return found;
+    };
+    if this.trashed.is_some() || state.is_trashed(node) {
+        return found;
+    }
+    let parent = this.parent;
+    let kind = this.kind.clone();
+    let brothers = live_children(state, parent);
+    if let Some(at) = brothers.iter().position(|id| *id == node) {
+        if at > 0 {
+            found.up = Some(Dest {
+                parent,
+                after: at.checked_sub(2).map(|before| brothers[before]),
+            });
+        }
+        if let Some(next) = brothers.get(at + 1) {
+            found.down = Some(Dest {
+                parent,
+                after: Some(*next),
+            });
+        }
+    }
+    let rows = tree_rows(state);
+    let end_of = |parent: Option<NodeId>| Dest {
+        parent,
+        after: last_child(state, parent),
+    };
+    match kind {
+        Kind::Episode => {
+            for row in rows.iter().filter(|row| row.kind == Kind::Chapter) {
+                if Some(row.node) != parent {
+                    found.targets.push(Target {
+                        label: named(&row.title, "無題の章"),
+                        group: None,
+                        dest: end_of(Some(row.node)),
+                    });
+                }
+            }
+            let in_chapter = parent.is_some_and(|up| state.nodes[&up].kind == Kind::Chapter);
+            if in_chapter {
+                found.targets.push(Target {
+                    label: "章に入っていない所".to_owned(),
+                    group: None,
+                    dest: end_of(None),
+                });
+            }
+        }
+        Kind::Scene => {
+            let any_chapter = rows.iter().any(|row| row.kind == Kind::Chapter);
+            for row in rows.iter().filter(|row| row.kind == Kind::Episode) {
+                if Some(row.node) == parent {
+                    continue;
+                }
+                let up = state.nodes[&row.node].parent;
+                let group = match up {
+                    Some(chapter) => Some(named(&state.nodes[&chapter].title, "無題の章")),
+                    None => any_chapter.then(|| "章に入っていない話".to_owned()),
+                };
+                found.targets.push(Target {
+                    label: named(&row.title, "無題の話"),
+                    group,
+                    dest: end_of(Some(row.node)),
+                });
+            }
+        }
+        _ => {}
+    }
+    found
 }
 
 /// 試験と写真のために作る木の1節。`kind` は章・話・場面。

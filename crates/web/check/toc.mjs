@@ -352,6 +352,80 @@ export const checkToc = async ({ check, checkSpeed, fast, server }) => {
       }, options)
     }
 
+    const labelsOf = (now) => now.toc.map((row) => row.label)
+
+    await check(`目次：${env.name}：「上へ」「下へ」で並びが替わり、本文はそのまま`, async ({ context }) => {
+      const screen = await open(context)
+      await first(screen, 'ひとつめ')
+      await seed(screen)
+      await show(screen)
+      await screen.until((now) => now.toc.length === LABELS.length)
+      await openRowMenu(screen, '章の外の話')
+      await tapSpot(screen, 'menu:up')
+      let now = await screen.until((now) => !now.rowMenu && labelsOf(now)[1] === '章の外の話')
+      assert.deepEqual(labelsOf(now), ['無題の話', '章の外の話', '序章', '朝の話', '場面 1', '夕'])
+      assert.equal(now.scene, '無題の話', '今の場面が替わった')
+      assert.equal(await screen.text(), 'ひとつめ', '本文が替わった')
+      assert.ok(!now.toast, '上へで知らせが出た')
+      await openRowMenu(screen, '章の外の話')
+      await tapSpot(screen, 'menu:down')
+      now = await screen.until((now) => !now.rowMenu && labelsOf(now).length === LABELS.length)
+      assert.deepEqual(labelsOf(now), LABELS)
+      assert.equal(now.scene, '無題の話')
+      assert.equal(await screen.text(), 'ひとつめ')
+      assert.deepEqual(screen.errors, [])
+    }, options)
+
+    await check(`目次：${env.name}：「別の章へ」で選んだ章の最後に動く`, async ({ context }) => {
+      const screen = await open(context)
+      await inWork(screen)
+      await seed(screen)
+      await show(screen)
+      await screen.until((now) => now.toc.length === LABELS.length)
+      await openRowMenu(screen, '章の外の話')
+      await tapSpot(screen, 'menu:to-chapter')
+      await screen.until((now) => now.rowTargets && now.spots['target:0'])
+      await tapSpot(screen, 'target:0')
+      const now = await screen.until((now) => !now.rowTargets && !now.rowMenu && labelsOf(now).length === 6)
+      assert.deepEqual(labelsOf(now), ['無題の話', '序章', '朝の話', '場面 1', '夕', '章の外の話'])
+      assert.equal(now.toast, '「章の外の話」を「序章」へ動かしました。')
+      assert.deepEqual(screen.errors, [])
+    }, options)
+
+    if (!env.phone) {
+      await check(`目次：${env.name}：先頭の行の「上へ」は押せない`, async ({ context }) => {
+        const screen = await open(context)
+        await inWork(screen)
+        await seed(screen)
+        await show(screen)
+        await screen.until((now) => now.toc.length === LABELS.length)
+        await openRowMenu(screen, '無題の話')
+        await tapSpot(screen, 'menu:up')
+        await screen.quiet(300)
+        const now = await screen.probe()
+        assert.equal(now.rowMenu, '無題の話', '押せないはずの「上へ」で窓が閉じた')
+        assert.deepEqual(labelsOf(now), LABELS)
+        assert.deepEqual(screen.errors, [])
+      }, options)
+
+      await check(`目次：${env.name}：「別の話へ」で、場面1つの話に入れると2つに分かれる`, async ({ context }) => {
+        const screen = await open(context)
+        await inWork(screen)
+        await seed(screen)
+        await show(screen)
+        await screen.until((now) => now.toc.length === LABELS.length)
+        await openRowMenu(screen, '夕')
+        await tapSpot(screen, 'menu:to-episode')
+        // 行き先：章に入っていない話の見出し、無題の話、章の外の話
+        await screen.until((now) => now.rowTargets && now.spots['target:2'])
+        await tapSpot(screen, 'target:2')
+        const now = await screen.until((now) => !now.rowTargets && labelsOf(now).includes('場面 1') && now.toc.some((row) => row.kind === 'episode'))
+        assert.deepEqual(labelsOf(now), ['無題の話', '序章', '朝の話', '章に入っていない話', '章の外の話', '場面 1', '夕'])
+        assert.deepEqual(now.toc.map((row) => row.kind), ['scene', 'chapter', 'scene', 'outside', 'episode', 'scene', 'scene'])
+        assert.deepEqual(screen.errors, [])
+      }, options)
+    }
+
     await check(`目次：${env.name}：開き直すと、最後に書いた場面と位置から始まる`, async ({ context }) => {
       const screen = await open(context)
       await first(screen, 'ひとつめ')
