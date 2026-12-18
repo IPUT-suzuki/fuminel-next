@@ -277,6 +277,18 @@ impl Book {
         set
     }
 
+    /// 節を、`parent` の下の `after` のすぐ後ろへ動かす。今の場面は替えない。動かせなければ偽。
+    pub fn move_node(&self, node: NodeId, parent: Option<NodeId>, after: Option<NodeId>) -> bool {
+        let Ok(session) = &self.0.session else {
+            return false;
+        };
+        let moved = session
+            .update(|work, now| work.move_node(node, parent, after, now))
+            .is_ok();
+        self.0.written.set(self.0.written.get() || moved);
+        moved
+    }
+
     /// 節をロックする・外す。話・章は下の場面の全部。今は書けなければ偽。
     pub fn set_node_locked(&self, node: NodeId, locked: bool) -> bool {
         let Ok(session) = &self.0.session else {

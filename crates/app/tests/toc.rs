@@ -568,3 +568,127 @@ fn rename_target_is_the_node_and_its_own_title() {
     assert!(targets.iter().flatten().any(|(_, title)| *title == "夕"));
     assert_eq!(TocLine::Outside.rename_target(), None);
 }
+
+// --- 並べ替え ---
+
+fn dest(parent: Option<NodeId>, after: Option<NodeId>) -> app::Dest {
+    app::Dest { parent, after }
+}
+
+fn moves_of(work: &Work<Fake>, node: NodeId) -> app::Moves {
+    app::moves(work.view().unwrap(), node)
+}
+
+fn order(work: &Work<Fake>) -> Vec<String> {
+    tree_rows(work.view().unwrap())
+        .iter()
+        .filter(|row| row.kind != Kind::Scene || !row.title.is_empty())
+        .map(|row| format!("{}{}", "-".repeat(row.depth), row.title))
+        .collect()
+}
+
+/// 上のほうの話 3つ（あ・い・う）。
+fn three() -> (Work<Fake>, NodeId, NodeId, NodeId) {
+    let mut work = fresh();
+    let a = make(&mut work, Kind::Episode, None, None, "あ").node;
+    let b = make(&mut work, Kind::Episode, None, Some(a), "い").node;
+    let c = make(&mut work, Kind::Episode, None, Some(b), "う").node;
+    (work, a, b, c)
+}
+
+#[test]
+fn the_first_has_no_up_and_the_last_has_no_down() {
+    let (work, a, b, c) = three();
+    let first = moves_of(&work, a);
+    assert_eq!((first.up, first.down), (None, Some(dest(None, Some(b)))));
+    let middle = moves_of(&work, b);
+    assert_eq!(middle.up, Some(dest(None, None)));
+    assert_eq!(middle.down, Some(dest(None, Some(c))));
+    let last = moves_of(&work, c);
+    assert_eq!((last.up, last.down), (Some(dest(None, Some(a))), None));
+}
+
+#[test]
+fn trashed_brothers_are_skipped() {
+    let (mut work, a, b, c) = three();
+    work.trash(b, NOW).unwrap();
+    assert_eq!(moves_of(&work, c).up, Some(dest(None, None)));
+    assert_eq!(moves_of(&work, a).down, Some(dest(None, Some(c))));
+    work.move_node(c, None, None, NOW).unwrap();
+    assert_eq!(order(&work), ["う", "あ"]);
+}
+
+#[test]
+fn a_bare_episode_moves_as_an_episode() {
+    let mut work = fresh();
+    let chapter = make(&mut work, Kind::Chapter, None, None, "章").node;
+    let bare = make(&mut work, Kind::Episode, None, Some(chapter), "").node;
+    let found = moves_of(&work, bare);
+    assert_eq!(found.up, Some(dest(None, None)));
+    let labels: Vec<_> = found.targets.iter().map(|t| t.label.as_str()).collect();
+    assert_eq!(labels, ["章"]);
+}
+
+#[test]
+fn a_chapter_has_no_targets() {
+    let (work, chapter, ..) = built();
+    assert!(moves_of(&work, chapter).targets.is_empty());
+}
+
+#[test]
+fn an_episode_in_a_chapter_can_go_to_the_top() {
+    let (work, chapter, episode, _, _, outside) = built();
+    let found = moves_of(&work, episode);
+    let labels: Vec<_> = found.targets.iter().map(|t| t.label.as_str()).collect();
+    assert_eq!(labels, ["章に入っていない所"]);
+    assert_eq!(found.targets[0].dest, dest(None, Some(outside)));
+    // 外の話は、今の親が無いので、全部の章が行き先
+    let found = moves_of(&work, outside);
+    let labels: Vec<_> = found.targets.iter().map(|t| t.label.as_str()).collect();
+    assert_eq!(labels, ["章"]);
+    assert_eq!(found.targets[0].dest.parent, Some(chapter));
+}
+
+#[test]
+fn a_scene_targets_every_episode_but_its_own() {
+    let (work, chapter, episode, first, _, outside) = built();
+    let found = moves_of(&work, first);
+    assert_eq!(found.targets.len(), 1);
+    assert_eq!(found.targets[0].label, "外");
+    assert_eq!(
+        found.targets[0].group.as_deref(),
+        Some("章に入っていない話")
+    );
+    assert_eq!(found.targets[0].dest.parent, Some(outside));
+    let _ = (chapter, episode);
+}
+
+#[test]
+fn the_target_goes_after_the_last_live_child() {
+    let (mut work, _, episode, first, second, outside) = built();
+    let extra = make(&mut work, Kind::Scene, Some(outside), None, "末").node;
+    work.trash(extra, NOW).unwrap();
+    let found = moves_of(&work, first);
+    let target = found.targets.iter().find(|t| t.label == "外").unwrap();
+    // 外の話の最後の子はゴミ箱。その前の子（話と一緒に作った場面）の後ろ
+    let own = work
+        .view()
+        .unwrap()
+        .nodes
+        .iter()
+        .find(|(id, n)| n.parent == Some(outside) && **id != extra);
+    assert_eq!(target.dest.after, own.map(|(id, _)| *id));
+    let _ = (episode, second);
+}
+
+#[test]
+fn applying_a_place_reorders_the_rows() {
+    let (mut work, a, b, c) = three();
+    let down = moves_of(&work, a).down.unwrap();
+    work.move_node(a, down.parent, down.after, NOW).unwrap();
+    assert_eq!(order(&work), ["い", "あ", "う"]);
+    let up = moves_of(&work, c).up.unwrap();
+    work.move_node(c, up.parent, up.after, NOW).unwrap();
+    assert_eq!(order(&work), ["い", "う", "あ"]);
+    let _ = b;
+}
