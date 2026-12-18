@@ -13,8 +13,21 @@ const CANNOT = ['画面を描けません', 'このブラウザでは、いま�
 const LOST = ['画面を描けなくなりました', '開き直すと、最後に保存した所から続けられます。書いた文章は、この端末に残っています。']
 const WORDS = 'あいう'
 
+/**
+ * context を失ったあと、仕様どおり `create*` が null を返すようにする。Chromium は失ったあとも texture などの作成に成功することが
+ * あり、WebKit（iOS）が null を返して wgpu-hal の unwrap が panic した道（アトラスの texture）が通らないため。
+ */
+const NULL_AFTER_LOSS = `(() => {
+  for (const name of ['createTexture', 'createProgram', 'createShader', 'createBuffer', 'createFramebuffer']) {
+    const original = WebGL2RenderingContext.prototype[name]
+    WebGL2RenderingContext.prototype[name] = function (...rest) {
+      return this.isContextLost() ? null : original.apply(this, rest)
+    }
+  }
+})()`
+
 /** WebGL2 の context を、作ってすぐ失わせる。作り直した canvas の分も失う。動いた回数を `window.lostCount` に残す。 */
-const LOSE_AT_CREATION = `(() => {
+const LOSE_AT_CREATION = `${NULL_AFTER_LOSS};(() => {
   window.lostCount = 0
   const seen = new WeakSet()
   const original = HTMLCanvasElement.prototype.getContext
@@ -29,7 +42,7 @@ const LOSE_AT_CREATION = `(() => {
   }
 })()`
 /** 3回目の link のあとに失わせる（pipeline を作る途中）。`sessionStorage` の印で、このタブでは1度だけ。 */
-const LOSE_AT_LINK = `(() => {
+const LOSE_AT_LINK = `${NULL_AFTER_LOSS};(() => {
   window.lostCount = 0
   let links = 0
   const original = WebGL2RenderingContext.prototype.linkProgram
