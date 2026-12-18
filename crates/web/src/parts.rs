@@ -709,28 +709,14 @@ impl PartsPage {
 
     /// 表紙のカード。短い題名、折り返す題名、4行を超える題名、空の題名、字数と日付なし。
     fn covers(&self, cx: &Context<Self>) -> AnyElement {
-        let samples: [(&str, Option<usize>, bool); 8] = [
-            ("海辺の町", Some(84_000), true),
-            ("星の庭", Some(540), true),
-            (
-                "今日も魚をさばいていたら竜になつかれました",
-                Some(22_000),
-                true,
-            ),
-            (
-                "雨の降る駅で、来ないはずの手紙を待っていた",
-                Some(3210),
-                true,
-            ),
-            (
-                "辺境の港町に追放された元宮廷料理人は、ひとりで店を開くことにしました",
-                Some(150_000),
-                true,
-            ),
-            ("", Some(800), true),
-            ("月を売る店", None, false),
-            ("Letters to the Harbor", Some(1522), true),
-        ];
+        // 題名は作品の中身で、画面の文言ではない。フォントの字の確認（`crates/ui/tests/font.rs`）に
+        // 入らないよう、ソースの外に置く。1行が「題名<TAB>字数<TAB>日付の有無」
+        let samples = include_str!("parts_covers.tsv").lines().map(|line| {
+            let mut cells = line.split('\t');
+            let title = cells.next().unwrap_or_default();
+            let count = cells.next().and_then(|count| count.parse::<usize>().ok());
+            (title, count, cells.next() == Some("1"))
+        });
         div()
             .flex()
             .flex_wrap()
