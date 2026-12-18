@@ -1,6 +1,7 @@
 // dist/ を Chromium で開き、書く画面を確かめる。
 // 使い方：../build.sh && pnpm install && pnpm run check [試験の名前の一部]
 import assert from 'node:assert/strict'
+import { can } from '../../../scripts/browser/env/index.mjs'
 import * as suite from '../../../scripts/browser/suite.mjs'
 import { borrow, channel, eventually, fakeKeyboard, faulty, healthy, keyboard, killable, launchScaled, Screen, serve, tell, TITLE_AT, trackTimers } from './browser.mjs'
 import { checkFingerTools } from './finger-tools.mjs'
@@ -525,6 +526,9 @@ for (const [name, key] of [['メニューキー', 'ContextMenu'], ['Shift+F10', 
   await check(`${name}で本文のメニューが開き、矢印と Enter で選べる（縦書き・横書き）`, async ({ open }) => {
     for (const direction of ['vertical', 'horizontal']) {
       const screen = await open(`localStorage.setItem('fuminel-direction', '${direction}'); (${watchMenus})()`)
+      // 前の向きのタブの鍵が残っていると、読むだけで開き、打鍵が本文に入らない（#353）
+      const opening = await screen.probe()
+      assert.equal(opening.mode, 'Writable', `書けるタブで開かない：${direction}、${JSON.stringify(opening)}`)
       await screen.press('Control+a', 'Delete')
       // 何も書いていない作品でも開く。押せるのは貼り付けと、すべて選択
       await screen.press(key)
@@ -1852,7 +1856,9 @@ for (const [name, init] of [['縦書き'], ['横書き', horizontal]]) {
     await go(again.along + hold)
     await mouse.down()
     await drag(again.along, whole - start.along, 60)
-    await go(whole + 200)
+    // 窓の外まで動かす所は、WebDriver（Safari など）が範囲の外の座標を断るので、動かせる環境だけで見る（#367）。
+    // 動かせない環境でも、すぐ上の動かしで末尾まで運んでいるので、末尾で止まることは見える
+    if (can('outside')) await go(whole + 200)
     const pushed = await bar()
     assert.ok(Math.abs(pushed.along - (whole - start.along)) < 1, `${pushed.along}`)
     await mouse.up()

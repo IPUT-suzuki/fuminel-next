@@ -16,8 +16,8 @@ export const checkShelfTrash = async ({ check, server }) => {
     const options = env.phone ? env.options : { viewport: { width: 1000, height: 640 } }
     const at = (screen) => hand(screen, env)
     const desktopOnly = (name, run, options) => (env.phone ? undefined : check(name, run, options))
-    const shelfOf = (context) =>
-      Screen.openShelf(context, url(), `${direction(env)};localStorage.setItem('fuminel-look', 'margin')`)
+    const shelfOf = (context, look = 'margin') =>
+      Screen.openShelf(context, url(), `${direction(env)};localStorage.setItem('fuminel-look', '${look}')`)
     const ready = (screen, count) =>
       screen.until((now) => now.place === 'shelf' && now.usable && now.titleFont && now.books.length === count)
     const fill = async (screen, count) => {
@@ -46,6 +46,22 @@ export const checkShelfTrash = async ({ check, server }) => {
       if (env.phone) await screen.commit(text)
       else await screen.page.keyboard.type(text)
     }
+
+    await check(`本棚：${env.name}：ドットの見た目でも、「…」が本の中にあり、次の段に隠れず押せる（#351）`, async ({ context }) => {
+      const screen = await shelfOf(context, 'dot')
+      const now = await fill(screen, 6)
+      for (const book of now.books) {
+        const spot = now.spots[`more:${book.name}`]
+        assert.ok(spot, `「${book.name}」の「…」が出ていない`)
+        const { x, y, w, h } = book.box
+        assert.ok(spot.x >= x && spot.x <= x + w && spot.y >= y && spot.y <= y + h, `「${book.name}」の「…」が本の外にある`)
+        assert.ok(spot.h >= (env.phone ? 28 : 30) - 0.5, `「…」の押せる高さが足りない：${spot.h}`)
+      }
+      // 次の段の背に隠れていない：押すと、押した本の操作が開く
+      const last = now.books.at(-1).name
+      await openMenu(screen, last)
+      assert.deepEqual(screen.errors, [])
+    }, options)
 
     await check(`本棚：${env.name}：作品の操作を開いて題名を変えると、背と開いた本の題名が替わり、知らせが出る`, async ({ context }) => {
       const screen = await shelfOf(context)

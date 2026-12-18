@@ -37,8 +37,17 @@ fn is_gone(error: &wasm_bindgen::JsValue) -> bool {
         .is_some_and(|error| error.name() == "NotFoundError")
 }
 
+/// 画面で使っている見た目（全体と、部品ごとの差し替え）の書体を、すべて読み始める。
+pub fn load_used(cx: &mut App) {
+    let look = ui::look(cx);
+    let tuning = look.tuning;
+    for kind in std::iter::once(look.kind).chain(tuning.parts.into_iter().flatten()) {
+        load(kind, cx);
+    }
+}
+
 /// `kind` の書体のうち、まだ読んでいないものを読み始める。
-pub fn load(kind: Kind, cx: &mut App) {
+fn load(kind: Kind, cx: &mut App) {
     for &role in roles(kind) {
         // 読み終えたか、もう読んでいる最中なら、重ねて読まない
         if ui::is_loaded(kind, role)

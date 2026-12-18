@@ -143,6 +143,21 @@ export const checkLooks = async ({ check, server }) => {
     assert.ok(still.jumped > 0, '動きを減らしたとき、すぐ着いたものが無い（見た目が替わっていない）')
     assert.ok(moving.moved > 0, `動きを減らさないのに、動いて着いたものが無い（${JSON.stringify(moving)}）`)
   }, PC)
+  await check('見た目の部品：部品ごとに差し替えた見た目の書体も読む（書く画面）', async ({ context }) => {
+    // 全体は「cursor」、ボタンだけ「machine」。全体を選び直さなくても、「machine」の書体を頼む
+    const init = `(${stored})(${JSON.stringify(['cursor', 'light', 'button=machine'])})`
+    const screen = await Screen.open(context, server.url, init)
+    await eventually(
+      () => server.fonts().filter((name) => name.startsWith('fonts/machine-')),
+      (names) => names.length > 0,
+      '部品に差し替えた見た目（machine）の書体を頼んでいない',
+    )
+    // 届いたら登録し、読んでいる数が0に戻る
+    await eventually(() => screen.page.evaluate(() => window.fuminel.look_fonts_loading()), (count) => count === 0, '見た目の書体を、まだ読んでいる')
+    const asked = server.fonts().filter((name) => name.startsWith('fonts/machine-'))
+    assert.deepEqual(asked, [...new Set(asked)], `書体を重ねて頼んだ：${asked}`)
+    assert.deepEqual(screen.errors, [])
+  }, PC)
   await check('見た目の部品：書体が届かないときも文言が読め、届いたら替わる', async ({ context }) => {
     server.answer = (name) => (name.startsWith('fonts/') && /^fonts\/(dot|machine)-/.test(name) ? 503 : undefined)
     const { page, errors } = await openParts(context, ['dot', 'light', null])

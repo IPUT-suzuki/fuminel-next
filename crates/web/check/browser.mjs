@@ -52,7 +52,8 @@ const BOOT = `(() => {
   if (id) {
     window.name = 'check-init:' + id[1]
     const search = location.search.replace(/([?&])init=\\d+&?/, '$1').replace(/[?&]$/, '')
-    history.replaceState(history.state, '', location.pathname + search + location.hash)
+    // collect.js（WebDriver の環境）は history.replaceState を差し替えて、移り変わりに数える。試験の道具の書き換えは数えないよう、元の関数を直に呼ぶ（#367）
+    History.prototype.replaceState.call(history, history.state, '', location.pathname + search + location.hash)
   }
   const kept = /^check-init:(\\d+)$/.exec(window.name)
   if (kept) document.write('<script src="/__check/init-' + kept[1] + '.js"><\\/script>')
@@ -159,6 +160,33 @@ export const launch = (options) => env.launch(options)
 export const launchScaled = (scale) => env.launchScaled(scale)
 
 /**
+ * 前のタブを閉じた直後に開くタブは、前のタブの鍵（書く権利）が放されてから開く（#353）。
+ *
+ * WebDriver（Safari）は、窓を閉じる命令が返っても、ページと Worker が無くなるまで1秒ほどかかり、鍵はそのあとに放される。
+ * 本物のタブでも、鍵が取れないまま1秒たつと「読むだけ」で開く（`crates/platform-web/src/worker.rs` の `REOPEN`）。
+ * 前のタブが閉じきる前に開くと、試験の打鍵が本文に入らない。生きているタブが無いときだけ待つ（2つ目のタブを開く試験は待たない）。
+ * 鍵は、同じ origin のページから調べる。アプリを開く前に、試験の道具の台本のアドレスへ移って調べる。
+ */
+const releasedLocks = async (page, context, url) => {
+  const closedAt = context.closedAt
+  if (!closedAt || context.pages().length > 1) return
+  const start = Date.now()
+  await page.goto(`${url}/__check/boot.js`)
+  const held = () =>
+    page.evaluate(async () => (await navigator.locks.query()).held.filter((lock) => lock.name.startsWith('fuminel-')).map((lock) => lock.name))
+  let names = await held()
+  const first = names
+  const end = start + 20000 * slack
+  while (names.length > 0 && Date.now() < end) {
+    await new Promise((done) => setTimeout(done, 50))
+    names = await held()
+  }
+  if (names.length > 0) throw new Error(`前のタブを閉じてから${Date.now() - closedAt}ms たっても、鍵が放されない：${names}`)
+  // 事実の記録：前のタブを閉じてから、最初に調べるまでと、鍵が放されるまで（待ったときは、待った分も）
+  console.log(`　　前のタブの鍵：閉じてから${start - closedAt}ms で調べると${first.length > 0 ? `まだ持たれていた。${Date.now() - closedAt}ms で放された（${first}）` : '放されていた'}`)
+}
+
+/**
  * 画面1つ。`url` に `?check` を付けて開く。
  *
  * `query` に `work=` が無ければ `work=work` を足し、作品を直接開く（アドレスに作品が無いと、本棚から始まる）。
@@ -182,6 +210,7 @@ export class Screen {
       if (message.type() === 'error') screen.errors.push(message.text())
     })
     await env.attach(screen, context)
+    await releasedLocks(page, context, url)
     await page.goto(`${url}/${init ? `${query}&init=${register(init)}` : query}`)
     await screen.ready()
     return screen

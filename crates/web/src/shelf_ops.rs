@@ -10,7 +10,7 @@ use gpui::{
     AnyElement, App, AppContext as _, AsyncApp, Bounds, Context, Div, Entity, FocusHandle,
     InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton, ParentElement as _, Pixels,
     SharedString, StatefulInteractiveElement as _, Styled as _, Subscription, Task, Window, div,
-    prelude::FluentBuilder as _, px, relative,
+    px, relative,
 };
 use js_sys::{Array, Date, Object, Reflect};
 use ui::{InputEvent, InputState};
@@ -91,15 +91,18 @@ impl Ops {
     }
 }
 
-/// 本の下の「作品の操作」ボタン。
+/// 背・開いた本の下端の中の「作品の操作」ボタン（#351）。点は、背の字数・日付と同じ濃さ。
+/// 押せる高さはスマホで28px 以上。
 pub fn more_button(
     name: &str,
     view: &gpui::WeakEntity<ShelfView>,
     spots: &Spots,
     narrow: bool,
+    color: gpui::Hsla,
     cx: &App,
 ) -> AnyElement {
     let colors = ui::palette(cx).clone();
+    let square = ui::book_kind(cx) == ui::Kind::Dot;
     let cell = spots
         .borrow_mut()
         .entry(format!("more:{name}"))
@@ -110,17 +113,15 @@ pub fn more_button(
         .id(SharedString::from(format!("more-{name}")))
         .relative()
         .flex_none()
-        .w(px(32.))
+        .w(px(40.))
         .h(px(ui::more_button_height(narrow)))
-        // 段より背が高いぶんは、本の下の余白に重ねる
-        .mt(px(ui::more_height(narrow) - ui::more_button_height(narrow)))
         .flex()
-        .when(narrow, |this| this.items_end())
-        .when(!narrow, |this| this.items_center())
+        .items_center()
         .justify_center()
         .rounded(px(8.))
+        // 背に重ねるので、押しを背に渡さない
+        .block_mouse_except_scroll()
         .cursor_pointer()
-        .text_color(colors.muted)
         .hover(move |style| style.bg(colors.hover))
         .on_click(move |_, _, cx| {
             let _ = view.update(cx, |view, cx| {
@@ -129,26 +130,9 @@ pub fn more_button(
                 cx.notify();
             });
         })
-        .child(dots(colors.text, cx))
+        .child(ui::more_dots(color, square))
         .child(measured(cell))
         .into_any_element()
-}
-
-/// 「…」の3つの点。線の細い見た目でも読めるよう、図形ではなく塗った点で描く。文言と同じ濃さ。
-fn dots(color: gpui::Hsla, cx: &App) -> Div {
-    let square = ui::book_kind(cx) == ui::Kind::Dot;
-    let dot = move || {
-        div()
-            .size(px(4.))
-            .bg(color)
-            .when(!square, |this| this.rounded_full())
-    };
-    div()
-        .flex()
-        .gap(px(3.))
-        .child(dot())
-        .child(dot())
-        .child(dot())
 }
 
 /// 押したときに、押しを後ろに渡さない。
@@ -476,7 +460,7 @@ impl ShelfView {
             .justify_center()
             .px(px(12.))
             .bg(colors.shade)
-            .occlude()
+            .block_mouse_except_scroll()
             .on_mouse_down(MouseButton::Left, move |_, _, cx| {
                 let _ = view.update(cx, |view, cx| close(view, cx));
             })

@@ -12,15 +12,14 @@ pub const UNTITLED: &str = "無題の作品";
 /// この冊数からは、探す欄と並べ替えを出す。
 pub const MANY: usize = 8;
 
-/// 本の下に置く「作品の操作」の段の高さ。スマホは、40冊を送らずに見せる数（#219）を保つため低くし、
-/// ボタンは本の下の余白（8px）に食い込ませて、押せる大きさ（[`more_button_height`]）を保つ。
-pub fn more_height(narrow: bool) -> f32 {
-    if narrow { 16. } else { 32. }
+/// 「作品の操作」ボタンの押せる高さ。背・開いた本の中の下端に置く（#351）。スマホは28px 以上。
+pub fn more_button_height(narrow: bool) -> f32 {
+    if narrow { 28. } else { 30. }
 }
 
-/// 「作品の操作」ボタンの押せる高さ。
-pub fn more_button_height(narrow: bool) -> f32 {
-    if narrow { 28. } else { 32. }
+/// 背の下端に、ボタンのために空ける高さ。字数・日付の下の余白（8px）を、ボタンが使う。
+pub fn more_reserve(narrow: bool) -> f32 {
+    more_button_height(narrow) - 8.
 }
 
 /// ゴミ箱の一覧の、題名の下の1行。「1,820字　12月1日に入れた」。どちらも無ければ空。
@@ -179,6 +178,22 @@ pub fn open_title_size(kind: Kind, narrow: bool, length: Length) -> f32 {
 /// 背の幅の下限。字数が少ない本の幅。
 const SPINE_MIN: f32 = 50.;
 
+/// 日付「10月26日」（11.5px）の幅。折り返さずに入る長さ。
+const DATE_WIDTH: f32 = 50.;
+
+/// 背の左右の余白（日付の両わき）。機材は背の縁の影が内側に食い込む。
+fn date_side(kind: Kind) -> f32 {
+    match kind {
+        Kind::Machine => 2.,
+        _ => 0.,
+    }
+}
+
+/// 日付が割れない、背の幅の下限。
+pub fn date_min(kind: Kind) -> f32 {
+    SPINE_MIN.max(DATE_WIDTH + 2. * date_side(kind))
+}
+
 /// 背の幅。字数が多いほど厚くし、15万字で止める。題名の列が多ければ、列の幅を取る。
 ///
 /// `columns` は題名を組んだ列の数。四捨五入した値を返す。
@@ -191,7 +206,8 @@ pub fn spine_width(
 ) -> f32 {
     let thick = if narrow { 26. } else { 44. };
     let share = (count.unwrap_or(0) as f32 / 150_000.).sqrt().min(1.);
-    let by_count = SPINE_MIN + share * thick;
+    let floor = date_min(kind);
+    let by_count = floor + share * thick;
     let size = spine_title(kind, narrow, length).size;
     let margin = match kind {
         Kind::Machine => 22.,
@@ -319,6 +335,15 @@ mod tests {
     ];
 
     #[test]
+    fn more_button_fits_in_the_spine_and_is_big_enough_to_press() {
+        for narrow in [false, true] {
+            assert!(more_button_height(narrow) >= if narrow { 28. } else { 30. });
+            // 字数・日付の下の余白（8px）に収まらない分だけ、背の下を空ける
+            assert_eq!(more_reserve(narrow), more_button_height(narrow) - 8.);
+        }
+    }
+
+    #[test]
     fn trash_detail_joins_count_and_day_and_skips_missing() {
         assert_eq!(
             trash_detail(Some(1820), Some("12月1日")),
@@ -389,10 +414,11 @@ mod tests {
         for kind in KINDS {
             for narrow in [false, true] {
                 let at = |count| spine_width(count, 1, Length::Short, kind, narrow);
-                assert_eq!(at(None), 50.);
-                assert_eq!(at(Some(0)), 50.);
+                let floor = date_min(kind);
+                assert_eq!(at(None), floor);
+                assert_eq!(at(Some(0)), floor);
                 let thick = if narrow { 26. } else { 44. };
-                assert_eq!(at(Some(150_000)), 50. + thick);
+                assert_eq!(at(Some(150_000)), floor + thick);
                 assert_eq!(at(Some(10_000_000)), at(Some(150_000)));
                 assert!(at(Some(1_000)) < at(Some(50_000)));
                 assert!(at(Some(50_000)) < at(Some(150_000)));
@@ -406,6 +432,10 @@ mod tests {
         let few = spine_width(Some(10), 1, Length::Short, Kind::Margin, false);
         let many = spine_width(Some(10), 3, Length::Short, Kind::Margin, false);
         assert_eq!(few, 50.);
+        // 日付が割れない下限は、機材だけ50より広い
+        assert_eq!(date_min(Kind::Machine), 54.);
+        assert_eq!(date_min(Kind::Dot), 50.);
+        assert_eq!(date_min(Kind::Margin), 50.);
         // 3列 × 18 × 1.3 + 12 = 82.2
         assert_eq!(many, 82.);
         // 機材とドットは余白が広い

@@ -83,7 +83,7 @@ impl Desk {
         // 本棚から始めたときも、選んだ見た目で出す
         let settings = crate::settings::Settings::load();
         ui::set_look(settings.look, settings.tuning, settings.dark, cx);
-        crate::looks::load(settings.look, cx);
+        crate::looks::load_used(cx);
         let changed = outside(window, cx, |desk: &mut Self, (), window, cx| {
             desk.on_shelf_changed(window, cx);
         });

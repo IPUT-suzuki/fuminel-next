@@ -31,16 +31,23 @@ const results = []
  * 分ける（balance.mjs）。集められなかったら、名前から決めた台に渡す。どちらでも、どの試験もちょうど1つの台が持つ。
  */
 const listed = new Map(files.map((file) => [file, []]))
+/** 名前を集める途中で落ちたファイル。 */
+const listFailed = []
 await Promise.all(
   files.map(
     (file) =>
       shards === 1 ? undefined : new Promise((done) => {
         const child = fork(file, { env: { ...process.env, CHECK_LIST: '1' }, stdio: ['ignore', 'ignore', 'inherit', 'ipc'] })
         child.on('message', ({ listed: name }) => name && listed.get(file).push(name))
-        child.on('close', done)
+        // 一覧が欠けると、台ごとに割り当てが食い違い、動かない試験と2度動く試験ができる。黙って進めず、落とす
+        child.on('close', (code, signal) => {
+          if (code || signal) listFailed.push(`${file}（${signal ?? code}）`)
+          done()
+        })
       }),
   ),
 )
+if (listFailed.length) throw new Error(`試験の名前を集められなかった：${listFailed.join('、')}`)
 const keys = files.flatMap((file) => listed.get(file).map((name) => `${file}\0${name}`))
 const planned = new Map()
 const times = loadTimes(env.name)

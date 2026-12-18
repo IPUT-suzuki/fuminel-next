@@ -8,8 +8,14 @@ name: scheduled
 on:
   schedule:
     - cron: '0 */3 * * *'
-  # 手で回す。前の回から dev が変わっていなくても、回す
+  # 手で回す。前の回から dev が変わっていなくても、回す。
+  # `ref` を渡すと、dev のかわりにその枝を回す（PR の CI が回さない領域の試験を、本物の Safari で確かめるとき。#367）。落ちても issue にはしない
   workflow_dispatch:
+    inputs:
+      ref:
+        description: '回す枝（空なら dev）'
+        required: false
+        default: ''
 
 concurrency:
   group: scheduled
@@ -36,7 +42,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: dev
+          ref: ${{ inputs.ref || 'dev' }}
       # 前の回（取り消されたものを除く）から dev が変わったか。手で回すときは、いつも回す。
       # 定期の実行が持つ commit は、dev ではなく既定の枝（main）のものなので、commit の番号ではなく時刻で比べる
       - name: 前の回から dev が変わったか
@@ -75,7 +81,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: dev
+          ref: ${{ inputs.ref || 'dev' }}
       # 非公開の写しを、リポジトリごとの読み取り専用の鍵で取ってくる
       - name: 写しを読む鍵を用意する
         env:
@@ -102,7 +108,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: dev
+          ref: ${{ inputs.ref || 'dev' }}
       # 非公開の写しを、リポジトリごとの読み取り専用の鍵で取ってくる
       - name: 写しを読む鍵を用意する
         env:
@@ -140,7 +146,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: dev
+          ref: ${{ inputs.ref || 'dev' }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: built
@@ -171,7 +177,7 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-          ref: dev
+          ref: ${{ inputs.ref || 'dev' }}
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: built
@@ -211,7 +217,7 @@ jobs:
         continue-on-error: true
         run: |
           find ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports -type f -mmin -90 2>/dev/null | head -20
-          for f in $(find ~/Library/Logs/DiagnosticReports -type f \( -name 'Safari*' -o -name 'com.apple.WebKit*' -o -name 'safaridriver*' \) -mmin -90 2>/dev/null | head -3); do echo "== $f"; head -40 "$f"; done
+          node scripts/browser/crash-report.mjs $(find ~/Library/Logs/DiagnosticReports -type f \( -name 'Safari*' -o -name 'com.apple.WebKit*' -o -name 'safaridriver*' \) -name '*.ips' -mmin -90 2>/dev/null | head -5) || true
           log show --last 80m --style compact --predicate 'process == "safaridriver" OR process == "Safari"' 2>/dev/null | grep -iE 'terminat|crash|exit|invalid session|quit' | head -40 || true
       - name: Safari を片付ける
         if: always()
@@ -230,7 +236,7 @@ jobs:
   # 回し直して通すことはしない。直すまで、落ちるたびに書き足される。
   report:
     needs: [changes, rust, web, browser, safari]
-    if: always() && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
+    if: always() && (inputs.ref == '' || inputs.ref == 'dev') && (contains(needs.*.result, 'failure') || contains(needs.*.result, 'cancelled'))
     runs-on: ubuntu-24.04
     timeout-minutes: 5
     permissions:
