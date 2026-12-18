@@ -22,6 +22,7 @@ use crate::{
     address::{self, Mode},
     book::Library,
     export_window::{ExportEvent, ExportWindow},
+    import_window::{ImportEvent, ImportWindow},
     screen::{Screen, ScreenEvent},
     settings_window::{SettingsEvent, SettingsWindow},
     shelf_view::{ShelfEvent, ShelfView},
@@ -48,6 +49,8 @@ pub struct Desk {
     /// 書き出しの窓。設定の窓と同じく、開け閉めは中の印で行う
     export: Entity<ExportWindow>,
     _export_events: Subscription,
+    import: Entity<ImportWindow>,
+    _import_events: Subscription,
     /// 行き来の判断。画面を動かすのは、これが返す動作を当てる `Desk`
     travel: Travel,
     /// 場所を替えた直後に、前の画面から続く連打の押しを断る（#319）
@@ -123,6 +126,8 @@ impl Desk {
         let settings_events = cx.subscribe_in(&settings, window, Self::on_settings_event);
         let export = cx.new(ExportWindow::new);
         let export_events = cx.subscribe_in(&export, window, Self::on_export_event);
+        let import = cx.new(ImportWindow::new);
+        let import_events = cx.subscribe_in(&import, window, Self::on_import_event);
         let mut desk = Self {
             fonts,
             library,
@@ -131,6 +136,8 @@ impl Desk {
             _settings_events: settings_events,
             export,
             _export_events: export_events,
+            import,
+            _import_events: import_events,
             travel,
             carry: Carry::new(),
             ready,
@@ -241,6 +248,10 @@ impl Desk {
             self.export
                 .update(cx, |export, cx| export.close(window, cx));
         }
+        if !steps.is_empty() && self.import.read(cx).is_open() {
+            self.import
+                .update(cx, |import, cx| import.close(window, cx));
+        }
         for step in steps {
             match step {
                 Step::Stay => {
@@ -296,6 +307,7 @@ impl Desk {
                 self.export
                     .update(cx, |export, cx| export.open_with(book, window, cx));
             }
+            ScreenEvent::OpenImport => self.open_import(window, cx),
             ScreenEvent::Left => {
                 // 作品の窓口は、その知らせの中で手放さない。次の処理に送ってから手放す
                 let screen = screen.downgrade();
@@ -350,6 +362,7 @@ impl Desk {
                     export.open_named(name, &library, window, cx);
                 });
             }
+            ShelfEvent::Import => self.open_import(window, cx),
             ShelfEvent::Renew => {
                 self.travel.renew_asked();
                 self.renew(cx);
@@ -364,6 +377,12 @@ impl Desk {
                 }
             }
         }
+    }
+
+    fn open_import(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let library = self.library.clone();
+        self.import
+            .update(cx, |import, cx| import.open(library, window, cx));
     }
 
     fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -404,6 +423,25 @@ impl Desk {
                 }
                 cx.notify();
             }
+        }
+    }
+
+    /// 窓が閉じたら、作品の中なら本文に焦点を戻す。作品ができたら、開く。
+    fn on_import_event(
+        &mut self,
+        _: &Entity<ImportWindow>,
+        event: &ImportEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            ImportEvent::Closed => {
+                if let Place::Work { screen, .. } = &self.place {
+                    screen.update(cx, |screen, cx| screen.focus_editor(window, cx));
+                }
+                cx.notify();
+            }
+            ImportEvent::Imported(name) => self.go(Some(name.clone()), true, window, cx),
         }
     }
 
@@ -497,6 +535,7 @@ impl Desk {
         set("theme", now.theme.id().into());
         self.settings.read(cx).probe(cx, set);
         self.export.read(cx).probe(set);
+        self.import.read(cx).probe(set);
     }
 
     /// 左の帯。作品の中では「本棚へ」、本棚では「本棚」を出す。形と幅は、選んだ見た目の帯（`ui::rail`）による。
@@ -648,6 +687,9 @@ impl Render for Desk {
             })
             .when(self.export.read(cx).is_open(), |this| {
                 this.child(self.export.clone())
+            })
+            .when(self.import.read(cx).is_open(), |this| {
+                this.child(self.import.clone())
             })
     }
 }

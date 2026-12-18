@@ -9,9 +9,9 @@ use std::{
     sync::Arc,
 };
 
-use app::{Access, Problem, Seat, Spot, Spots, StorageError};
+use app::{Access, Add, Problem, Seat, Spot, Spots, StorageError, WriteError, insert_place};
 use editor_view::Manuscript;
-use model::{Edit, Home, NodeId, Op, Part, Pos, State, WorkField};
+use model::{Edit, Home, Kind, NodeId, Op, Part, Pos, State, WorkField};
 use platform_web::{Closing, Session, ShelfSession};
 
 pub(crate) const DEVICE: model::DeviceId = 1;
@@ -244,6 +244,26 @@ impl Book {
             .is_ok()
     }
 
+    /// 今の場面の近くに、章・話・場面を足す。足した所で書く場面を返す（章は、中の話の場面）。
+    /// 書けなければ `None`。
+    pub fn add(&self, add: Add) -> Option<NodeId> {
+        let session = self.0.session.as_ref().ok()?;
+        let current = self.scene_node();
+        let made = session.update(|work, now| {
+            let state = work.view().ok_or(WriteError::NotWriting)?;
+            let place = insert_place(state, current, add);
+            let made = work.create(place.kind, place.parent, place.after, "", now)?;
+            if add == Add::Chapter {
+                // 空の章だけでは、続けて話を足しても新しい章に入らない
+                return work.create(Kind::Episode, Some(made.node), None, "", now);
+            }
+            Ok(made)
+        });
+        let made = made.ok()?;
+        self.0.written.set(true);
+        made.scene
+    }
+
     /// 作品の今の状態を読む。開けていなければ `None`。
     pub fn with_state<R>(&self, read: impl FnOnce(&State) -> R) -> Option<R> {
         let session = self.0.session.as_ref().ok()?;
@@ -268,6 +288,24 @@ impl Book {
         let set = session.update(|work, now| work.push(op, now)).is_ok();
         self.0.written.set(self.0.written.get() || set);
         set
+    }
+
+    /// 読み込みのために、作品の最後に話と空の場面を作る。話の節と、場面の本文を返す。書けなければ `None`。
+    pub fn begin_episode(&self, title: &str, scenes: usize) -> Option<(NodeId, Vec<Home>)> {
+        let session = self.0.session.as_ref().ok()?;
+        let made = session.update(|work, now| work.begin_episode(None, title, scenes, now));
+        self.0.written.set(self.0.written.get() || made.is_ok());
+        made.ok()
+    }
+
+    /// 読み込みのために、場面の終わりに段落をまとめて足す。書けなければ偽。
+    pub fn append_paragraphs(&self, home: Home, paragraphs: Vec<model::Content>) -> bool {
+        let Ok(session) = &self.0.session else {
+            return false;
+        };
+        session
+            .update(|work, now| work.append_paragraphs(home, paragraphs, now))
+            .is_ok()
     }
 
     /// 利用者が書いたことがあるか。はじめの場面を作っただけなら偽。
