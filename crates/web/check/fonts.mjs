@@ -18,8 +18,8 @@ const horizontal = () => localStorage.setItem('fuminel-direction', 'horizontal')
 const partNumbers = (server) => server.parts().map((name) => Number(name.match(/part-(\d+)-/)[1]))
 const TITLE = '𠮷野家の鬱蒼たる竈、罅、饅頭'
 
-/** 題名と本文。知らせの出る所は入れない。 */
-const AREAS = { title: { x: 0, y: 0, width: 400, height: 46 }, body: { x: 0, y: 120, width: 900, height: 520 } }
+/** 題名と本文。題名は、目次の面の上（作品の題名は、帯でなくここに出る。#468）。知らせの出る所は入れない。 */
+const AREAS = { title: { x: 64, y: 0, width: 256, height: 56 }, body: { x: 320, y: 120, width: 580, height: 520 } }
 
 /**
  * 書体を読む見た目（「動くカーソル」）の書体。文言用は画面を出す前に、題名用は画面が出たあとに読む。

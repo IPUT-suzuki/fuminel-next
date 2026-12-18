@@ -1018,9 +1018,12 @@ impl Screen {
         };
         let title = ui::shown_title(&self.book.title()).to_owned();
         // 作品の操作：題名の右に「書き出す」
+        // 左の面（幅256）では、題名と「…」のあとに「読み込む」「書き出す」が入らないので、次の行に回す。
+        // 回さないと、題名が1字ぶんの幅になる
         let heading = div()
             .flex_none()
             .flex()
+            .flex_wrap()
             .items_center()
             .gap(px(8.))
             .pl(px(16.))
@@ -1030,7 +1033,7 @@ impl Screen {
             .child(
                 div()
                     .flex_1()
-                    .min_w_0()
+                    .min_w(px(120.))
                     .truncate()
                     .text_size(px(15.))
                     .font_family(ui::title_font(ui::look(cx).kind, &title))
