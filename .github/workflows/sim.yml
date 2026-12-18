@@ -134,6 +134,17 @@ jobs:
       - name: 指とキーボードの操作を送る
         working-directory: crates/web/check/sim
         run: node keyboard.mjs ${{ matrix.device }} "$RUNNER_TEMP/sim"
+      # ページの処理（WebContent）が落ち続けて「A problem repeatedly occurred」になる回がある（#361）。
+      # 原因（メモリ不足で OS に止められたか、クラッシュか）を記録から読めるよう、落ちた記録と OS の記録を成果物に入れる
+      - name: 落ちた記録を集める
+        if: always()
+        run: |
+          mkdir -p "$RUNNER_TEMP/sim/crash"
+          ls -la ~/Library/Logs/DiagnosticReports > "$RUNNER_TEMP/sim/crash/list.txt" 2>&1 || true
+          find ~/Library/Logs/DiagnosticReports -type f \( -iname '*WebContent*' -o -iname '*Safari*' -o -iname '*jetsam*' -o -iname '*launchd_sim*' \) -mmin -60 -exec cp {} "$RUNNER_TEMP/sim/crash/" \; 2>/dev/null || true
+          log show --last 60m --style compact --predicate 'process == "com.apple.WebKit.WebContent" OR eventMessage CONTAINS[c] "jetsam" OR eventMessage CONTAINS[c] "memory pressure"' 2>/dev/null | tail -n 400 > "$RUNNER_TEMP/sim/crash/os-log.txt" || true
+          vm_stat > "$RUNNER_TEMP/sim/crash/vm_stat.txt" 2>&1 || true
+          ls "$RUNNER_TEMP/sim/crash"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         if: always()
         with:
