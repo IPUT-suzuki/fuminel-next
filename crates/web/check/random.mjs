@@ -188,7 +188,8 @@ export const generate = (rng, now, env) => {
 
 /** 押す所は画面の中。なぞる先は、パソコンのマウスなら画面の少し外まで。指は画面の外へ出ない。 */
 const limit = (step, { width, height }, phone) => {
-  const room = phone ? 0 : 40
+  // マウスは画面の少し外までなぞる。Safari の WebDriver は、画面の外への移動を断る（move target out of bounds）ので、中にとどめる
+  const room = phone || (process.env.CHECK_ENV ?? 'chromium') !== 'chromium' ? 0 : 40
   const clamp = (room) => ([x, y]) => [Math.min(width - 1 + room, Math.max(-room, Math.round(x))), Math.min(height - 1 + room, Math.max(-room, Math.round(y)))]
   if (step.at) step.at = clamp(0)(step.at)
   if (step.path) step.path = step.path.map(clamp(room))
