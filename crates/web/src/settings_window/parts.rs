@@ -87,8 +87,8 @@ fn part_sample(
             .w(px(150.))
             .flex()
             .flex_col()
+            // 見本は1項目だけ。2つ目を置くと、見本の高さで切れた欠片が下にはみ出す（#512）
             .child(ui::menu_item("開く", "", true, true, window, cx))
-            .child(ui::menu_item("消す", "", false, true, window, cx))
             .into_any_element(),
         Part::Dialog => ui::window_sample(cx).into_any_element(),
         Part::Book => {
@@ -163,8 +163,8 @@ fn part_tiles(at: usize, window: &Window, cx: &App, win: &SettingsWindow) -> Any
         };
         button
             .relative()
-            // 押しても焦点を移さない（#346）
-            .focusable(false)
+            // 押しても焦点を移さない（#346）。焦点を受ける部品のままで、Tab で着き、Enter・Space で選べる
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .on_click(move |_, _, cx| {
                 settings::change(cx, |settings| settings.tuning.parts[at] = choice);
             })
@@ -230,7 +230,13 @@ pub(super) fn parts_face(win: &SettingsWindow, window: &Window, cx: &App) -> Any
             .cursor_pointer()
             .on_click(toggle_part(win.me.clone(), at))
             .child(win.spot(format!("settings:part:{at}")))
-            .child(div().flex_none().w(px(96.)).child(part.name()))
+            .child(
+                div()
+                    .flex_none()
+                    // 「選んだ文の道具」が折れない幅。狭い画面では、見本の幅を取るため詰める
+                    .w(px(if ui::is_narrow(window) { 96. } else { 124. }))
+                    .child(part.name()),
+            )
             .child(
                 div()
                     .flex_1()

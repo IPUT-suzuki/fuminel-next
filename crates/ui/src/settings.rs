@@ -3,9 +3,9 @@
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, App, Div, FontWeight, InteractiveElement as _, ParentElement as _, SharedString,
-    Stateful, StatefulInteractiveElement as _, Styled, Window, div, prelude::FluentBuilder as _,
-    px, relative,
+    AnyElement, App, Div, FontWeight, InteractiveElement as _, MouseButton, ParentElement as _,
+    SharedString, Stateful, StatefulInteractiveElement as _, Styled, Window, div,
+    prelude::FluentBuilder as _, px, relative,
 };
 use gpui_base::Button;
 
@@ -47,7 +47,7 @@ pub fn categories(items: &[Setting]) -> Vec<&'static str> {
     found
 }
 
-/// 「部品ごとの見た目」の窓の見本。小さなカードの枠だけ。
+/// 「部品ごとの見た目」の窓の見本。窓の外の地の上に、小さなカードを載せる。
 pub fn window_sample(cx: &App) -> Div {
     let skin = skin(Part::Dialog, cx);
     let card = div()
@@ -60,7 +60,11 @@ pub fn window_sample(cx: &App) -> Div {
         .items_center()
         .justify_center()
         .child("窓");
-    card_style(card, &skin)
+    // 窓の地（`lift`）の上に窓の見本を置くと、枠や影が地と溶けて、字だけに見える。窓の外の地（`background`）の上に載せる
+    div()
+        .p(px(8.))
+        .bg(skin.c.background)
+        .child(card_style(card, &skin))
 }
 
 /// 設定の窓の中の色。窓の中は、全体の見た目や行の差し替えの色を混ぜず、「窓」の見た目の色だけで描く。
@@ -321,8 +325,9 @@ pub fn look_tiles(
             Kind::Dot => shape.bg(own.key).border_2().border_color(own.text),
         };
         Button::new(SharedString::from(format!("look-tile-{}", kind.id())))
-            // 押しても焦点を移さない。見た目を替えたあとも、焦点は押す前の部品（探す欄など）に残り、続けてキーで操作できる（#346）
-            .focusable(false)
+            // 押しても焦点を移さない。見た目を替えたあとも、焦点は押す前の部品（探す欄など）に残り、続けてキーで操作できる（#346）。
+            // 焦点を受ける部品のままにして、Tab で着き、Enter・Space で選べる
+            .on_mouse_down(MouseButton::Left, |_, window, _| window.prevent_default())
             .relative()
             .flex_col()
             .flex_none()

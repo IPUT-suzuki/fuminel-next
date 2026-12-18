@@ -921,12 +921,13 @@ impl SettingsWindow {
 
     /// 焦点を持ちうる部品。試験の `probe` が、どれに焦点があるかを読む。
     pub fn focus_holders(&self, cx: &App) -> Vec<(&'static str, FocusHandle)> {
+        // 探す欄は窓の中にあるので、先に見る。窓の中の部品（札やボタン）に焦点があるときは「settings」
         vec![
-            ("settings", self.focus.clone()),
             (
                 "search",
                 gpui::Focusable::focus_handle(self.input.read(cx), cx),
             ),
+            ("settings", self.focus.clone()),
         ]
     }
 

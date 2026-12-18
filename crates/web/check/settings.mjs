@@ -1156,6 +1156,26 @@ export const checkSettings = async ({ check, server }) => {
         await screen.until((now) => now.settingsOpen && !now.settingsPeek)
         assert.deepEqual(screen.errors, [])
       }, options)
+
+      // 札は焦点を受ける部品のままで、キーボードでも選べる。マウスで押したときだけ焦点を移さない（#346）
+      await check(`設定：${kind}：「画面で見る」の帯で、Tab で見た目の札に着き、Enter と Space で選べ、焦点は窓に残る`, async ({ context }) => {
+        const screen = await shelfOf(context)
+        await shelfReady(screen)
+        await toLooks(screen)
+        await fold(screen)
+        const before = await screen.probe()
+        assert.equal(before.focus, 'settings')
+        // 最初の Tab は「設定に戻る」、次から札が見た目の並びの順に着く
+        await screen.press('Tab', 'Tab', 'Enter')
+        const first = await screen.until((now) => now.look === 'machine' && now)
+        assert.equal(first.settingsPeek, true, '札を選ぶと帯が閉じた')
+        assert.equal(first.focus, 'settings', `Enter で選んだあと、焦点が窓から別の所へ移った（${first.focus}）`)
+        await screen.press('Tab', 'Space')
+        const second = await screen.until((now) => now.look === 'morph' && now)
+        assert.equal(second.focus, 'settings', `Space で選んだあと、焦点が窓から別の所へ移った（${second.focus}）`)
+        assert.equal(second.focusLost, before.focusLost, 'キーで選んだとき、焦点が外れた絵を描いた')
+        assert.deepEqual(screen.errors, [])
+      }, options)
     }
   }
 }

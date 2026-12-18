@@ -703,7 +703,7 @@ impl Render for Desk {
                         DRAWS.set(DRAWS.get().wrapping_add(1));
                         let held = holders
                             .iter()
-                            .find(|(_, handle)| handle.is_focused(window))
+                            .find(|(_, handle)| handle.contains_focused(window, cx))
                             .map(|(name, _)| *name);
                         // どれでもない焦点は「other」、焦点が無ければ空
                         let held = held.or_else(|| window.focused(cx).map(|_| "other"));
