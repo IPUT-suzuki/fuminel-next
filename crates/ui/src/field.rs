@@ -6,7 +6,6 @@ use gpui_base::{Input, input::InputState};
 
 use crate::{
     BODY,
-    button::ring,
     kit::{black, frame, height, inner, shadow, white},
     look::{Kind, Part, skin},
 };
@@ -54,7 +53,13 @@ pub fn field(input: &Entity<InputState>, window: &Window, cx: &App) -> impl Styl
             .px(skin.s(10.))
             .rounded(skin.r(9.))
             .bg(c.hover)
-            .when(focused, |this| this.shadow(ring(c.accent)))
+            // 地は透けた色なので、枠を影（下に敷く）で描くと、欄の中が枠の色で塗れて字が読めない。枠は縁で描く（#468）
+            .border_2()
+            .border_color(if focused {
+                c.accent
+            } else {
+                gpui::transparent_black()
+            })
             .text_color(c.text),
         Kind::Dot => base
             .m(px(3.))

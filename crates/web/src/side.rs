@@ -120,6 +120,31 @@ pub(crate) struct Toc {
     refocus: bool,
 }
 
+/// 字数を除いて、行の並びと名前が同じか。
+fn same_shape(a: &[TocLine], b: &[TocLine]) -> bool {
+    let bare = |line: &TocLine| match line {
+        TocLine::Scene {
+            node,
+            scene,
+            title,
+            ordinal,
+            indent,
+            locked,
+            ..
+        } => TocLine::Scene {
+            node: *node,
+            scene: *scene,
+            title: title.clone(),
+            ordinal: *ordinal,
+            indent: *indent,
+            characters: 0,
+            locked: *locked,
+        },
+        other => other.clone(),
+    };
+    a.len() == b.len() && a.iter().zip(b).all(|(x, y)| bare(x) == bare(y))
+}
+
 impl Toc {
     /// 決めたが書けないまま窓を閉じた題名。
     pub(crate) fn pending_work(&self) -> Option<String> {
@@ -160,8 +185,11 @@ impl Toc {
     }
 
     /// 作品の今の状態に合わせる。木が替わったときだけ行を作り直し、ふだん（打鍵）は字数だけを直す。
-    fn refresh(&mut self, state: &State) {
-        self.counts.update(state);
+    /// `counted` が偽（面を閉じている）なら、字数は数えない。字数は面を開くときに数え直す。
+    fn refresh(&mut self, state: &State, counted: bool) {
+        if counted {
+            self.counts.update(state);
+        }
         let same = self.nodes.len() == state.nodes.len()
             && self
                 .nodes
@@ -169,6 +197,9 @@ impl Toc {
                 .zip(&state.nodes)
                 .all(|((a, x), (b, y))| a == b && Arc::ptr_eq(x, y));
         if same {
+            if !counted {
+                return;
+            }
             for line in Rc::make_mut(&mut self.lines) {
                 if let TocLine::Scene {
                     scene, characters, ..
@@ -179,10 +210,14 @@ impl Toc {
             }
         } else {
             self.nodes = state.nodes.clone();
-            self.lines = Rc::new(toc_lines(&tree_rows(state), &self.counts));
-            // 木が替わったら（別のタブの変更など）、つかんでいた行はもう無いかもしれない
-            self.grab = None;
-            self.press = None;
+            let lines = Rc::new(toc_lines(&tree_rows(state), &self.counts));
+            // 本文を打った・保存したなどで、行の並びも名前も同じなら、つかんでいる間もそのまま続ける。
+            // 並びや名前が替わったら（別のタブの変更など）、つかんでいた行はもう無いかもしれない
+            if !same_shape(&self.lines, &lines) {
+                self.grab = None;
+                self.press = None;
+            }
+            self.lines = lines;
         }
         self.longest = longest(&self.lines);
     }
@@ -256,7 +291,8 @@ impl Screen {
     pub(crate) fn refresh_toc(&mut self) {
         // 面を閉じていても、上の帯の名前のために行は合わせておく
         let toc = &mut self.toc;
-        self.book.with_state(|state| toc.refresh(state));
+        let counted = self.side.is_some();
+        self.book.with_state(|state| toc.refresh(state, counted));
     }
 
     /// 左の帯・上の帯の「目次」。開いていれば閉じ、閉じていれば開く。
@@ -839,8 +875,8 @@ impl Screen {
                 .child(sheet::spot(&spots, "menu:card"));
             sheet::sheet(id, card, sheet::act(cx, close), cx)
         } else {
-            let known = sheet::cell(&spots, "menu:card").get().size.height;
-            let card = sheet::menu_list(items, &spots, cx);
+            let known = sheet::cell(&spots, sheet::card_key(id)).get().size.height;
+            let card = sheet::menu_list(id, items, &spots, cx);
             sheet::popover(
                 id,
                 card,

@@ -36,6 +36,8 @@ pub(crate) struct Grab {
     /// つかんだときの行。置く所は、この並びで決める
     pub(crate) lines: std::rc::Rc<Vec<TocLine>>,
     pub(crate) landing: Option<Landing>,
+    /// このコマで送った量（下へ送ると正）。行の場所は前のコマに描いたものなので、線を出すとき引く
+    pub(crate) shift: Pixels,
 }
 
 impl Grab {
@@ -102,6 +104,7 @@ impl Screen {
             pointer,
             lines: self.toc.lines.clone(),
             landing: None,
+            shift: px(0.),
         });
         self.update_landing();
         cx.notify();
@@ -132,9 +135,13 @@ impl Screen {
         }
     }
 
-    /// つかんでいる間の、端での送り。端に近いほど速い。送った分だけ、置く所も求め直す。
-    /// 次のコマも描く必要があれば真を返す。
+    /// つかんでいる間の、端での送り。端に近いほど速い。
+    /// 置く所は、前のコマに描いた行の場所で、送る前に求め直す。実際に送れたら真を返す（次のコマも描く）。
     pub(crate) fn auto_scroll(&mut self) -> bool {
+        if self.toc.grab.is_none() {
+            return false;
+        }
+        self.update_landing();
         let Some(grab) = &self.toc.grab else {
             return false;
         };
@@ -143,6 +150,7 @@ impl Screen {
             f32::from(grab.pointer.y - list.origin.y),
             f32::from(list.size.height),
         );
+        let mut moved = px(0.);
         if speed != 0. {
             let state = self.toc.scroll.0.borrow();
             let offset = state.base_handle.offset();
@@ -150,10 +158,13 @@ impl Screen {
             let next = (offset.y - px(speed)).min(px(0.)).max(-max);
             if next != offset.y {
                 state.base_handle.set_offset(point(offset.x, next));
+                moved = offset.y - next;
             }
         }
-        self.update_landing();
-        speed != 0.
+        if let Some(grab) = &mut self.toc.grab {
+            grab.shift = moved;
+        }
+        moved != px(0.)
     }
 
     /// 離した。置ける所なら動かす。
@@ -284,19 +295,32 @@ impl Screen {
     }
 
     /// つかんでいる行の、線を出す所（一覧の上端からの高さ）と字下げ。置く所が無ければ `None`。
+    /// 置く所が見えていないときは、一覧の上か下の端に出し、その向こうに続くことを示す。
     pub(crate) fn drop_mark(&self) -> Option<(Pixels, usize)> {
-        let landing = self.toc.grab.as_ref()?.mark()?;
+        let grab = self.toc.grab.as_ref()?;
+        let landing = grab.mark()?;
         let seen = self.toc.seen.borrow();
         let list = self.toc.list.get();
         let top = match seen.get(&landing.line) {
             Some(row) => row.top(),
-            // 一覧の見えている最後の行より下（いちばん下の間）
-            None => seen
-                .range(..landing.line)
-                .next_back()
-                .map(|(_, row)| row.bottom())?,
+            None => match landing
+                .line
+                .checked_sub(1)
+                .and_then(|above| seen.get(&above))
+            {
+                // 見えている行のすぐ下の間
+                Some(row) => row.bottom(),
+                None if seen
+                    .keys()
+                    .next()
+                    .is_some_and(|first| landing.line < *first) =>
+                {
+                    list.origin.y + grab.shift
+                }
+                None => list.origin.y + list.size.height - px(2.) + grab.shift,
+            },
         };
-        Some((top - list.origin.y, landing.depth))
+        Some((top - list.origin.y - grab.shift, landing.depth))
     }
 }
 

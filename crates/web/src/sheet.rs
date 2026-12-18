@@ -125,8 +125,9 @@ pub fn menu_card(head: Div, items: Vec<AnyElement>, cx: &App) -> Div {
         .children(items)
 }
 
-/// 押した所のそばに出す、項目だけの小さな面（パソコン）。
-pub fn menu_list(items: Vec<AnyElement>, spots: &Spots, cx: &App) -> Div {
+/// 押した所のそばに出す、項目だけの小さな面（パソコン）。`id` の一覧ごとに、面の場所を `card_key(id)` に控える
+/// （一覧によって項目の数が違うので、高さを共有しない）。`menu:card` は試験が見る、今出ている面の場所。
+pub fn menu_list(id: &'static str, items: Vec<AnyElement>, spots: &Spots, cx: &App) -> Div {
     ui::menu(cx)
         .relative()
         .w(px(POPOVER))
@@ -135,6 +136,12 @@ pub fn menu_list(items: Vec<AnyElement>, spots: &Spots, cx: &App) -> Div {
         .gap(px(2.))
         .children(items)
         .child(spot(spots, "menu:card"))
+        .child(spot(spots, card_key(id)))
+}
+
+/// 一覧 `id` の面の場所の名前。
+pub fn card_key(id: &str) -> String {
+    format!("menu:card:{id}")
 }
 
 /// 小さな面の幅。

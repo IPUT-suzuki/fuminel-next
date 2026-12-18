@@ -698,6 +698,30 @@ export const checkToc = async ({ check, checkSpeed, fast, server }) => {
       }, options)
     }
 
+    // 打った字を、指のキーボードを出したまま同じ間に保存させるのは難しいので、パソコンだけで見る
+    if (!env.phone) {
+      await check(`目次：${env.name}：打った直後につかむと、つかんでいる間に保存が済んでも、つかんだまま続く`, async ({ context }) => {
+        const screen = await open(context)
+        await inWork(screen)
+        await seed(screen, SPLIT)
+        await show(screen)
+        // 字数が替わる保存が、つかんでいる間に済む（本文の変更で木の節が作り直される）
+        await write(screen, 'あ')
+        const held = await grab(screen, '朝1')
+        const now = await screen.until((now) => rowOf(now, '昼1')?.y !== undefined && rowOf(now, '昼2')?.y !== undefined)
+        await held.move(rowOf(now, '昼1').x - 40, between(now, '昼1', '昼2'))
+        await screen.until((now) => now.drag?.line !== null && now.drag?.line !== undefined)
+        await screen.saved()
+        const after = await screen.probe()
+        assert.equal(after.drag?.label, '朝1', '保存が済んで、つかんだ行が離れた')
+        await held.drop()
+        const dropped = await screen.until((now) => now.drag === null && labelsOf(now).indexOf('朝1') > labelsOf(now).indexOf('昼1'))
+        assert.equal(dropped.scene, '無題の話')
+        assert.deepEqual(screen.errors, [])
+      }, options)
+
+    }
+
     await check(`目次：${env.name}：つかんだまま下端に寄せると送られ、見えていなかった所に置ける`, async ({ context }) => {
       const screen = await open(context)
       await inWork(screen)
