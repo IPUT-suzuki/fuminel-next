@@ -5,7 +5,7 @@
 # 変えた場所は、origin/dev との共通の祖先からの差分（commit 済みも、未 commit も、まだ追加していないファイルも）で決める。
 # 途中の段が落ちても最後まで続け、最後に落ちた段の一覧を出す。落ちたものがあれば終了コード 1。
 # 上限は CHECK_QUICK_BUDGET 秒（既定 110）。越えた段は打ち切って「時間切れ」と出し、落ちたとは数えない。
-# 重い処理ではないので、heavy.sh では包まない。
+# 重い処理ではないので、heavy.sh では包まない。VM の共有のため、cargo は nice -n 10 で回す。
 set -uo pipefail
 cd "$(dirname "$0")/.."
 
@@ -35,9 +35,12 @@ step() {
 	fi
 }
 
-# crate の名前が、軽く組めるか。gpui か wasm-bindgen 系を、使う側の crate も含めて持たないもの
+# crate の名前が、軽く組めるか。gpui か wasm-bindgen 系を、使う側の crate も含めて持たないもの。
+# [target.*wasm*] の依存は、ネイティブでは組まないので数えない。--all-targets で組む dev-dependencies は数える
 light() {
-	local seen=" " todo=("$1") c toml dep
+	local seen=" " todo=("$1") c toml dep body
+	# web は依存がすべて wasm 側にあり、ネイティブでは何も組まない。本物の組み立てと検査は CI（wasm32）が見る
+	[ "$1" = web ] && return 1
 	while [ "${#todo[@]}" -gt 0 ]; do
 		c=${todo[${#todo[@]} - 1]}
 		unset "todo[$((${#todo[@]} - 1))]"
@@ -45,8 +48,7 @@ light() {
 		seen+="$c "
 		toml=crates/$c/Cargo.toml
 		[ -f "$toml" ] || return 1
-		# dev-dependencies は、組む重さに入れない
-		body=$(awk '/^\[/ { skip = ($0 == "[dev-dependencies]") } !skip' "$toml")
+		body=$(awk '/^\[/ { skip = ($0 ~ /^\[target\..*wasm/) } !skip' "$toml")
 		if grep -Eq '^(gpui|gpui-base|gpui_platform|wasm-bindgen|web-sys|js-sys)\b' <<<"$body"; then
 			return 1
 		fi
@@ -88,11 +90,11 @@ fi
 echo "変えた crate（軽い）：${crates[*]:-なし}"
 [ "${#heavy[@]}" -eq 0 ] || echo "CI に任せる crate（重い）：${heavy[*]}"
 
-step "整形（cargo fmt）" cargo fmt --all --check
+step "整形（cargo fmt）" nice -n 10 cargo fmt --all --check
 for c in "${crates[@]}"; do
-	step "lint（clippy -p ${c}）" cargo clippy -p "$c" --all-targets --locked -- -D warnings
-	step "試験（nextest -p ${c}）" cargo nextest run -p "$c" --locked --no-fail-fast
-	step "試験（doctest -p ${c}）" cargo test --doc -p "$c" --locked
+	step "lint（clippy -p ${c}）" nice -n 10 cargo clippy -p "$c" --all-targets --locked -- -D warnings
+	step "試験（nextest -p ${c}）" nice -n 10 cargo nextest run -p "$c" --locked --no-fail-fast
+	step "試験（doctest -p ${c}）" nice -n 10 cargo test --doc -p "$c" --locked
 done
 # 画面の試験を選ぶ道具の試験。道具を変えたときだけ
 if grep -Eq '^scripts/(browser/|changed\.mjs)' <<<"$files"; then

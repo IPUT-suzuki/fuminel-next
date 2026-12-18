@@ -41,6 +41,7 @@
 - 直した写しは `IPUT-suzuki/fuminel-gpui` と `IPUT-suzuki/fuminel-jlreq`。作業は `fuminel` ブランチで行い、ここからは commit を固定して参照する。本家の変更を取り込みやすいよう、直すのは要る所だけにする
 - 中核の crate から gpui を使わない。gpui が合わない端末では、画面だけ別の技術に替えられるようにしておくため（`docs/design.md`）
 - 画面の文言に使う字を足したら、`tools/fonts/ui.py` でフォントを作り直す。足りない字があると `crates/ui/tests/font.rs` が落ちる
+- 合否の仕組みを担当が自分の判断で変えないよう、deny に入れたファイル（`.claude/hooks/`・`.claude/settings*.json`・`scripts/check-quick.sh`）は、進行役かオーナーの指示があるときだけ直す
 - 画面・入力・送り・組版・保存を変えたら、PR を dev に入れる前に `verify` skill で動かして確かめる。試験の作り方と回し方は `.claude/rules/tests.md`
 - 読み上げ（アクセシビリティ）への対応は、今回の再構築では考えない（2026-12-15 オーナー決定）
 - 弱点や不具合が見つかったら、その場で直さないものも issue に起票する（2026-12-15 オーナー決定）
