@@ -956,6 +956,36 @@ await chromiumAlone('節だけが残ってフォルダが無くても、もう�
   await untilRows(page, (rows) => rows.length === 0, { trash: true })
 })
 
+/**
+ * 壊れた本棚を作る：本棚の記録（a・b）の6字目を書き換える。
+ * 前のタブの裏の処理は、タブを閉じたあとも少しの間、記録の書く手を持っている。
+ * 書く手が離れるまで、上限つきで待つ（決まった時間は待たない）。上限を超えたら、そのときの状態を文にして落とす。
+ */
+const damageShelf = (page) =>
+  page.evaluate(async () => {
+    const limit = 10_000
+    const started = performance.now()
+    const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle('shelf')
+    let tries = 0
+    for (const name of ['a', 'b']) {
+      const file = await directory.getFileHandle(name)
+      if (!(await file.getFile()).size) continue
+      for (;;) {
+        try {
+          const stream = await file.createWritable({ keepExistingData: true })
+          await stream.write({ type: 'write', position: 5, data: new Uint8Array([0xff]) })
+          await stream.close()
+          break
+        } catch (error) {
+          if (error.name !== 'NoModificationAllowedError' || performance.now() - started > limit)
+            throw new Error(`${error.name}：${name} の書く手が${Math.round(performance.now() - started)}ms たっても離れない（${tries}回目）：${error.message}`)
+          tries++
+          await new Promise((done) => setTimeout(done, 20))
+        }
+      }
+    }
+  })
+
 await alone('本棚の記録が壊れていたら、別の名前で残して作り直し、作品を一覧に戻す', async (ctx) => {
   const page = await openShelf(ctx, url, { work: 'wd' })
   await type(page, '大事な文')
@@ -967,16 +997,7 @@ await alone('本棚の記録が壊れていたら、別の名前で残して作�
   const other = await bare(ctx)
   const sizes = await files(other, 'shelf', '')
   assert.ok(sizes.a > 0 || sizes.b > 0)
-  await other.evaluate(async () => {
-    const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle('shelf')
-    for (const name of ['a', 'b']) {
-      const file = await directory.getFileHandle(name)
-      if (!(await file.getFile()).size) continue
-      const stream = await file.createWritable({ keepExistingData: true })
-      await stream.write({ type: 'write', position: 5, data: new Uint8Array([0xff]) })
-      await stream.close()
-    }
-  })
+  await damageShelf(other)
   const again = await openShelf(ctx, url)
   const [row] = await untilRows(again, (rows) => rows.length === 1 && rows[0].title === '題名')
   assert.deepEqual([row.name, row.count], ['wd', 4])
@@ -1003,17 +1024,6 @@ await alone('本棚を何度壊しても、壊れた本棚の写しは新しい1
   await first.waitForFunction(() => window.app.shelf_state()[1])
   await first.close()
   const other = await bare(ctx)
-  const damage = () =>
-    other.evaluate(async () => {
-      const directory = await (await navigator.storage.getDirectory()).getDirectoryHandle('shelf')
-      for (const name of ['a', 'b']) {
-        const file = await directory.getFileHandle(name)
-        if (!(await file.getFile()).size) continue
-        const stream = await file.createWritable({ keepExistingData: true })
-        await stream.write({ type: 'write', position: 5, data: new Uint8Array([0xff]) })
-        await stream.close()
-      }
-    })
   const kept = async () => {
     const names = await other.evaluate(async () => {
       const names = []
@@ -1026,7 +1036,7 @@ await alone('本棚を何度壊しても、壊れた本棚の写しは新しい1
   for (let round = 0; round < 3; round++) {
     assert.ok((await files(other, 'shelf', '')).a > 0 || (await files(other, 'shelf', '')).b > 0)
     const sizes = await files(other, 'shelf', '')
-    await damage()
+    await damageShelf(other)
     const again = await openShelf(ctx, url)
     await untilRows(again, (rows) => rows.length === 1 && rows[0].title === '題名')
     await again.waitForFunction(() => window.app.shelf_state()[1])
