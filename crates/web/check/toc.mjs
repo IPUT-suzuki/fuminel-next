@@ -231,31 +231,46 @@ export const checkToc = async ({ check, checkSpeed, fast, server }) => {
     }, options)
   }
 
-  // 速さ：1,000場面で、目次を開く・送る1コマ。CI では判定せず、`pnpm run bench`（CHECK_SPEED=1）のときだけ判定する
+  // 速さ：1,000場面で、目次を開く・端まで送る1コマ。CI では判定せず、`pnpm run bench`（CHECK_SPEED=1）のときだけ判定する
   await checkSpeed('目次：1,000場面で開く・端まで送る1コマが、16.7ms に収まる', async ({ context }) => {
-    const screen = await Screen.open(context, url(), `${direction(ENVS[0])};localStorage.setItem('fuminel-side', 'open')`)
+    // 目次を閉じて始め、木を足してから開く（開く1コマ）。そのあと端まで送る（送る1コマ）
+    const screen = await Screen.open(context, url(), `${direction(ENVS[0])};localStorage.setItem('fuminel-side', 'closed')`)
     await screen.until((now) => now.place === 'work' && now.mode === 'Writable')
     await screen.page.evaluate((tree) => window.fuminel.seed_tree(tree), thousand())
-    await screen.until((now) => now.tocLines >= 1000)
+    await screen.until((now) => now.side === null && now.railTocX !== undefined)
+    // コマの始まりから、この描画の処理が終わるまでを、`count` コマ測る。測り始めてから操作を送る
+    const measure = (count) =>
+      screen.page.evaluate(
+        (count) =>
+          new Promise((done) => {
+            const works = []
+            const tick = (now) => {
+              works.push(performance.now() - now)
+              if (works.length < count) requestAnimationFrame(tick)
+              else done(works)
+            }
+            requestAnimationFrame(tick)
+          }),
+        count,
+      )
+    const report = (name, works) => {
+      works.sort((a, b) => a - b)
+      const at = (rate) => works[Math.min(works.length - 1, Math.floor(works.length * rate))]
+      const note = `目次 ${name} 中央 ${at(0.5).toFixed(1)} / 95% ${at(0.95).toFixed(1)} / 最大 ${at(1).toFixed(1)} ミリ秒`
+      console.log(note)
+      return { note, high: at(0.95), max: at(1) }
+    }
+    const now = await screen.probe()
+    const opening = measure(30)
+    await screen.page.mouse.click(now.railTocX, now.railTocY)
+    const open = report('開く1コマ', await opening)
+    await screen.until((now) => now.side === 'toc' && now.toc.length > 0)
     await screen.page.mouse.move(120, 300)
-    const frames = screen.page.evaluate(
-      () =>
-        new Promise((done) => {
-          const works = []
-          const tick = (now) => {
-            works.push(performance.now() - now)
-            if (works.length < 100) requestAnimationFrame(tick)
-            else done(works)
-          }
-          requestAnimationFrame(tick)
-        }),
-    )
+    const scrolling = measure(100)
     await Promise.all(Array.from({ length: 400 }, () => screen.page.mouse.wheel(0, 60)))
-    const works = (await frames).sort((a, b) => a - b)
-    const at = (rate) => works[Math.min(works.length - 1, Math.floor(works.length * rate))]
-    const note = `目次の送る1コマ 中央 ${at(0.5).toFixed(1)} / 95% ${at(0.95).toFixed(1)} / 最大 ${at(1).toFixed(1)} ミリ秒`
-    console.log(note)
-    fast(at(0.95) <= 16.7, note)
+    const scroll = report('送る1コマ', await scrolling)
+    fast(open.max <= 16.7, open.note)
+    fast(scroll.high <= 16.7, scroll.note)
     assert.deepEqual(screen.errors, [])
   }, { viewport: { width: 900, height: 640 } })
 }
