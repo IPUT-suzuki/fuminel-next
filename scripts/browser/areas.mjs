@@ -55,6 +55,7 @@ export const TESTS = [
   { file: `${WEB}looks.mjs`, areas: ['見た目'] },
   { file: `${WEB}record.mjs`, areas: ['記録'] },
   { file: `${WEB}rescue.mjs`, areas: ['保存'] },
+  { file: `${WEB}graphics.mjs`, areas: ['保存'] },
   { file: `${WEB}version.mjs`, areas: ['配信'] },
   { file: `${WEB}fling.mjs`, areas: ['送り'] },
   { file: `${WEB}finger-tools.mjs`, areas: ['入力'] },
