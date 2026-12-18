@@ -427,18 +427,19 @@ impl Look {
     pub fn field_selected(&self) -> (Hsla, Hsla) {
         let skin = self.skin(Part::Field);
         let c = skin.c;
-        let text = match skin.kind {
-            Kind::Machine => c.lcd,
-            Kind::Morph => c.on_pop,
-            Kind::Dot => hex(WHITE),
-            Kind::Cursor | Kind::Margin => c.text,
-        };
+        let text = crate::field::ink(skin.kind, c);
         let toward = if luminance(text) < 0.18 {
             hex(WHITE)
         } else {
             hex(0x000000)
         };
         (text, readable(c.accent, text, toward, 4.5))
+    }
+
+    /// 探す欄などの、何も打っていないときの薄い字の色。
+    pub fn field_hint(&self) -> Hsla {
+        let skin = self.skin(Part::Field);
+        crate::field::hint(skin.kind, skin.c)
     }
 
     /// 全体の見た目。
@@ -457,6 +458,17 @@ impl Look {
     }
 }
 
+/// 設定の窓で選べる色（もとの色のほかに7つ）。読めることは試験が全部の組で確かめる。
+pub const ACCENTS: [(u32, &str); 7] = [
+    (0xff5a1f, "朱"),
+    (0x2438ff, "青"),
+    (0x00d296, "緑"),
+    (0xffd02e, "黄"),
+    (0xff6fae, "桃"),
+    (0x7a4bff, "紫"),
+    (0x3a3f47, "墨"),
+];
+
 /// 今の見た目。
 pub fn look(cx: &App) -> &Look {
     cx.global::<Look>()
@@ -472,17 +484,6 @@ mod tests {
     use super::*;
     use crate::color::contrast;
 
-    const ACCENTS: [Option<u32>; 8] = [
-        None,
-        Some(0xff5a1f),
-        Some(0x2438ff),
-        Some(0x00d296),
-        Some(0xffd02e),
-        Some(0xff6fae),
-        Some(0x7a4bff),
-        Some(0x3a3f47),
-    ];
-
     #[test]
     fn uses_the_main_look_and_the_looks_of_parts() {
         let mut tuning = Tuning::default();
@@ -497,7 +498,7 @@ mod tests {
     fn every_pair_of_text_and_ground_is_readable() {
         for kind in Kind::ALL {
             for dark in [false, true] {
-                for accent in ACCENTS {
+                for accent in std::iter::once(None).chain(ACCENTS.iter().map(|(c, _)| Some(*c))) {
                     let tuning = Tuning {
                         accent,
                         ..Tuning::default()
@@ -525,7 +526,8 @@ mod tests {
         for kind in Kind::ALL {
             for field_kind in std::iter::once(None).chain(Kind::ALL.map(Some)) {
                 for dark in [false, true] {
-                    for accent in ACCENTS {
+                    for accent in std::iter::once(None).chain(ACCENTS.map(|(color, _)| Some(color)))
+                    {
                         let mut tuning = Tuning {
                             accent,
                             ..Tuning::default()

@@ -12,6 +12,6 @@ mod tools;
 mod view;
 mod words;
 
-pub use keys::key_bindings;
+pub use keys::{ELSEWHERE, SHOWN, key_bindings};
 pub use tategaki::{Shelved, Viewpoint};
 pub use view::{EditorEvent, EditorView, Manuscript, Mode, Probe, Style};

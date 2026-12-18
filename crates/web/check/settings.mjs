@@ -35,6 +35,18 @@ export const checkSettings = async ({ check, server }) => {
       const now = await screen.until((now) => now.settingsSpots?.[key])
       await at(screen).tap(now.settingsSpots[key].x, now.settingsSpots[key].y)
     }
+    /** 指で上へ送る（勢いを付けずに離す）。送り終わるまで待つ。 */
+    const drag = async (screen, x, from, to) => {
+      const touch = (type, ...points) => screen.touch(type, points)
+      await touch('touchStart', [x, from])
+      for (let i = 1; i <= 6; i++) {
+        await touch('touchMove', [x, from + ((to - from) * i) / 6])
+        await wait(16) // 残す：指の動きの間隔
+      }
+      await wait(200) // 残す：止めてから離す。勢いを付けずに離すこと自体が前提
+      await touch('touchEnd')
+      await screen.settle()
+    }
     /** 窓を開く：パソコンは帯の「設定」、スマホは本棚の上の帯の「設定」か、作品の「表示」の「ほかの設定」。 */
     const openWindow = async (screen) => {
       const now = await screen.until((now) => now.railSettingsX || now.spots?.['settings-open'] || now.place === 'work')
@@ -127,7 +139,108 @@ export const checkSettings = async ({ check, server }) => {
       }, options)
     }
 
+    if (!env.phone) {
+      await check(`設定：${kind}：「キーの一覧」に「元に戻す」と「Ctrl+Z」が出て、分類を押したあとの検索欄に「コピー」と打つと見つかる`, async ({ context }) => {
+        const screen = await shelfOf(context)
+        await shelfReady(screen)
+        await openWindow(screen)
+        await press(screen, 'settings:cat:キーの一覧')
+        const listed = await screen.until((now) => now.settingsCategory === 'キーの一覧' && now.settingsSpots?.['settings:item:key:0'])
+        assert.ok(listed.settingsSpots['settings:item:key-note'], '「Mac では…」の行が出ない')
+        // 12行。行の名前と字は Rust の試験が `SHOWN` と照らす。ここは、押す所が全部出ていること
+        for (let n = 0; n < 12; n++) assert.ok(listed.settingsSpots[`settings:item:key:${n}`], `key:${n} の行が出ない`)
+        // 分類を押したあとでも、探す欄を押せば日本語が入る（#449）
+        await press(screen, 'settings:search')
+        await screen.until((now) => now.settingsSearchFocused)
+        await type(screen, 'コピー')
+        const found = await screen.until((now) => now.settingsHits === 1)
+        assert.ok(found.settingsSpots['settings:item:key:4'], '「コピー」の行が見つからない')
+        assert.deepEqual(screen.errors, [])
+      }, options)
+
+      await check(`設定：${kind}：「使っている書体」を押すと書体の一覧が開き、「戻る」で「このアプリ」に、Esc で窓が閉じる`, async ({ context }) => {
+        const screen = await shelfOf(context)
+        await shelfReady(screen)
+        await openWindow(screen)
+        await press(screen, 'settings:cat:このアプリ')
+        await screen.until((now) => now.settingsCategory === 'このアプリ')
+        await press(screen, 'settings:item:fonts')
+        const deep = await screen.until((now) => now.settingsDepth === '使っている書体')
+        assert.ok(deep.settingsSpots['settings:back'] && deep.settingsSpots['settings:license'])
+        await press(screen, 'settings:back')
+        const back = await screen.until((now) => now.settingsDepth === null)
+        assert.equal(back.settingsCategory, 'このアプリ')
+        await press(screen, 'settings:item:fonts')
+        await screen.until((now) => now.settingsDepth === '使っている書体')
+        await screen.press('Escape')
+        await screen.until((now) => !now.settingsOpen && now.settingsDepth === null)
+        assert.deepEqual(screen.errors, [])
+      }, options)
+
+      await check(`設定：${kind}：検索で「ライセンス」と打って「使っている書体」を押すと一段深い面が開き、「戻る」で検索の結果に戻る`, async ({ context }) => {
+        const screen = await shelfOf(context)
+        await shelfReady(screen)
+        await openWindow(screen)
+        await press(screen, 'settings:search')
+        await type(screen, 'ライセンス')
+        await screen.until((now) => now.settingsHits === 1)
+        await press(screen, 'settings:item:fonts')
+        await screen.until((now) => now.settingsDepth === '使っている書体')
+        await press(screen, 'settings:back')
+        const back = await screen.until((now) => now.settingsDepth === null)
+        assert.equal(back.settingsQuery, 'ライセンス')
+        assert.equal(back.settingsHits, 1)
+        assert.deepEqual(screen.errors, [])
+      }, options)
+    }
+
     if (env.phone) {
+      await check(`設定：${kind}：「このアプリ」→「使っている書体」→「ライセンスの全文」と開き、指で最後まで送れる`, async ({ context }) => {
+        const screen = await shelfOf(context)
+        await shelfReady(screen)
+        await openWindow(screen)
+        await press(screen, 'settings:cat:このアプリ')
+        await screen.until((now) => now.settingsLevel === 'items')
+        await press(screen, 'settings:item:fonts')
+        await screen.until((now) => now.settingsDepth === '使っている書体')
+        // 「ライセンスの全文」は下にあるので、指で送って出す
+        for (let turn = 0; turn < 10; turn++) {
+          const now = await screen.probe()
+          if (now.settingsSpots['settings:license']?.y < 600) break
+          await drag(screen, 200, 640, 300)
+        }
+        await press(screen, 'settings:license')
+        const opened = await screen.until((now) => now.settingsLicense && now.settingsDeepScroll.max > 200)
+        // 指で上へ送る。最後まで着くまで（上限つき）
+        let now = opened
+        for (let turn = 0; turn < 40 && now.settingsDeepScroll.top < now.settingsDeepScroll.max - 1; turn++) {
+          await drag(screen, 200, 640, 300)
+          now = await screen.probe()
+        }
+        assert.ok(now.settingsDeepScroll.top >= now.settingsDeepScroll.max - 1, `最後まで送れない：${JSON.stringify(now.settingsDeepScroll)}`)
+        assert.deepEqual(screen.errors, [])
+      }, options)
+    }
+
+    if (env.phone) {
+      await check(`設定：${kind}：分類を押したあとの検索欄に、キーボードから「コピー」と変換して打つと見つかる`, async ({ context }) => {
+        const screen = await shelfOf(context)
+        await shelfReady(screen)
+        await openWindow(screen)
+        await press(screen, 'settings:cat:キーの一覧')
+        await screen.until((now) => now.settingsLevel === 'items')
+        await press(screen, 'settings:back')
+        await screen.until((now) => now.settingsLevel === 'categories')
+        await press(screen, 'settings:search')
+        await screen.until((now) => now.settingsSearchFocused)
+        await screen.compose('こぴー')
+        await screen.commit('コピー')
+        const found = await screen.until((now) => now.settingsQuery === 'コピー' && now.settingsHits === 1)
+        assert.ok(found.settingsSpots['settings:item:key:4'], '「コピー」の行が見つからない')
+        assert.deepEqual(screen.errors, [])
+      }, options)
+
+
       await check(`設定：${kind}：検索欄に変換して打つと項目が出て、当たらないと「見つかりませんでした。」が出る`, async ({ context }) => {
         const screen = await shelfOf(context)
         await shelfReady(screen)
@@ -176,6 +289,94 @@ export const checkSettings = async ({ check, server }) => {
       await openWindow(screen)
       await press(screen, 'settings:cat:見た目')
       await screen.until((now) => now.settingsSpots['settings:look:machine'])
+    }
+
+    /** 窓の中で下にある項目を、窓の中の見える所まで送る（窓の外を押すと閉じてしまう）。 */
+    const reach = async (screen, key) => {
+      for (let step = 0; step < 12; step++) {
+        const now = await screen.until((now) => now.settingsSpots?.[key])
+        if (now.settingsSpots[key].y < 540) return
+        await screen.page.mouse.move(600, 380)
+        await screen.page.mouse.wheel(0, 120)
+        await screen.settle()
+      }
+      assert.fail(`${key} が窓の中に出ない`)
+    }
+    const tuningOf = (now) => Object.fromEntries((now.tuning ? now.tuning.split(',') : []).map((item) => item.split('=')))
+    const toColors = async (screen) => {
+      await toLooks(screen)
+      await screen.until((now) => now.settingsSpots['settings:accent:none'])
+    }
+
+    if (!env.phone) {
+      await check(`設定：${kind}：色を選ぶと窓と画面の色がその場で替わり、「もとの色」で戻る`, async ({ context }) => {
+        const screen = await workOf(context)
+        await screen.until((now) => now.place === 'work')
+        await toColors(screen)
+        await press(screen, 'settings:accent:青')
+        await screen.until((now) => tuningOf(now).accent === '2438ff')
+        await closeWindow(screen)
+        await openWindow(screen)
+        assert.equal(tuningOf(await screen.probe()).accent, '2438ff', '開き直したら色が戻った')
+        await press(screen, 'settings:accent:none')
+        await screen.until((now) => tuningOf(now).accent === undefined)
+        assert.deepEqual(screen.errors, [])
+      }, options)
+
+      await check(`設定：${kind}：角・動き・部品の大きさを替えると調整の値が替わり、開き直しても残る`, async ({ context }) => {
+        const screen = await workOf(context)
+        await screen.until((now) => now.place === 'work')
+        await toColors(screen)
+        await reach(screen, 'settings:corner:丸い')
+        await press(screen, 'settings:corner:丸い')
+        await screen.until((now) => tuningOf(now).corner === 'round')
+        await reach(screen, 'settings:motion:ゆっくり')
+        await press(screen, 'settings:motion:ゆっくり')
+        await screen.until((now) => tuningOf(now).motion === 'slow')
+        await reach(screen, 'settings:zoom:大きい')
+        await press(screen, 'settings:zoom:大きい')
+        await screen.until((now) => tuningOf(now).size === 'large')
+        await screen.page.reload()
+        await screen.ready()
+        assert.equal((await screen.probe()).tuning, 'corner=round,motion=slow,size=large')
+        assert.deepEqual(screen.errors, [])
+      }, options)
+
+      await check(`設定：${kind}：ドットでは、角の項目が説明の文になり、押す所が無い`, async ({ context }) => {
+        const screen = await workOf(context, 'dot')
+        await screen.until((now) => now.place === 'work')
+        await toColors(screen)
+        await screen.until((now) => now.settingsSpots['settings:motion:ふつう'])
+        const now = await screen.probe()
+        assert.ok(!now.settingsSpots['settings:corner:丸い'], 'ドットなのに角の切り替えが出ている')
+        assert.ok(now.settingsSpots['settings:item:corner'], '角の項目が無い')
+        assert.deepEqual(screen.errors, [])
+      }, options)
+    } else {
+      await check(`設定：${kind}：色の丸を押すとその色になり、開き直しても残る`, async ({ context }) => {
+        const screen = await workOf(context)
+        await screen.until((now) => now.place === 'work')
+        await toColors(screen)
+        await press(screen, 'settings:accent:緑')
+        await screen.until((now) => tuningOf(now).accent === '00d296')
+        await screen.page.reload()
+        await screen.ready()
+        assert.equal(tuningOf(await screen.probe()).accent, '00d296')
+        assert.deepEqual(screen.errors, [])
+      }, options)
+
+      await check(`設定：${kind}：幅320pxで部品の大きさを「大きい」にしても、窓の押す所が画面の中に収まる`, async ({ context }) => {
+        const screen = await shelfOf(context)
+        await shelfReady(screen)
+        await toColors(screen)
+        await press(screen, 'settings:zoom:大きい')
+        await screen.until((now) => tuningOf(now).size === 'large')
+        const wide = Object.entries((await screen.probe()).settingsSpots).filter(
+          ([, at]) => at.x + at.w / 2 > 320.5 || at.x - at.w / 2 < -0.5,
+        )
+        assert.deepEqual(wide.map(([key]) => key), [], '画面の幅 320 からはみ出す所がある')
+        assert.deepEqual(screen.errors, [])
+      }, { ...options, viewport: { width: 320, height: 1400 } })
     }
 
     if (!env.phone) {
@@ -533,6 +734,11 @@ export const checkSettings = async ({ check, server }) => {
         const first = spot(now, `settings:cat:${WRITING}`)
         await screen.page.mouse.move(first.x, first.y)
         await screen.page.mouse.wheel(0, 2000)
+      } else {
+        // 分類が増えたので、指で上へ送って最後まで見せる
+        const now = await screen.probe()
+        const first = spot(now, `settings:cat:${WRITING}`)
+        await drag(screen, first.x, 640, 200)
       }
       await screen.until((now) => now.settingsSpots['settings:cat:仮の分類 11']?.y < 700)
       await press(screen, 'settings:cat:仮の分類 11')

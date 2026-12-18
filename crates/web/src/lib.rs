@@ -22,6 +22,7 @@ mod shelf_ops;
 mod shelf_view;
 mod side;
 mod spots;
+mod typefaces;
 
 use std::cell::RefCell;
 

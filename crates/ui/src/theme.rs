@@ -394,6 +394,8 @@ pub fn set_look(kind: Kind, tuning: Tuning, dark: bool, cx: &mut App) {
         applied.field_selected().1,
         &mut theme.tokens.colors,
     );
+    // 入力欄の薄い字（何も打っていないとき）は、欄の地の上で読める色にする
+    theme.tokens.colors.muted_foreground = applied.field_hint();
     cx.set_global(applied);
     crate::motion::refresh_reduced(cx);
     cx.refresh_windows();
