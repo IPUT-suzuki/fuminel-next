@@ -4,7 +4,8 @@ name: sim
 # Chromium の試験（crates/web/check/check.mjs の iPad・iPhone の試験）が決めた動きを、シミュレーターで確かめる。
 #
 # いつ回すか（#239 のオーナーの決定、2026-12-17）：
-#   - dev への PR：画面・入力・保存に関わる場所（crates/、Cargo.toml・Cargo.lock（写しの gpui の版）、scripts/browser/、この workflow）を変えたときだけ
+#   - dev への PR：シミュレーターの試験そのもの（crates/web/check/sim/、この workflow）を変えたときだけ。
+#     macOS の枠を必須の Safari に空けるため（2026-12-18 オーナー決定）
 #   - main への PR：いつも
 #   - 夜に1回、dev 全体を。定期の実行は既定の枝（main）の workflow で動くので、この workflow が main に入るまでは動かない。
 #     それまでは workflow_dispatch で手で回す（dev を回すときは、Run workflow で dev を選ぶ）
@@ -48,7 +49,7 @@ jobs:
         run: |
           if [ "$EVENT" != pull_request ] || [ "$BASE" = main ]; then
             run=true
-          elif git diff --name-only HEAD^1 HEAD | grep -qE '^(crates/|Cargo\.(toml|lock)$|scripts/browser/|\.github/workflows/sim\.yml$)'; then
+          elif git diff --name-only HEAD^1 HEAD | grep -qE '^(crates/web/check/sim/|\.github/workflows/sim\.yml$)'; then
             run=true
           else
             run=false
