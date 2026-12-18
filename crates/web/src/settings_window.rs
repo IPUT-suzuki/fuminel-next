@@ -1,0 +1,752 @@
+//! 設定の窓。`Desk` が持ち、本棚・作品の画面と左の帯の上に重ねる。
+//!
+//! 項目は [`ITEMS`] の1行から作り、分類と検索の両方に出る。分類と検索の計算は `ui::settings` にある。
+
+use std::{cell::Cell, cell::RefCell, collections::HashMap, rc::Rc};
+
+use gpui::{
+    AnyElement, App, AppContext as _, Bounds, ClickEvent, Context, Entity, EventEmitter,
+    FocusHandle, FontWeight, InteractiveElement as _, IntoElement, KeyDownEvent, MouseButton,
+    ParentElement as _, Pixels, Render, StatefulInteractiveElement as _, Styled as _, Subscription,
+    Window, div, prelude::FluentBuilder as _, px,
+};
+use js_sys::{Object, Reflect};
+use ui::{Group, Icon, InputEvent, InputState, Setting, typeset};
+use wasm_bindgen::JsValue;
+
+use crate::{
+    settings::{self, SIZES, Settings},
+    shelf_ops::measured,
+};
+
+/// 項目の表。1行足すと、分類と検索の両方に出る。部品は `control` が id で選ぶ。
+pub const ITEMS: [Setting; 2] = [
+    Setting {
+        id: "direction",
+        category: "書く画面",
+        name: "書き方",
+        about: "縦書きと横書き。どの作品も同じになります。",
+        words: &["たてがき", "よこがき", "向き"],
+    },
+    Setting {
+        id: "size",
+        category: "書く画面",
+        name: "文字の大きさ",
+        about: "",
+        words: &["字", "フォント", "サイズ"],
+    },
+];
+
+/// 「書く画面」の見本の文。
+const SAMPLE: &str = "今日は朝から静かに雨が降っていた。窓の外を見ながら、物語の続きを考える。";
+const WRITING: &str = "書く画面";
+
+/// 押す所の場所。試験の `probe` が読む。
+type Spots = Rc<RefCell<HashMap<String, Rc<Cell<Bounds<Pixels>>>>>>;
+
+pub enum SettingsEvent {
+    /// 窓が閉じた
+    Closed,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Level {
+    Categories,
+    Items,
+}
+
+pub struct SettingsWindow {
+    open: bool,
+    /// 選んだ分類。閉じても覚えておく
+    category: usize,
+    /// スマホの段
+    level: Level,
+    query: String,
+    input: Entity<InputState>,
+    focus: FocusHandle,
+    /// 開いた時刻。開いた直後の押しは、外を押したことにしない（「設定」の連打で、開いてすぐ閉じないため）
+    opened_at: Option<web_time::Instant>,
+    /// 開いて最初に描くとき、検索欄へ焦点を置く（欄はまだ前の絵の木に無いので、置いた焦点が外れたと見ない）
+    focus_input: bool,
+    /// 試験のために足した仮の項目
+    extra: Vec<Setting>,
+    spots: Spots,
+    /// 見本を最後に組んだ結果：縦書きか、大きさ、行の数
+    preview: Cell<Option<(bool, u8, usize)>>,
+    _events: Vec<Subscription>,
+}
+
+impl EventEmitter<SettingsEvent> for SettingsWindow {}
+
+impl SettingsWindow {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let input = cx.new(|cx| InputState::new(window, cx).placeholder("設定を探す"));
+        let typed = cx.subscribe_in(&input, window, |this, input, event, _, cx| {
+            // 変換の途中の字でも絞る
+            if matches!(event, InputEvent::Change) {
+                let text = input.read(cx).value().to_string();
+                if text != this.query {
+                    this.query = text;
+                    cx.notify();
+                }
+            }
+        });
+        let observed = cx.observe_global::<Settings>(|_, cx| cx.notify());
+        Self {
+            open: false,
+            category: 0,
+            level: Level::Categories,
+            query: String::new(),
+            input,
+            focus: cx.focus_handle(),
+            opened_at: None,
+            focus_input: false,
+            extra: Vec::new(),
+            spots: Rc::default(),
+            preview: Cell::new(None),
+            _events: vec![typed, observed],
+        }
+    }
+
+    pub fn is_open(&self) -> bool {
+        self.open
+    }
+
+    /// 開く。開いていれば、焦点を置き直すだけ。
+    pub fn open(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.open {
+            self.open = true;
+            self.opened_at = Some(web_time::Instant::now());
+            self.level = Level::Categories;
+        }
+        self.focus_in(window, cx);
+        cx.notify();
+    }
+
+    /// 閉じる。検索欄の字は消し、選んだ分類は覚えておく。
+    pub fn close(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if !self.open {
+            return;
+        }
+        self.open = false;
+        self.query.clear();
+        self.input
+            .update(cx, |input, cx| input.set_value("", window, cx));
+        self.spots
+            .borrow()
+            .values()
+            .for_each(|at| at.set(Bounds::default()));
+        cx.emit(SettingsEvent::Closed);
+        cx.notify();
+    }
+
+    /// パソコンは検索欄に、スマホは窓そのものに焦点を置く（キーボードで分類が隠れないように）。
+    fn focus_in(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        if ui::is_narrow(window) {
+            window.focus(&self.focus, cx);
+        } else {
+            self.focus_input = true;
+            cx.notify();
+        }
+    }
+
+    /// 試験のために、仮の項目を表の後ろに足す。
+    pub fn seed(&mut self, items: usize, categories: usize, cx: &mut Context<Self>) {
+        let leak = |text: String| -> &'static str { Box::leak(text.into_boxed_str()) };
+        self.extra = (0..items)
+            .map(|n| Setting {
+                id: leak(format!("fake{n}")),
+                category: leak(format!("仮の分類 {}", n % categories.max(1))),
+                name: leak(format!("仮の項目 {n}")),
+                about: "",
+                words: &[],
+            })
+            .collect();
+        cx.notify();
+    }
+
+    fn items(&self) -> Vec<Setting> {
+        ITEMS.iter().chain(&self.extra).copied().collect()
+    }
+
+    fn spot(&self, key: impl Into<String>) -> AnyElement {
+        let cell = self
+            .spots
+            .borrow_mut()
+            .entry(key.into())
+            .or_default()
+            .clone();
+        measured(cell)
+    }
+
+    fn on_key(&mut self, event: &KeyDownEvent, window: &mut Window, cx: &mut Context<Self>) {
+        // 変換している間の Esc は、変換を取りやめるだけ
+        if event.keystroke.key == "escape" && !self.input.read(cx).is_composing() {
+            self.close(window, cx);
+            cx.stop_propagation();
+        }
+    }
+
+    // --- 項目の部品 ---
+
+    /// 項目の部品。第2は、名前の下に置くか。
+    fn control(&self, item: &Setting, below: bool, window: &Window, cx: &App) -> AnyElement {
+        let settings = settings::get(cx);
+        let wrapped = |control: AnyElement| {
+            div()
+                .relative()
+                .when(below, |this| this.w_full())
+                .when(!below, |this| this.w(px(190.)))
+                .child(control)
+                .child(self.spot(format!("settings:{}", item.id)))
+                .into_any_element()
+        };
+        match item.id {
+            "direction" => wrapped(
+                ui::segments(
+                    "set-direction",
+                    &[(1, "縦書き"), (0, "横書き")],
+                    u8::from(settings.vertical),
+                    |value, _, cx| settings::change(cx, |settings| settings.vertical = value == 1),
+                    window,
+                    cx,
+                )
+                .into_any_element(),
+            ),
+            "size" => wrapped(
+                ui::segments(
+                    "set-size",
+                    &SIZES,
+                    settings.size,
+                    |value, _, cx| settings::change(cx, |settings| settings.size = value),
+                    window,
+                    cx,
+                )
+                .into_any_element(),
+            ),
+            // 試験のための仮の項目：効かないスイッチ
+            _ => {
+                let id: &'static str = item.id;
+                div()
+                    .relative()
+                    .child(ui::switch(id, false, window, cx))
+                    .child(self.spot(format!("settings:{}", item.id)))
+                    .into_any_element()
+            }
+        }
+    }
+
+    fn item_row(&self, item: &Setting, window: &Window, cx: &App) -> AnyElement {
+        let below = ui::is_narrow(window);
+        let control = self.control(item, below, window, cx);
+        let below = below && matches!(item.id, "direction" | "size");
+        ui::item_row(item.name, item.about, control, below, cx)
+            .relative()
+            .child(self.spot(format!("settings:item:{}", item.id)))
+            .into_any_element()
+    }
+
+    /// 「書く画面」の項目の上の、本文の見本。選んだ書き方と大きさで組む。
+    fn render_preview(&self, cx: &App) -> AnyElement {
+        let settings = settings::get(cx);
+        let colors = ui::palette(cx);
+        let size = f32::from(settings.size);
+        let flow = if settings.vertical {
+            typeset::Flow::Vertical
+        } else {
+            typeset::Flow::Horizontal
+        };
+        let fitted = typeset::fit(
+            SAMPLE,
+            typeset::Face::Body,
+            typeset::Spec {
+                flow,
+                size,
+                pitch: size * 1.8,
+                extent: if settings.vertical { 150. } else { 300. },
+                max_lines: 6,
+            },
+            typeset::Keep::Head,
+        );
+        self.preview
+            .set(Some((settings.vertical, settings.size, fitted.lines())));
+        div()
+            .w_full()
+            .h(px(176.))
+            .mb(px(8.))
+            .flex()
+            .items_center()
+            .justify_center()
+            .rounded(px(10.))
+            .bg(colors.background)
+            .child(typeset::draw(&fitted, colors.text))
+            .into_any_element()
+    }
+
+    fn rows_of(
+        &self,
+        items: &[Setting],
+        indexes: &[usize],
+        window: &Window,
+        cx: &App,
+    ) -> Vec<AnyElement> {
+        indexes
+            .iter()
+            .map(|&at| self.item_row(&items[at], window, cx))
+            .collect()
+    }
+
+    /// 探している間の結果。分類の名前を、まとまりの上に小さく薄い字で出す。
+    fn render_hits(
+        &self,
+        items: &[Setting],
+        groups: &[Group],
+        window: &Window,
+        cx: &App,
+    ) -> AnyElement {
+        let muted = ui::palette(cx).muted;
+        if groups.is_empty() {
+            return div()
+                .py(px(16.))
+                .text_color(muted)
+                .child("見つかりませんでした。")
+                .into_any_element();
+        }
+        let mut column = div().w_full().flex().flex_col();
+        for group in groups {
+            column = column
+                .child(
+                    div()
+                        .pt(px(12.))
+                        .text_size(ui::SMALL)
+                        .text_color(muted)
+                        .child(group.category),
+                )
+                .children(self.rows_of(items, &group.items, window, cx));
+        }
+        column.into_any_element()
+    }
+
+    /// 選んだ分類の項目。「書く画面」では、上に見本を出す。
+    fn render_category_items(
+        &self,
+        items: &[Setting],
+        category: &'static str,
+        window: &Window,
+        cx: &App,
+    ) -> AnyElement {
+        let indexes: Vec<usize> = items
+            .iter()
+            .enumerate()
+            .filter(|(_, item)| item.category == category)
+            .map(|(at, _)| at)
+            .collect();
+        div()
+            .w_full()
+            .flex()
+            .flex_col()
+            .when(category == WRITING, |this| {
+                this.child(self.render_preview(cx))
+            })
+            .children(self.rows_of(items, &indexes, window, cx))
+            .into_any_element()
+    }
+
+    fn render_categories(
+        &self,
+        categories: &[&'static str],
+        selected: Option<usize>,
+        chevron: bool,
+        window: &Window,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let mut column = div().w_full().flex().flex_col().gap(px(2.));
+        for (at, &name) in categories.iter().enumerate() {
+            let row = ui::category_row(
+                format!("settings-cat-{at}").into(),
+                name,
+                selected == Some(at),
+                chevron,
+                window,
+                cx,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                this.category = at;
+                this.level = Level::Items;
+                cx.notify();
+            }))
+            .child(self.spot(format!("settings:cat:{name}")));
+            column = column.child(row);
+        }
+        column.into_any_element()
+    }
+
+    fn close_button(&self, window: &Window, cx: &mut Context<Self>) -> AnyElement {
+        let colors = ui::palette(cx).clone();
+        ui::quiet("settings-close", window, cx)
+            .on_click(cx.listener(|this, _, window, cx| this.close(window, cx)))
+            .child(self.spot("settings:close"))
+            .child(Icon::Close.shown(colors.text, 16., cx))
+            .into_any_element()
+    }
+
+    fn field(&self, window: &Window, cx: &App) -> AnyElement {
+        div()
+            .relative()
+            .w_full()
+            .child(ui::field(&self.input, window, cx).w_full().text_size(
+                if ui::is_narrow(window) {
+                    px(16.)
+                } else {
+                    ui::TITLE
+                },
+            ))
+            .child(self.spot("settings:search"))
+            .into_any_element()
+    }
+
+    fn heading(&self, text: &'static str, cx: &App) -> AnyElement {
+        let kind = ui::look(cx).kind;
+        div()
+            .flex_1()
+            .min_w_0()
+            .truncate()
+            .font_family(kind.family())
+            .font_weight(FontWeight(kind.weight().max(600.)))
+            .text_size(px(18.))
+            .child(text)
+            .into_any_element()
+    }
+
+    fn render_wide(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let colors = ui::palette(cx).clone();
+        let items = self.items();
+        let categories = ui::categories(&items);
+        let category = categories.get(self.category).copied().unwrap_or(WRITING);
+        let searching = !self.query.trim().is_empty();
+        let groups = if searching {
+            ui::search(&items, &self.query)
+        } else {
+            Vec::new()
+        };
+        let heading = if searching {
+            "見つけた設定"
+        } else {
+            category
+        };
+        let left = div()
+            .flex_none()
+            .w(px(208.))
+            .h_full()
+            .flex()
+            .flex_col()
+            .gap(px(10.))
+            .p(px(12.))
+            .bg(colors.base)
+            .child(self.field(window, cx))
+            .child(
+                div()
+                    .id("settings-categories")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(self.render_categories(
+                        &categories,
+                        (!searching).then_some(self.category),
+                        false,
+                        window,
+                        cx,
+                    )),
+            );
+        let body = if searching {
+            self.render_hits(&items, &groups, window, cx)
+        } else {
+            self.render_category_items(&items, category, window, cx)
+        };
+        let right = div()
+            .flex_1()
+            .min_w_0()
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .flex_none()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.))
+                    .px(px(20.))
+                    .pt(px(14.))
+                    .pb(px(6.))
+                    .child(self.heading(heading, cx))
+                    .child(self.close_button(window, cx)),
+            )
+            .child(
+                div()
+                    .id("settings-items")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .px(px(20.))
+                    .pb(px(16.))
+                    .child(body),
+            );
+        let card = ui::settings_card(cx)
+            // 中を押しても、幕の「外を押す」に届けない
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
+            .child(left)
+            .child(right);
+        ui::settings_backdrop(cx)
+            .flex()
+            .items_center()
+            .justify_center()
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, event: &gpui::MouseDownEvent, window, cx| {
+                    // 連打の続き（2回目以降の押し）と、開いた直後の押しは、外を押したことにしない
+                    let early = event.click_count > 1
+                        || this
+                            .opened_at
+                            .is_some_and(|at| at.elapsed() < std::time::Duration::from_millis(400));
+                    if !early {
+                        this.close(window, cx);
+                    }
+                }),
+            )
+            .child(card)
+            .into_any_element()
+    }
+
+    fn render_narrow(&mut self, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let colors = ui::palette(cx).clone();
+        let items = self.items();
+        let categories = ui::categories(&items);
+        let category = categories.get(self.category).copied().unwrap_or(WRITING);
+        let searching = !self.query.trim().is_empty();
+        let groups = if searching {
+            ui::search(&items, &self.query)
+        } else {
+            Vec::new()
+        };
+        let second = self.level == Level::Items && !searching;
+        let bar = if second {
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .px(px(12.))
+                .h(px(52.))
+                .child(
+                    ui::quiet("settings-back", window, cx)
+                        .on_click(cx.listener(|this, _, _, cx| {
+                            this.level = Level::Categories;
+                            cx.notify();
+                        }))
+                        .child(self.spot("settings:back"))
+                        .child(Icon::Back.shown(colors.text, 16., cx)),
+                )
+                .child(self.heading(category, cx))
+                .child(self.close_button(window, cx))
+        } else {
+            div()
+                .flex_none()
+                .flex()
+                .items_center()
+                .gap(px(8.))
+                .pl(px(16.))
+                .pr(px(12.))
+                .h(px(52.))
+                .child(self.heading("設定", cx))
+                .child(self.close_button(window, cx))
+        };
+        let body: AnyElement = if second {
+            div()
+                .id("settings-items")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .px(px(16.))
+                .pb(px(16.))
+                .child(self.render_category_items(&items, category, window, cx))
+                .into_any_element()
+        } else {
+            let list = if searching {
+                self.render_hits(&items, &groups, window, cx)
+            } else {
+                self.render_categories(&categories, None, true, window, cx)
+            };
+            div()
+                .id("settings-first")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scroll()
+                .px(px(16.))
+                .pb(px(16.))
+                .child(div().pb(px(10.)).child(self.field(window, cx)))
+                .child(list)
+                .into_any_element()
+        };
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .occlude()
+            .flex()
+            .flex_col()
+            .bg(colors.background)
+            .text_color(colors.text)
+            .font_family(ui::font(cx))
+            .text_size(ui::TEXT)
+            .child(bar)
+            .child(body)
+            .into_any_element()
+    }
+
+    // --- 試験 ---
+
+    pub fn probe(&self, cx: &App, set: &dyn Fn(&str, JsValue)) {
+        set("settingsOpen", self.open.into());
+        let items = self.items();
+        let categories = ui::categories(&items);
+        set(
+            "settingsCategory",
+            categories.get(self.category).copied().into(),
+        );
+        set(
+            "settingsLevel",
+            if self.level == Level::Items {
+                "items"
+            } else {
+                "categories"
+            }
+            .into(),
+        );
+        set("settingsQuery", self.query.as_str().into());
+        let searching = !self.query.trim().is_empty();
+        set(
+            "settingsHits",
+            if searching {
+                (ui::search(&items, &self.query)
+                    .iter()
+                    .map(|group| group.items.len())
+                    .sum::<usize>() as f64)
+                    .into()
+            } else {
+                JsValue::NULL
+            },
+        );
+        let put = |item: &Object, key: &str, value: JsValue| {
+            let _ = Reflect::set(item, &key.into(), &value);
+        };
+        let spots = Object::new();
+        let add = |key: &str, at: Bounds<Pixels>| {
+            let item = Object::new();
+            put(&item, "x", f32::from(at.center().x).into());
+            put(&item, "y", f32::from(at.center().y).into());
+            put(&item, "w", f32::from(at.size.width).into());
+            put(&item, "h", f32::from(at.size.height).into());
+            put(&spots, key, item.into());
+        };
+        if self.open {
+            for (key, cell) in self.spots.borrow().iter() {
+                let at = cell.get();
+                if at.size.width > px(0.) {
+                    add(key, at);
+                }
+            }
+            // 選択肢ごとの場所は、部品の幅を等分して出す
+            let settings = settings::get(cx);
+            let choices: [(&str, Vec<String>); 2] = [
+                ("direction", vec!["1".into(), "0".into()]),
+                (
+                    "size",
+                    SIZES.iter().map(|(size, _)| size.to_string()).collect(),
+                ),
+            ];
+            let _ = settings;
+            for (id, values) in choices {
+                let cell = self.spots.borrow().get(&format!("settings:{id}")).cloned();
+                if let Some(at) = cell
+                    .map(|cell| cell.get())
+                    .filter(|at| at.size.width > px(0.))
+                {
+                    let step = at.size.width / values.len() as f32;
+                    for (index, value) in values.iter().enumerate() {
+                        let part = Bounds::new(
+                            gpui::point(at.origin.x + step * index as f32, at.origin.y),
+                            gpui::size(step, at.size.height),
+                        );
+                        add(&format!("settings:{id}:{value}"), part);
+                    }
+                }
+            }
+        }
+        set("settingsSpots", spots.into());
+        let preview = Object::new();
+        if let Some((vertical, size, lines)) = self.preview.get().filter(|_| self.open) {
+            put(&preview, "vertical", vertical.into());
+            put(&preview, "size", size.into());
+            put(&preview, "lines", (lines as f64).into());
+            set("settingsPreview", preview.into());
+        } else {
+            set("settingsPreview", JsValue::NULL);
+        }
+    }
+}
+
+impl Render for SettingsWindow {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if !self.open {
+            return div().into_any_element();
+        }
+        // 窓が出ている間は、焦点を窓の中に置く（Esc を受けるため）
+        if std::mem::take(&mut self.focus_input) {
+            let focus = gpui::Focusable::focus_handle(self.input.read(cx), cx);
+            window.focus(&focus, cx);
+        } else if !self.focus.contains_focused(window, cx) {
+            window.focus(&self.focus, cx);
+        }
+        // もう出ていない所を、試験が押さないようにする
+        self.spots
+            .borrow()
+            .values()
+            .for_each(|at| at.set(Bounds::default()));
+        let body = if ui::is_narrow(window) {
+            self.render_narrow(window, cx)
+        } else {
+            self.render_wide(window, cx)
+        };
+        div()
+            .absolute()
+            .top_0()
+            .left_0()
+            .size_full()
+            .track_focus(&self.focus)
+            .on_key_down(cx.listener(|this, event, window, cx| this.on_key(event, window, cx)))
+            .child(body)
+            .into_any_element()
+    }
+}
+
+/// 左の帯の下の「設定」。選んでいる印は付けず、押しても本文から焦点を取らない作りにはしない（焦点を窓へ移すため）。
+pub fn rail_foot(
+    rail: &ui::Rail,
+    bounds: Rc<Cell<Bounds<Pixels>>>,
+    open: impl Fn(&ClickEvent, &mut Window, &mut App) + 'static,
+    window: &Window,
+    cx: &App,
+) -> Vec<AnyElement> {
+    let item = rail.item(2, "rail-settings", Icon::Settings, "設定", window, cx);
+    vec![
+        div()
+            .id("rail-settings-item")
+            .w_full()
+            .relative()
+            .on_click(open)
+            .child(item)
+            .child(measured(bounds))
+            .into_any_element(),
+    ]
+}

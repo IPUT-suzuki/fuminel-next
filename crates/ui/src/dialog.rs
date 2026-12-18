@@ -22,7 +22,7 @@ pub fn dialog(
 ) -> impl IntoElement {
     let skin = skin(Part::Dialog, cx);
     let colors = skin.c.clone();
-    let (kind, rd, zm) = (skin.kind, skin.rd, skin.zm);
+    let (kind, zm) = (skin.kind, skin.zm);
     let notes = note.map(|note| div().mb(px(16.)).text_color(colors.danger).child(note));
     let card = AlertDialogPopup::new()
         .w(px(400. * zm))
@@ -36,22 +36,7 @@ pub fn dialog(
         .font_weight(weight(&skin))
         .text_size(crate::kit::text_size(&skin))
         .line_height(relative(1.6));
-    let card = match kind {
-        Kind::Machine => card
-            .rounded(skin.r(16.))
-            .border_2()
-            .border_color(colors.line)
-            .shadow(lifted(18., 50., 0.35)),
-        Kind::Morph => card
-            .rounded(px(26. * rd * zm))
-            .shadow(lifted(18., 50., 0.28)),
-        Kind::Cursor | Kind::Margin => card.rounded(skin.r(16.)).shadow(lifted(18., 50., 0.28)),
-        Kind::Dot => {
-            let mut shadows = frame(colors.line, 3.);
-            shadows.insert(0, shadow(0., 0., 0., 6., colors.background));
-            card.shadow(shadows)
-        }
-    };
+    let card = card_style(card, &skin);
     let card = card
         .child(
             div()
@@ -88,4 +73,26 @@ pub fn dialog(
                 .child(div().size_full().occlude()),
         )
         .popup(card)
+}
+
+/// 窓のカードの角・枠・影。見た目ごとに違う。`dialog` と設定の窓の両方から使う。
+pub(crate) fn card_style<T: gpui::Styled>(card: T, skin: &crate::look::Skin<'_>) -> T {
+    let (kind, rd, zm) = (skin.kind, skin.rd, skin.zm);
+    let colors = &skin.c;
+    match kind {
+        Kind::Machine => card
+            .rounded(skin.r(16.))
+            .border_2()
+            .border_color(colors.line)
+            .shadow(lifted(18., 50., 0.35)),
+        Kind::Morph => card
+            .rounded(px(26. * rd * zm))
+            .shadow(lifted(18., 50., 0.28)),
+        Kind::Cursor | Kind::Margin => card.rounded(skin.r(16.)).shadow(lifted(18., 50., 0.28)),
+        Kind::Dot => {
+            let mut shadows = frame(colors.line, 3.);
+            shadows.insert(0, shadow(0., 0., 0., 6., colors.background));
+            card.shadow(shadows)
+        }
+    }
 }

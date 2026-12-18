@@ -165,6 +165,7 @@ export const generate = (rng, now, env) => {
     ['cancel', 1.5],
     ['setting', 3],
     ['menu', 2.5],
+    ['settings', 1],
     ['title', 1],
     ['undo', 1.5],
     ['redo', 1],
@@ -250,7 +251,8 @@ const make = (rng, op, now, env, geo, covering = false) => {
       return { op, key, value }
     }
     case 'menu':
-      return { op }
+    case 'settings':
+      return { op, close: rng.pick(['escape', 'button']) }
     case 'title':
       return { op, text: rng.pick(TITLES), end: rng.pick(['enter', 'enter', 'escape', 'leave']) }
     case 'undo':
@@ -365,7 +367,8 @@ export const session = async ({ context, url, device }) => {
     if (env.menu !== null) return
     const now = await env.screen.probe()
     const bottom = now.roomHeight === undefined ? env.size.height : now.roomTop + now.roomHeight
-    await gesture({ at: [12, Math.round(bottom - 30)] })
+    // 左の帯の下には「設定」があるので、帯の右の本文を押す
+    await gesture({ at: [(now.railW ?? 0) + 12, Math.round(bottom - 30)] })
     await env.screen.settle()
     env.menu = false
   }
@@ -438,6 +441,25 @@ export const session = async ({ context, url, device }) => {
       case 'setting':
         await choose(step.key, step.value)
         return { setting: step }
+      case 'settings': {
+        // 設定の窓を開いて閉じる。パソコンは帯の「設定」、スマホは「表示」の「ほかの設定」。閉じるのは Esc か「閉じる」
+        await sync()
+        if (phone) await openMenu()
+        const before = await screen.probe()
+        const spot = phone ? (before.viewMoreX ? [before.viewMoreX, before.viewMoreY] : null) : before.railSettingsX ? [before.railSettingsX, before.railSettingsY] : null
+        if (!spot) return {}
+        await tap(spot)
+        env.menu = false
+        const opened = await screen.until((now) => now.settingsOpen, 3000 * slack).catch(() => null)
+        if (!opened) return {}
+        if (step.close === 'button' && opened.settingsSpots['settings:close']) {
+          await tap([opened.settingsSpots['settings:close'].x, opened.settingsSpots['settings:close'].y])
+        } else {
+          await screen.press('Escape')
+        }
+        await screen.until((now) => !now.settingsOpen)
+        return {}
+      }
       case 'menu': {
         await sync()
         const titled = (await screen.probe()).titleField != null
@@ -663,6 +685,12 @@ export const session = async ({ context, url, device }) => {
     }
     const result = await perform(step)
     await env.screen.settle()
+    // 「表示」のメニューの「ほかの設定」を、でたらめに押して開いたとき：閉じて、メニューも閉じたものとする
+    if ((await env.screen.probe()).settingsOpen) {
+      await env.screen.press('Escape')
+      await env.screen.until((now) => !now.settingsOpen)
+      env.menu = false
+    }
     // 手元で見るとき：RANDOM_SHOTS=<フォルダ> で、1操作ごとの写真を残す
     if (process.env.RANDOM_SHOTS) {
       env.shots = (env.shots ?? 0) + 1
@@ -728,8 +756,8 @@ export const run = async ({ context, url, device, seed, count, steps }) => {
 /** 端末ごとに、違う並びになるよう、種をずらす。 */
 export const seedFor = (seed, index) => seed + index * 7919
 
-/** PR で流す長さ。1通りが約15秒、4通りで1分ほど。長い回は `node random.mjs` で。 */
-export const SHORT = { count: 20, seed: 162 }
+/** PR で流す長さ。1通りが約15秒、4通りで1分ほど。長い回は `node random.mjs` で。種は、「設定」の操作を足して並びが替わったとき、4通りとも通る種に替えた（#380）。 */
+export const SHORT = { count: 20, seed: 164 }
 
 const report = (device, seed, error) => {
   const file = JSON.stringify({ device: device.name, tag: error.tag, steps: error.played ?? [] })

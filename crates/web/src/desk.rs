@@ -22,6 +22,7 @@ use crate::{
     address::{self, Mode},
     book::Library,
     screen::{Screen, ScreenEvent},
+    settings_window::{SettingsEvent, SettingsWindow},
     shelf_view::{ShelfEvent, ShelfView},
 };
 
@@ -40,6 +41,9 @@ pub struct Desk {
     fonts: Fonts,
     library: Library,
     place: Place,
+    /// 設定の窓。開け閉めは中の印で行い、閉じても作ったまま持つ
+    settings: Entity<SettingsWindow>,
+    _settings_events: Subscription,
     /// 行き来の判断。画面を動かすのは、これが返す動作を当てる `Desk`
     travel: Travel,
     /// 場所を替えた直後に、前の画面から続く連打の押しを断る（#319）
@@ -49,6 +53,7 @@ pub struct Desk {
     /// 左の帯の「本棚へ」「本棚」の場所（試験用）
     rail_item: Rc<Cell<Bounds<Pixels>>>,
     rail_trash: Rc<Cell<Bounds<Pixels>>>,
+    rail_settings: Rc<Cell<Bounds<Pixels>>>,
     /// 左の帯の幅（試験用）
     rail_width: Rc<Cell<Pixels>>,
     _history: address::Listener,
@@ -83,6 +88,7 @@ impl Desk {
         // 本棚から始めたときも、選んだ見た目で出す
         let settings = crate::settings::Settings::load();
         ui::set_look(settings.look, settings.tuning, settings.dark, cx);
+        cx.set_global(settings);
         crate::looks::load_used(cx);
         let changed = outside(window, cx, |desk: &mut Self, (), window, cx| {
             desk.on_shelf_changed(window, cx);
@@ -102,15 +108,20 @@ impl Desk {
             ),
             None => (Self::shelf_place(&library, &fonts, window, cx), Some(ready)),
         };
+        let settings = cx.new(|cx| SettingsWindow::new(window, cx));
+        let settings_events = cx.subscribe_in(&settings, window, Self::on_settings_event);
         let mut desk = Self {
             fonts,
             library,
             place,
+            settings,
+            _settings_events: settings_events,
             travel,
             carry: Carry::new(),
             ready,
             rail_item: Rc::default(),
             rail_trash: Rc::default(),
+            rail_settings: Rc::default(),
             rail_width: Rc::default(),
             _history: history,
         };
@@ -199,6 +210,11 @@ impl Desk {
 
     /// [`Travel`] が返した動作を、画面・履歴に順に当てる。
     fn apply(&mut self, steps: Vec<Step>, window: &mut Window, cx: &mut Context<Self>) {
+        // 場所が替わるときは、窓を閉じる（ブラウザの「戻る」でも替わる）
+        if !steps.is_empty() && self.settings.read(cx).is_open() {
+            self.settings
+                .update(cx, |settings, cx| settings.close(window, cx));
+        }
         for step in steps {
             match step {
                 Step::Stay => {
@@ -248,6 +264,7 @@ impl Desk {
     ) {
         match event {
             ScreenEvent::ToShelf => self.go(None, true, window, cx),
+            ScreenEvent::OpenSettings => self.open_settings(window, cx),
             ScreenEvent::Left => {
                 // 作品の窓口は、その知らせの中で手放さない。次の処理に送ってから手放す
                 let screen = screen.downgrade();
@@ -294,6 +311,7 @@ impl Desk {
     ) {
         match event {
             ShelfEvent::Open(name) => self.go(Some(name.clone()), true, window, cx),
+            ShelfEvent::OpenSettings => self.open_settings(window, cx),
             ShelfEvent::Renew => {
                 self.travel.renew_asked();
                 self.renew(cx);
@@ -308,6 +326,33 @@ impl Desk {
                 }
             }
         }
+    }
+
+    fn open_settings(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.settings
+            .update(cx, |settings, cx| settings.open(window, cx));
+    }
+
+    /// 窓が閉じたら、作品の中なら本文に焦点を戻す。
+    fn on_settings_event(
+        &mut self,
+        _: &Entity<SettingsWindow>,
+        event: &SettingsEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            SettingsEvent::Closed => {
+                if let Place::Work { screen, .. } = &self.place {
+                    screen.update(cx, |screen, cx| screen.focus_editor(window, cx));
+                }
+                cx.notify();
+            }
+        }
+    }
+
+    pub fn settings_window(&self) -> Entity<SettingsWindow> {
+        self.settings.clone()
     }
 
     /// 新しい版を開くと決めていれば、本棚の記録が保存し終えるのを待って、読み直す。
@@ -378,6 +423,17 @@ impl Desk {
             set("railTrashY", f32::from(trash.center().y).into());
         }
         set("railW", f32::from(self.rail_width.get()).into());
+        let settings = self.rail_settings.get();
+        if settings.size.width > px(0.) {
+            set("railSettingsX", f32::from(settings.center().x).into());
+            set("railSettingsY", f32::from(settings.center().y).into());
+        }
+        // 本棚でも作品の中でも、見た目の値を見られるようにする
+        let now = crate::settings::get(cx);
+        set("look", now.look.id().into());
+        set("tuning", now.tuning.encode().into());
+        set("dark", now.dark.into());
+        self.settings.read(cx).probe(cx, set);
     }
 
     /// 左の帯。作品の中では「本棚へ」、本棚では「本棚」を出す。形と幅は、選んだ見た目の帯（`ui::rail`）による。
@@ -436,7 +492,14 @@ impl Desk {
         };
         let items: Vec<AnyElement> = std::iter::once(item).chain(trash).collect();
         let width = self.rail_width.clone();
-        rail.view(items, window, cx)
+        let foot = crate::settings_window::rail_foot(
+            &rail,
+            self.rail_settings.clone(),
+            cx.listener(|desk, _, window, cx| desk.open_settings(window, cx)),
+            window,
+            cx,
+        );
+        rail.view_with_foot(items, foot, window, cx)
             .child(
                 canvas(move |at, _, _| width.set(at.size.width), |_, (), _, _| {})
                     .absolute()
@@ -474,6 +537,7 @@ impl Render for Desk {
         };
         let rail = wide.then(|| self.render_rail(window, cx));
         div()
+            .relative()
             .size_full()
             .bg(colors.background)
             .flex()
@@ -488,5 +552,8 @@ impl Render for Desk {
             }))
             .children(rail)
             .child(div().relative().flex_1().min_w_0().h_full().child(content))
+            .when(self.settings.read(cx).is_open(), |this| {
+                this.child(self.settings.clone())
+            })
     }
 }
