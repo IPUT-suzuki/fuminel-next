@@ -32,6 +32,8 @@ pub enum ShelfEvent {
     New,
     /// 設定の窓を開く
     OpenSettings,
+    /// この名前の作品の、書き出しの窓を開く
+    Export(String),
     /// 新しい版を開く。保存が済んでから読み直す
     Renew,
 }
